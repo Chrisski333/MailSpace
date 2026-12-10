@@ -10,3 +10,4 @@ accounts.json
 cache/
 .DS_Store
 Thumbs.db
+src/main/build-config.json

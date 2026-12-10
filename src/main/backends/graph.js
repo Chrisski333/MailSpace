@@ -1,0 +1,202 @@
+'use strict';
+/**
+ * Microsoft Graph backend (Outlook.com, Hotmail, Live, Microsoft 365).
+ *
+ * An alternative to IMAP for Microsoft accounts: Graph uses HTTPS and the
+ * Mail.ReadWrite / Mail.Send permissions, so it keeps working when
+ * Outlook.com refuses IMAP sessions ("User is authenticated but not
+ * connected"). Messages are always exchanged as complete MIME sources, so
+ * the rest of the program does not need to know about Graph's JSON format.
+ *
+ * Folder "paths" are Graph folder ids, message "uids" are Graph message ids.
+ */
+const oauth = require('../oauth');
+
+const BASE = 'https://graph.microsoft.com/v1.0/me';
+const PAGE_SIZE = 50;
+const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments';
+
+/** Well-known folder names of Graph and the roles the UI uses. */
+const WELL_KNOWN = { inbox: 'inbox', sentitems: 'sent', drafts: 'drafts', deleteditems: 'trash', junkemail: 'junk', archive: 'archive' };
+
+/**
+ * Call the Graph API. Retries once with a fresh token after 401 and once
+ * after a 429/503 throttling answer.
+ * @returns {Promise<any>} parsed JSON, a Buffer (binary) or null (no content)
+ */
+async function call(account, method, url, { json, mime, binary } = {}, attempt = 0) {
+  const token = await oauth.getAccessToken(account);
+  const headers = { Authorization: `Bearer ${token}` };
+  let body;
+  if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+  if (mime !== undefined) { headers['Content-Type'] = 'text/plain'; body = Buffer.from(mime).toString('base64'); }
+  const res = await fetch(url.startsWith('http') ? url : BASE + url, { method, headers, body });
+  if (res.status === 401 && attempt === 0) {
+    oauth.invalidate(account.id);
+    return call(account, method, url, { json, mime, binary }, 1);
+  }
+  if ((res.status === 429 || res.status === 503) && attempt === 0) {
+    const wait = Math.min(Number(res.headers.get('retry-after')) || 2, 30);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    return call(account, method, url, { json, mime, binary }, 1);
+  }
+  if (!res.ok) {
+    const info = await res.json().catch(() => ({}));
+    const err = new Error(`Microsoft Graph: ${info.error?.message || res.statusText} (${res.status})`);
+    err.code = res.status === 401 || res.status === 403 ? 'REAUTH' : 'GRAPH';
+    err.explained = true;
+    throw err;
+  }
+  if (binary) return Buffer.from(await res.arrayBuffer());
+  if (res.status === 204 || res.status === 202) return null;
+  return res.json();
+}
+
+/** Follow @odata.nextLink pages and collect all values. */
+async function all(account, url) {
+  const out = [];
+  let next = url;
+  while (next) {
+    const page = await call(account, 'GET', next);
+    out.push(...(page.value || []));
+    next = page['@odata.nextLink'];
+  }
+  return out;
+}
+
+/** Ids of the well-known folders, cached per account. */
+const roleCache = new Map();
+async function roles(account) {
+  if (roleCache.has(account.id)) return roleCache.get(account.id);
+  const map = new Map();
+  await Promise.all(Object.entries(WELL_KNOWN).map(async ([name, role]) => {
+    try { map.set((await call(account, 'GET', `/mailFolders/${name}?$select=id`)).id, role); } catch { /* not present */ }
+  }));
+  roleCache.set(account.id, map);
+  return map;
+}
+
+async function listFolders(account) {
+  const roleMap = await roles(account);
+  const result = [];
+  // Walk the folder tree depth-first so that subfolders follow their parent.
+  async function walk(url, depth) {
+    for (const f of await all(account, url)) {
+      result.push({ path: f.id, name: f.displayName, role: roleMap.get(f.id) || 'folder', unseen: f.unreadItemCount || 0, depth });
+      if (f.childFolderCount) await walk(`/mailFolders/${f.id}/childFolders?$top=100`, depth + 1);
+    }
+  }
+  await walk('/mailFolders?$top=100', 0);
+  return result;
+}
+
+/** Convert a Graph address object. */
+const addr = (a) => ({ name: a?.emailAddress?.name || '', address: a?.emailAddress?.address || '' });
+
+function summary(m) {
+  return {
+    uid: m.id,
+    subject: m.subject || '',
+    from: addr(m.from),
+    to: (m.toRecipients || []).map(addr),
+    date: m.receivedDateTime || new Date().toISOString(),
+    seen: !!m.isRead,
+    flagged: m.flag?.flagStatus === 'flagged',
+    answered: false,
+    size: 0,
+    hasAttachments: !!m.hasAttachments,
+    messageId: m.internetMessageId || '',
+    inReplyTo: '',
+    threadId: m.conversationId || ''
+  };
+}
+
+async function listMessages(account, folder, page = 0, query = '') {
+  const f = encodeURIComponent(folder);
+  if (query) {
+    // $search does not support $skip or $orderby; only one page is offered.
+    if (page > 0) return { total: 0, messages: [] };
+    const q = encodeURIComponent(`"${query.replace(/"/g, '')}"`);
+    const res = await call(account, 'GET', `/mailFolders/${f}/messages?$search=${q}&$top=100&$select=${SELECT}`);
+    const messages = (res.value || []).map(summary).sort((a, b) => b.date.localeCompare(a.date));
+    return { total: messages.length, messages };
+  }
+  const [box, res] = await Promise.all([
+    call(account, 'GET', `/mailFolders/${f}?$select=totalItemCount`),
+    call(account, 'GET', `/mailFolders/${f}/messages?$top=${PAGE_SIZE}&$skip=${page * PAGE_SIZE}&$orderby=receivedDateTime desc&$select=${SELECT}`)
+  ]);
+  return { total: box.totalItemCount || 0, messages: (res.value || []).map(summary) };
+}
+
+async function rawMessage(account, folder, uid) {
+  return call(account, 'GET', `/messages/${encodeURIComponent(uid)}/$value`, { binary: true });
+}
+
+async function setFlags(account, folder, uid, flags) {
+  const patch = {};
+  if ('seen' in flags) patch.isRead = !!flags.seen;
+  if ('flagged' in flags) patch.flag = { flagStatus: flags.flagged ? 'flagged' : 'notFlagged' };
+  if (Object.keys(patch).length) await call(account, 'PATCH', `/messages/${encodeURIComponent(uid)}`, { json: patch });
+}
+
+/** Move a message; Graph gives the moved message a new id, which is returned. */
+async function moveMessage(account, folder, uid, target) {
+  const moved = await call(account, 'POST', `/messages/${encodeURIComponent(uid)}/move`, { json: { destinationId: target } });
+  return moved?.id;
+}
+
+async function expunge(account, folder, uid) {
+  await call(account, 'DELETE', `/messages/${encodeURIComponent(uid)}`);
+}
+
+/**
+ * Store a MIME message in a folder. Graph can only create messages from MIME
+ * as drafts (in the Drafts folder); for other folders the new message is
+ * moved afterwards. Imported messages therefore keep Graph's draft marker.
+ */
+async function append(account, folder, raw, flags = {}) {
+  const created = await call(account, 'POST', '/messages', { mime: raw });
+  let id = created.id;
+  const roleMap = await roles(account);
+  if (roleMap.get(folder) !== 'drafts') id = await moveMessage(account, '', id, folder);
+  if (flags.seen === false) await setFlags(account, folder, id, { seen: false });
+  return { uid: id };
+}
+
+async function findByMessageId(account, folder, messageId) {
+  const filter = encodeURIComponent(`internetMessageId eq '${messageId.replace(/'/g, "''")}'`);
+  const res = await call(account, 'GET', `/mailFolders/${encodeURIComponent(folder)}/messages?$filter=${filter}&$select=id`);
+  return res.value?.[0]?.id || null;
+}
+
+async function createFolder(account, parent, name) {
+  const url = parent ? `/mailFolders/${encodeURIComponent(parent)}/childFolders` : '/mailFolders';
+  return (await call(account, 'POST', url, { json: { displayName: name } })).id;
+}
+
+async function renameFolder(account, folder, name) {
+  await call(account, 'PATCH', `/mailFolders/${encodeURIComponent(folder)}`, { json: { displayName: name } });
+  return folder;
+}
+
+async function deleteFolder(account, folder) {
+  await call(account, 'DELETE', `/mailFolders/${encodeURIComponent(folder)}`);
+}
+
+/** Send a complete MIME message; Graph files it in "Sent Items" itself. */
+async function send(account, message, raw) {
+  await call(account, 'POST', '/sendMail', { mime: raw });
+}
+
+async function test(account) {
+  roleCache.delete(account.id);
+  await call(account, 'GET', '/mailFolders/inbox?$select=id');
+}
+
+async function close(accountId) { roleCache.delete(accountId); }
+
+module.exports = {
+  name: 'graph', PAGE_SIZE, TRASH: 'deleteditems',
+  listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
+  findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
+};

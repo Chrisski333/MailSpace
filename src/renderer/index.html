@@ -57,16 +57,35 @@
         <img src="icon.svg" alt="" class="empty-logo">
         <span data-i18n="noMessage"></span>
       </div>
+      <!-- Several messages selected: actions for all of them -->
+      <div id="reader-multi" class="empty hidden">
+        <img src="icon.svg" alt="" class="empty-logo">
+        <strong id="multi-count"></strong>
+        <div class="row wrap">
+          <button data-act="read"><span data-icon="read"></span><span data-i18n="markRead"></span></button>
+          <button data-act="unread"><span data-icon="unread"></span><span data-i18n="markUnread"></span></button>
+          <button data-act="flag"><span data-icon="flag"></span><span data-i18n="toggleFlag"></span></button>
+          <button data-act="archive"><span data-icon="archive"></span><span data-i18n="archive"></span></button>
+          <button data-act="snooze"><span data-icon="clock"></span><span data-i18n="snooze"></span></button>
+          <button data-act="delete" class="danger"><span data-icon="trash"></span><span data-i18n="delete"></span></button>
+        </div>
+        <select id="multi-move"></select>
+      </div>
       <div id="reader-content" class="hidden">
         <div class="toolbar">
+          <button id="btn-edit-draft" class="primary hidden"><span data-icon="edit"></span><span data-i18n="editDraft"></span></button>
           <button data-act="reply" data-i18n-title="reply"><span data-icon="reply"></span><span data-i18n="reply"></span></button>
           <button data-act="replyAll" class="icon-btn" data-i18n-title="replyAll"><span data-icon="replyAll"></span></button>
           <button data-act="forward" class="icon-btn" data-i18n-title="forward"><span data-icon="forward"></span></button>
           <button data-act="flag" class="icon-btn" data-i18n-title="flag"><span data-icon="flag"></span></button>
           <button data-act="unread" class="icon-btn" data-i18n-title="markUnread"><span data-icon="unread"></span></button>
+          <button data-act="snooze" class="icon-btn" data-i18n-title="snooze"><span data-icon="clock"></span></button>
+          <button data-act="archive" class="icon-btn" data-i18n-title="archive"><span data-icon="archive"></span></button>
           <select id="move-target"></select>
           <button data-act="delete" class="icon-btn danger" data-i18n-title="delete"><span data-icon="trash"></span></button>
         </div>
+        <!-- Other messages of the same conversation -->
+        <div id="thread-panel" class="hidden"></div>
         <header class="msg-header">
           <h1 id="msg-subject"></h1>
           <div id="msg-from"></div>
@@ -85,11 +104,17 @@
 
   <!-- Generic modal container used for compose, account and settings dialogs -->
   <dialog id="modal"></dialog>
+  <!-- Second, smaller dialog for questions asked on top of #modal -->
+  <dialog id="picker"></dialog>
+  <!-- Drag image when messages are dragged onto a folder -->
+  <div id="drag-ghost"></div>
   <div id="toast" class="hidden"></div>
 
   <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
   <script src="../shared/i18n.js"></script>
+  <script src="../shared/threads.js"></script>
   <script src="icons.js"></script>
+  <script src="compose.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

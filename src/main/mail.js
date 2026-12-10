@@ -1,38 +1,47 @@
 'use strict';
 /**
- * Mail service: a single facade over IMAP, POP3 and SMTP so that the user
- * interface does not need to know which protocol an account uses.
+ * Mail service: one facade over all mail backends, so that the user
+ * interface does not need to know how an account is connected.
  *
- *  - IMAP accounts (Gmail, Outlook, Exchange, iCloud, generic IMAP) are
- *    accessed live through ImapFlow; folders live on the server.
- *  - POP3 accounts download messages into a local store inside the user data
- *    directory, with local folders (Inbox, Sent, Trash).
- *  - Sending always uses SMTP through Nodemailer.
+ *  - imap  : live access through ImapFlow, sending through SMTP
+ *  - pop3  : download into a local store, sending through SMTP
+ *  - graph : Microsoft Graph API (Outlook.com / Microsoft 365)
+ *  - gmail : Gmail API
+ *
+ * See backends/imap.js for the interface every backend implements. This
+ * module adds what is common to all of them: parsing messages, composing
+ * MIME, trash handling, drafts, folder helpers, import/export and helpful
+ * error messages.
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { app } = require('electron');
-const { ImapFlow } = require('imapflow');
-const nodemailer = require('nodemailer');
 const MailComposer = require('nodemailer/lib/mail-composer');
 const { simpleParser } = require('mailparser');
 const store = require('./store');
 const oauth = require('./oauth');
-const { Pop3Client } = require('./pop3');
+const impex = require('./impex');
+
+const BACKENDS = {
+  imap: require('./backends/imap'),
+  pop3: require('./backends/local'),
+  graph: require('./backends/graph'),
+  gmail: require('./backends/gmail')
+};
 
 const PAGE_SIZE = 50;
 
-/* ------------------------------------------------------------------ */
-/* Authentication helpers                                              */
-/* ------------------------------------------------------------------ */
+/** Name of the folder that holds snoozed messages until they return. */
+const SNOOZE_FOLDER = 'Snoozed';
 
-/** Build ImapFlow/Nodemailer compatible auth options for an account. */
-async function authFor(account) {
-  if (account.authType === 'oauth2') {
-    // For OAuth2 the user name must be the address the token was issued for.
-    return { user: account.username || account.email, accessToken: await oauth.getAccessToken(account) };
-  }
-  return { user: account.username || account.email, pass: account.secret };
+/** Backend name of an account: the API it uses, else its protocol. */
+function backendName(account) {
+  return account.api === 'graph' || account.api === 'gmail' ? account.api : (account.protocol === 'pop3' ? 'pop3' : 'imap');
+}
+
+/** Load an account (with secret) and its backend. */
+function open(accountId) {
+  const account = store.getAccount(accountId);
+  return { account, backend: BACKENDS[backendName(account)] };
 }
 
 /**
@@ -73,224 +82,61 @@ function explain(err, account) {
 }
 
 /* ------------------------------------------------------------------ */
-/* IMAP                                                                */
+/* Reading                                                             */
 /* ------------------------------------------------------------------ */
 
-/** Open IMAP connections, keyed by account id. */
-const imapPool = new Map();
-
-/** Return a connected ImapFlow client for an account (re-using it). */
-async function imap(accountId) {
-  const existing = imapPool.get(accountId);
-  if (existing && existing.usable) return existing;
-  const account = store.getAccount(accountId);
-  const client = new ImapFlow({
-    host: account.incoming.host,
-    port: Number(account.incoming.port),
-    secure: !!account.incoming.secure,
-    auth: await authFor(account),
-    logger: false,               // never log message content or credentials
-    emitLogs: false
-  });
-  client.on('error', () => imapPool.delete(accountId));
-  client.on('close', () => imapPool.delete(accountId));
-  try {
-    await client.connect();
-  } catch (err) {
-    // An expired or revoked access token: drop it so the next attempt
-    // fetches a fresh one with the refresh token.
-    if (account.authType === 'oauth2') oauth.invalidate(accountId);
-    throw explain(err, account);
-  }
-  imapPool.set(accountId, client);
-  return client;
-}
-
-/** Map special-use flags to a stable role name the UI can use for icons. */
-function roleOf(box) {
-  const map = { '\\Inbox': 'inbox', '\\Sent': 'sent', '\\Drafts': 'drafts', '\\Trash': 'trash',
-    '\\Junk': 'junk', '\\Archive': 'archive', '\\Flagged': 'flagged', '\\All': 'all' };
-  if (box.path.toUpperCase() === 'INBOX') return 'inbox';
-  return map[box.specialUse] || 'folder';
-}
-
-/** Convert an ImapFlow message envelope into the UI list format. */
-function summaryFromImap(msg) {
-  const env = msg.envelope || {};
-  return {
-    uid: msg.uid,
-    subject: env.subject || '',
-    from: env.from?.[0] || {},
-    to: env.to || [],
-    date: (env.date || msg.internalDate || new Date()).toISOString(),
-    seen: msg.flags?.has('\\Seen') || false,
-    flagged: msg.flags?.has('\\Flagged') || false,
-    answered: msg.flags?.has('\\Answered') || false,
-    size: msg.size || 0
-  };
-}
-
-/* ------------------------------------------------------------------ */
-/* POP3 local store                                                    */
-/* ------------------------------------------------------------------ */
-
-const LOCAL_FOLDERS = [
-  { path: 'INBOX', name: 'Inbox', role: 'inbox' },
-  { path: 'Sent', name: 'Sent', role: 'sent' },
-  { path: 'Trash', name: 'Trash', role: 'trash' }
-];
-
-/** Directory holding the downloaded messages of a POP3 account. */
-function localDir(accountId) {
-  const dir = path.join(app.getPath('userData'), 'cache', accountId);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
-function readIndex(accountId) {
-  try { return JSON.parse(fs.readFileSync(path.join(localDir(accountId), 'index.json'), 'utf8')); }
-  catch { return { nextUid: 1, messages: [] }; }
-}
-
-function writeIndex(accountId, index) {
-  fs.writeFileSync(path.join(localDir(accountId), 'index.json'), JSON.stringify(index), { mode: 0o600 });
-}
-
-/** Store a raw RFC 822 message in the local store and index it. */
-async function storeLocal(accountId, folder, raw, extra = {}) {
-  const index = readIndex(accountId);
-  const parsed = await simpleParser(raw);
-  const uid = index.nextUid++;
-  fs.writeFileSync(path.join(localDir(accountId), `${uid}.eml`), raw, { mode: 0o600 });
-  index.messages.push({
-    uid, folder,
-    subject: parsed.subject || '',
-    from: parsed.from?.value?.[0] || {},
-    to: parsed.to?.value || [],
-    date: (parsed.date || new Date()).toISOString(),
-    seen: folder !== 'INBOX', flagged: false, answered: false,
-    size: raw.length,
-    ...extra
-  });
-  writeIndex(accountId, index);
-}
-
-/** Download new messages from a POP3 server (keeps them on the server). */
-async function pop3Sync(account) {
-  const client = new Pop3Client(account.incoming);
-  await client.connect();
-  try {
-    const auth = await authFor(account);
-    await client.login(auth.user, auth.pass);
-    const index = readIndex(account.id);
-    const known = new Set(index.messages.map((m) => m.popUid).filter(Boolean));
-    for (const { num, uid } of await client.uidl()) {
-      if (known.has(uid)) continue;
-      await storeLocal(account.id, 'INBOX', await client.retr(num), { popUid: uid });
-      if (account.deleteFromServer) await client.dele(num);
-    }
-  } finally {
-    await client.quit();
-  }
-}
-
-/* ------------------------------------------------------------------ */
-/* Public API (called via IPC)                                         */
-/* ------------------------------------------------------------------ */
-
-/** List the folders of an account. */
+/** List the folders of an account; the snooze folder gets its own role. */
 async function listFolders(accountId) {
-  const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') {
-    // Local folders, with unread counts computed from the local index.
-    const msgs = readIndex(accountId).messages;
-    return LOCAL_FOLDERS.map((f) => ({ ...f, unseen: msgs.filter((m) => m.folder === f.path && !m.seen).length }));
+  const { account, backend } = open(accountId);
+  const folders = await backend.listFolders(account);
+  for (const f of folders) {
+    if (f.role === 'folder' && !f.depth && f.name === SNOOZE_FOLDER) f.role = 'snoozed';
   }
-  const client = await imap(accountId);
-  const boxes = await client.list({ statusQuery: { unseen: true } });
-  return boxes
-    .filter((b) => !b.flags?.has('\\Noselect'))
-    .map((b) => ({ path: b.path, name: b.name, role: roleOf(b), unseen: b.status?.unseen || 0, delimiter: b.delimiter }));
+  return folders;
 }
 
 /**
  * List the messages of a folder, newest first.
  * @param {string} accountId
- * @param {string} folder folder path
+ * @param {string} folder folder path (or id)
  * @param {number} page 0-based page number
  * @param {string} [query] optional search text (subject/from/body)
  */
 async function listMessages(accountId, folder, page = 0, query = '') {
-  const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') {
-    if (folder === 'INBOX' && page === 0 && !query) await pop3Sync(account);
-    const q = query.toLowerCase();
-    const all = readIndex(accountId).messages
-      .filter((m) => m.folder === folder)
-      .filter((m) => !q || `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(q))
-      .sort((a, b) => b.date.localeCompare(a.date));
-    return { total: all.length, messages: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) };
-  }
-
-  const client = await imap(accountId);
-  const lock = await client.getMailboxLock(folder);
-  try {
-    let uids;
-    if (query) uids = await client.search({ or: [{ subject: query }, { from: query }, { body: query }] }, { uid: true });
-    else uids = await client.search({ all: true }, { uid: true });
-    uids = (uids || []).sort((a, b) => b - a);
-    const slice = uids.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-    const messages = [];
-    if (slice.length) {
-      for await (const msg of client.fetch(slice, { envelope: true, flags: true, size: true, internalDate: true }, { uid: true })) {
-        messages.push(summaryFromImap(msg));
-      }
-    }
-    messages.sort((a, b) => b.uid - a.uid);
-    return { total: uids.length, messages };
-  } finally {
-    lock.release();
-  }
+  const { account, backend } = open(accountId);
+  return backend.listMessages(account, folder, page, query);
 }
 
-/** Get the raw source of a message. */
 async function rawMessage(accountId, folder, uid) {
-  const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') return fs.readFileSync(path.join(localDir(accountId), `${uid}.eml`));
-  const client = await imap(accountId);
-  const lock = await client.getMailboxLock(folder);
-  try {
-    const { content } = await client.download(String(uid), undefined, { uid: true });
-    const chunks = [];
-    for await (const c of content) chunks.push(c);
-    return Buffer.concat(chunks);
-  } finally {
-    lock.release();
-  }
+  const { account, backend } = open(accountId);
+  return backend.rawMessage(account, folder, uid);
 }
 
 /**
  * Fetch and parse a full message. Attachments are returned as metadata; the
- * content is fetched separately when the user saves one.
+ * content is fetched separately when the user saves or previews one.
  */
-async function getMessage(accountId, folder, uid) {
+async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
   const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
-  await setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
+  if (markSeen) await setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
   return {
     uid,
     subject: parsed.subject || '',
     from: parsed.from?.value || [],
     to: parsed.to?.value || [],
     cc: parsed.cc?.value || [],
+    bcc: parsed.bcc?.value || [],
     replyTo: parsed.replyTo?.value || [],
     date: (parsed.date || new Date()).toISOString(),
     messageId: parsed.messageId || '',
+    inReplyTo: parsed.inReplyTo || '',
     references: [].concat(parsed.references || []),
     html: parsed.html || '',
     text: parsed.text || '',
-    attachments: (parsed.attachments || []).map((a, i) => ({
-      index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size
-    }))
+    attachments: (parsed.attachments || [])
+      // Inline images of HTML mails are part of the body, not attachments.
+      .map((a, i) => ({ index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related }))
+      .filter((a) => !a.related)
   };
 }
 
@@ -298,159 +144,226 @@ async function getMessage(accountId, folder, uid) {
 async function getAttachment(accountId, folder, uid, index) {
   const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
   const a = parsed.attachments[index];
-  return { filename: a.filename || `attachment-${index + 1}`, content: a.content };
+  if (!a) throw new Error('Attachment not found');
+  return { filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, content: a.content };
 }
 
-/** Set or clear flags (seen, flagged). */
+/** Write all attachments of a message to a directory (used when a draft is reopened). */
+async function extractAttachments(accountId, folder, uid, dir) {
+  const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
+  fs.mkdirSync(dir, { recursive: true });
+  return (parsed.attachments || []).filter((a) => !a.related).map((a, i) => {
+    const name = path.basename(a.filename || `attachment-${i + 1}`);
+    const file = path.join(dir, `${i}-${name}`);
+    fs.writeFileSync(file, a.content, { mode: 0o600 });
+    return { path: file, name, size: a.size };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Changing messages                                                   */
+/* ------------------------------------------------------------------ */
+
+/** Set or clear flags (seen, flagged, answered). */
 async function setFlags(accountId, folder, uid, flags) {
-  const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') {
-    const index = readIndex(accountId);
-    const m = index.messages.find((x) => x.uid === uid);
-    if (m) Object.assign(m, flags);
-    writeIndex(accountId, index);
-    return;
-  }
-  const client = await imap(accountId);
-  const lock = await client.getMailboxLock(folder);
-  try {
-    const map = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' };
-    for (const [k, v] of Object.entries(flags)) {
-      if (!map[k]) continue;
-      if (v) await client.messageFlagsAdd(String(uid), [map[k]], { uid: true });
-      else await client.messageFlagsRemove(String(uid), [map[k]], { uid: true });
-    }
-  } finally {
-    lock.release();
-  }
+  const { account, backend } = open(accountId);
+  return backend.setFlags(account, folder, uid, flags);
 }
 
-/** Move a message to another folder. */
+/** Move a message to another folder of the same account. */
 async function moveMessage(accountId, folder, uid, target) {
-  const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') {
-    const index = readIndex(accountId);
-    const m = index.messages.find((x) => x.uid === uid);
-    if (m) m.folder = target;
-    writeIndex(accountId, index);
-    return;
-  }
-  const client = await imap(accountId);
-  const lock = await client.getMailboxLock(folder);
-  try { await client.messageMove(String(uid), target, { uid: true }); }
-  finally { lock.release(); }
+  const { account, backend } = open(accountId);
+  if (folder === target) return uid;
+  return backend.moveMessage(account, folder, uid, target);
+}
+
+/** Folder with a given role ('trash', 'drafts', ...) or undefined. */
+async function folderByRole(accountId, role) {
+  return (await listFolders(accountId)).find((f) => f.role === role);
 }
 
 /**
- * Delete a message: move it to the trash, or expunge it when it already is
- * in the trash (same behaviour as Apple Mail and Thunderbird).
+ * Delete a message: move it to the trash, or delete it permanently when it
+ * already is in the trash (same behaviour as Apple Mail and Thunderbird).
  */
 async function deleteMessage(accountId, folder, uid) {
-  const account = store.getAccount(accountId);
-  const folders = await listFolders(accountId);
-  const trash = folders.find((f) => f.role === 'trash');
-  if (trash && trash.path !== folder) return moveMessage(accountId, folder, uid, trash.path);
-  if (account.protocol === 'pop3') {
-    const index = readIndex(accountId);
-    index.messages = index.messages.filter((m) => m.uid !== uid);
-    writeIndex(accountId, index);
-    fs.rmSync(path.join(localDir(accountId), `${uid}.eml`), { force: true });
-    return;
-  }
-  const client = await imap(accountId);
-  const lock = await client.getMailboxLock(folder);
-  try { await client.messageDelete(String(uid), { uid: true }); }
-  finally { lock.release(); }
+  const { account, backend } = open(accountId);
+  // Safety net: the APIs have a fixed trash name even if the folder list
+  // did not contain it - a message is never deleted permanently by mistake.
+  const trash = await folderByRole(accountId, 'trash') || (backend.TRASH ? { path: backend.TRASH } : null);
+  if (trash && trash.path !== folder) return backend.moveMessage(account, folder, uid, trash.path);
+  return backend.expunge(account, folder, uid);
 }
 
+/** Look up a message by its Message-ID header. */
+async function findByMessageId(accountId, folder, messageId) {
+  const { account, backend } = open(accountId);
+  return backend.findByMessageId(account, folder, messageId);
+}
+
+/* ------------------------------------------------------------------ */
+/* Composing, sending and drafts                                       */
+/* ------------------------------------------------------------------ */
+
 /**
- * Send a message through SMTP and store a copy in the "Sent" folder.
- * @param {string} accountId
+ * Build a Nodemailer message object from the composer's data.
+ * @param {object} account
  * @param {{to:string, cc?:string, bcc?:string, subject:string, text:string,
  *          html?:string, inReplyTo?:string, references?:string[],
- *          attachments?:Array<{path:string}>}} mail
+ *          attachments?:Array<{path:string, name?:string}>}} mail
  */
-async function sendMail(accountId, mail) {
-  const account = store.getAccount(accountId);
-  const auth = await authFor(account);
-  const transport = nodemailer.createTransport({
-    host: account.smtp.host,
-    port: Number(account.smtp.port),
-    secure: !!account.smtp.secure,
-    requireTLS: !account.smtp.secure, // force STARTTLS on port 587
-    auth: auth.accessToken ? { type: 'OAuth2', user: auth.user, accessToken: auth.accessToken } : auth
-  });
-  const message = {
+function buildMessage(account, mail) {
+  return {
     from: { name: account.name || '', address: account.email },
-    to: mail.to, cc: mail.cc || undefined, bcc: mail.bcc || undefined,
-    subject: mail.subject, text: mail.text, html: mail.html || undefined,
+    to: mail.to || undefined, cc: mail.cc || undefined, bcc: mail.bcc || undefined,
+    subject: mail.subject || '', text: mail.text || '', html: mail.html || undefined,
     inReplyTo: mail.inReplyTo || undefined,
     references: mail.references?.length ? mail.references : undefined,
-    attachments: (mail.attachments || []).map((a) => ({ path: a.path }))
+    attachments: (mail.attachments || []).map((a) => ({ path: a.path, filename: a.name || path.basename(a.path) }))
   };
+}
+
+/** Compile a message object into a MIME source (keeping Bcc for own copies). */
+function compile(message) {
+  return new MailComposer({ ...message, keepBcc: true }).compile().build();
+}
+
+/** Send a message; a saved draft of it is removed afterwards. */
+async function sendMail(accountId, mail) {
+  const { account, backend } = open(accountId);
+  const message = buildMessage(account, mail);
+  const raw = await compile(message);
+  const sent = await folderByRole(accountId, 'sent').catch(() => null);
   try {
-    await transport.sendMail(message);
+    await backend.send(account, message, raw, sent?.path);
   } catch (err) {
     if (account.authType === 'oauth2') oauth.invalidate(accountId);
     throw explain(err, account);
   }
-
-  // Build the raw message once more for the "Sent" copy (without Bcc header
-  // being visible to recipients, but kept for the sender's own copy).
-  const raw = await new MailComposer({ ...message, keepBcc: true }).compile().build();
-  if (account.protocol === 'pop3') {
-    await storeLocal(accountId, 'Sent', raw);
-  } else if (account.provider !== 'gmail' && !/office365|outlook/.test(account.smtp.host)) {
-    // Gmail and Microsoft store sent mail automatically; others need APPEND.
-    const sent = (await listFolders(accountId)).find((f) => f.role === 'sent');
-    if (sent) await (await imap(accountId)).append(sent.path, raw, ['\\Seen']);
-  }
+  if (mail.draft?.uid != null) await backend.expunge(account, mail.draft.folder, mail.draft.uid).catch(() => {});
+  // Mark the original message as answered.
+  if (mail.replyTo?.uid != null) await setFlags(accountId, mail.replyTo.folder, mail.replyTo.uid, { answered: true }).catch(() => {});
 }
 
-/** Verify that incoming and outgoing servers accept the credentials. */
-async function testAccount(accountId) {
-  const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') {
-    const c = new Pop3Client(account.incoming);
-    try {
-      await c.connect();
-      const auth = await authFor(account);
-      await c.login(auth.user, auth.pass);
-    } catch (err) {
-      throw explain(err, account);
-    } finally {
-      await c.quit();
-    }
-  } else {
-    await disconnect(accountId);
-    // Open the inbox as well: Outlook.com accepts the login and only fails
-    // on the first mailbox access ("User is authenticated but not connected").
-    await (await imap(accountId)).status('INBOX', { messages: true });
-  }
-  const auth = await authFor(account);
-  const transport = nodemailer.createTransport({
-    host: account.smtp.host, port: Number(account.smtp.port), secure: !!account.smtp.secure,
-    requireTLS: !account.smtp.secure,
-    auth: auth.accessToken ? { type: 'OAuth2', user: auth.user, accessToken: auth.accessToken } : auth
-  });
+/**
+ * Save a draft in the account's Drafts folder and remove the previous
+ * version. Returns where the new version is stored ({ folder, uid }).
+ * The uid may be null when the server cannot report it (no UIDPLUS); the
+ * draft is then found again through its Message-ID.
+ */
+async function saveDraft(accountId, mail, previous) {
+  const { account, backend } = open(accountId);
+  const drafts = await folderByRole(accountId, 'drafts');
+  if (!drafts) throw Object.assign(new Error('No drafts folder'), { code: 'NO_DRAFTS' });
+  const message = buildMessage(account, mail);
+  message.messageId = `<${require('node:crypto').randomUUID()}@mailspace.draft>`;
+  const raw = await compile(message);
+  let { uid } = await backend.append(account, drafts.path, raw, { seen: true, draft: true });
+  if (uid == null) uid = await backend.findByMessageId(account, drafts.path, message.messageId).catch(() => null);
+  if (previous?.uid != null) await backend.expunge(account, previous.folder, previous.uid).catch(() => {});
+  return { folder: drafts.path, uid };
+}
+
+/** Delete a saved draft (when a message is discarded). */
+async function deleteDraft(accountId, draft) {
+  if (!draft || draft.uid == null) return;
+  const { account, backend } = open(accountId);
+  await backend.expunge(account, draft.folder, draft.uid);
+}
+
+/* ------------------------------------------------------------------ */
+/* Folders                                                             */
+/* ------------------------------------------------------------------ */
+
+async function createFolder(accountId, parent, name) {
+  const { account, backend } = open(accountId);
+  return backend.createFolder(account, parent || '', name);
+}
+
+async function renameFolder(accountId, folder, name) {
+  const { account, backend } = open(accountId);
+  return backend.renameFolder(account, folder, name);
+}
+
+async function deleteFolder(accountId, folder) {
+  const { account, backend } = open(accountId);
+  return backend.deleteFolder(account, folder);
+}
+
+/** Return the path of a top-level folder with this name, creating it if needed. */
+async function ensureFolder(accountId, name) {
+  const existing = (await listFolders(accountId)).find((f) => !f.depth && f.name === name);
+  return existing ? existing.path : createFolder(accountId, '', name);
+}
+
+/* ------------------------------------------------------------------ */
+/* Import and export                                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Export a folder into an mbox file.
+ * @param {(done:number, total:number) => void} [progress]
+ * @returns {Promise<number>} number of exported messages
+ */
+async function exportFolder(accountId, folder, file, progress = () => {}) {
+  const out = fs.openSync(file, 'w', 0o600);
+  let count = 0;
   try {
-    await transport.verify();
+    for (let page = 0; ; page++) {
+      const { total, messages } = await listMessages(accountId, folder, page);
+      for (const m of messages) {
+        const raw = await rawMessage(accountId, folder, m.uid);
+        fs.writeSync(out, impex.toMboxEntry(raw, { from: m.from?.address, date: m.date }));
+        progress(++count, total);
+      }
+      if (messages.length < PAGE_SIZE || count >= total) break;
+    }
+  } finally {
+    fs.closeSync(out);
+  }
+  return count;
+}
+
+/**
+ * Import messages from files or folders (.eml, .emlx, mbox, Apple Mail
+ * export folders) into a folder of an account.
+ * @returns {Promise<number>} number of imported messages
+ */
+async function importFiles(accountId, folder, files, progress = () => {}) {
+  const { account, backend } = open(accountId);
+  const raws = files.flatMap((f) => impex.readImport(f));
+  let count = 0;
+  for (const raw of raws) {
+    await backend.append(account, folder, raw, { seen: true });
+    progress(++count, raws.length);
+  }
+  return count;
+}
+
+/* ------------------------------------------------------------------ */
+/* Accounts                                                            */
+/* ------------------------------------------------------------------ */
+
+/** Verify that the account's servers (or API) accept the credentials. */
+async function testAccount(accountId) {
+  const { account, backend } = open(accountId);
+  try {
+    await backend.test(account);
   } catch (err) {
+    if (account.authType === 'oauth2') oauth.invalidate(accountId);
     throw explain(err, account);
   }
   return true;
 }
 
-/** Close the IMAP connection of an account (e.g. after editing it). */
+/** Close the connections of an account (e.g. after editing it). */
 async function disconnect(accountId) {
-  const c = imapPool.get(accountId);
-  imapPool.delete(accountId);
-  if (c) await c.logout().catch(() => {});
+  await Promise.all(Object.values(BACKENDS).map((b) => b.close(accountId).catch(() => {})));
 }
 
-/** Remove local cache of an account. */
+/** Remove the local cache of an account. */
 function purgeLocal(accountId) {
-  fs.rmSync(path.join(app.getPath('userData'), 'cache', accountId), { recursive: true, force: true });
+  BACKENDS.pop3.purge(accountId);
 }
 
 /**
@@ -481,15 +394,11 @@ function robust(fn) {
   };
 }
 
-module.exports = {
-  listFolders: robust(listFolders),
-  listMessages: robust(listMessages),
-  getMessage: robust(getMessage),
-  getAttachment: robust(getAttachment),
-  setFlags: robust(setFlags),
-  moveMessage: robust(moveMessage),
-  deleteMessage: robust(deleteMessage),
-  sendMail: robust(sendMail),
-  testAccount: robust(testAccount),
-  disconnect, purgeLocal, explain, PAGE_SIZE
+const api = {
+  listFolders, listMessages, getMessage, getAttachment, extractAttachments, setFlags, moveMessage,
+  deleteMessage, findByMessageId, sendMail, saveDraft, deleteDraft, createFolder, renameFolder,
+  deleteFolder, ensureFolder, exportFolder, importFiles, testAccount
 };
+for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
+
+module.exports = { ...api, disconnect, purgeLocal, explain, backendName, PAGE_SIZE, SNOOZE_FOLDER };

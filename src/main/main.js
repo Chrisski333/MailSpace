@@ -6,10 +6,15 @@
  *  - create the application window with a hardened configuration
  *    (context isolation, sandbox, no Node.js in the renderer),
  *  - expose a small, explicit IPC API to the renderer (see preload.js),
- *  - delegate all mail work to mail.js and all storage to store.js.
+ *  - delegate all mail work to mail.js and all storage to store.js,
+ *  - run the background services: IMAP IDLE push (watcher.js), "send later"
+ *    and snooze (scheduler.js), tray icon and unread badge (tray.js),
+ *  - act as the system's mail program for mailto: links (mailto.js).
  */
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
+const crypto = require('node:crypto');
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification } = require('electron');
 const store = require('./store');
 const mail = require('./mail');
@@ -17,13 +22,26 @@ const oauth = require('./oauth');
 const { PROVIDERS, guessProvider } = require('./providers');
 const i18n = require('../shared/i18n');
 const updater = require('./updater');
+const watcher = require('./watcher');
+const scheduler = require('./scheduler');
+const tray = require('./tray');
+const impex = require('./impex');
+const { parseMailto, fromArgv } = require('./mailto');
 
-/** Translation function for the native menu, following the UI language. */
-function menuTranslator() {
+/** Translation function for native UI, following the UI language. */
+function translator() {
   return i18n.translator(i18n.resolveLanguage(store.getSettings().language, app.getLocale()));
 }
 
 let mainWindow = null;
+/** mailto: link received before the window was ready. */
+let pendingMailto = null;
+
+/** Temporary folder for attachment previews and reopened drafts. */
+const tempDir = path.join(os.tmpdir(), `mailspace-${process.pid}`);
+
+/** Send an event to the window (if it exists). */
+const toWindow = (channel, ...args) => mainWindow?.webContents.send(channel, ...args);
 
 /** Create the main window. */
 function createWindow() {
@@ -50,12 +68,53 @@ function createWindow() {
 
   // Never navigate the app window away; open web links in the browser.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(https?|mailto):/i.test(url)) shell.openExternal(url);
+    if (/^https?:/i.test(url)) shell.openExternal(url);
+    else if (/^mailto:/i.test(url)) openMailto(url);
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith('file://')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); }
   });
+
+  // "Keep running in the tray": closing the window only hides it.
+  mainWindow.on('close', (e) => {
+    if (!app.isQuitting && store.getSettings().closeToTray && tray.hasTray()) {
+      e.preventDefault();
+      mainWindow.hide();
+    }
+  });
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+/** Open the composer for a mailto: link (now or as soon as the window is ready). */
+function openMailto(url) {
+  const fields = parseMailto(url);
+  if (!fields) return;
+  if (mainWindow && !mainWindow.webContents.isLoading()) {
+    tray.showWindow();
+    toWindow('mailto', fields);
+  } else {
+    pendingMailto = fields;
+  }
+}
+
+/** Is MailSpace the system's handler for mailto: links? */
+function isDefaultMail() {
+  try { return app.isDefaultProtocolClient('mailto'); } catch { return false; }
+}
+
+/** Register MailSpace as handler for mailto: links. */
+function setDefaultMail() {
+  // In development the app runs as "electron <path>"; pass the path along.
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('mailto', process.execPath, [path.resolve(process.argv[1])]);
+  } else {
+    app.setAsDefaultProtocolClient('mailto');
+  }
+  const ok = isDefaultMail();
+  // Windows 10/11 let only the user choose default apps: open the settings page.
+  if (!ok && process.platform === 'win32') shell.openExternal('ms-settings:defaultapps');
+  return ok;
 }
 
 /** Wrap an IPC handler so that errors reach the renderer as plain messages. */
@@ -70,6 +129,48 @@ function handle(channel, fn) {
   });
 }
 
+/** Show a PDF in its own window with Chromium's built-in PDF viewer. */
+function showPdf(file, title) {
+  const win = new BrowserWindow({
+    width: 900, height: 1000, title, parent: undefined,
+    icon: path.join(__dirname, '..', 'renderer', 'icon.png'),
+    webPreferences: { plugins: true, sandbox: true, contextIsolation: true, nodeIntegration: false }
+  });
+  win.setMenuBarVisibility(false);
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.loadFile(file);
+}
+
+/** Create a fresh folder inside the temporary directory. */
+function freshTempDir() {
+  const dir = path.join(tempDir, crypto.randomUUID());
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/** Create MailSpace accounts from a Thunderbird profile. Passwords are not imported. */
+function importThunderbirdAccounts(profilePath) {
+  const drafts = impex.thunderbirdAccounts(fs.readFileSync(path.join(profilePath, 'prefs.js'), 'utf8'));
+  const known = new Set(store.listAccounts().map((a) => `${a.email}|${a.incoming?.host}`.toLowerCase()));
+  let added = 0;
+  for (const d of drafts) {
+    if (!d.email || !d.incoming.host || known.has(`${d.email}|${d.incoming.host}`.toLowerCase())) continue;
+    const guess = guessProvider(d.email);
+    // Known providers (Gmail, Outlook.com, ...) keep their preset; everything
+    // else becomes a generic IMAP or POP3 account with Thunderbird's servers.
+    const provider = d.protocol === 'pop3' ? 'pop3' : (PROVIDERS[guess] && guess !== 'pop3' ? guess : 'imap');
+    const oauthProvider = PROVIDERS[provider]?.oauthProvider || '';
+    store.saveAccount({
+      label: d.label, name: d.name || '', email: d.email, username: d.username,
+      provider, protocol: d.protocol, incoming: d.incoming, smtp: d.smtp,
+      authType: d.oauth && oauthProvider ? 'oauth2' : 'password', oauthProvider,
+      imported: true
+    });
+    added++;
+  }
+  return added;
+}
+
 /** Register all IPC endpoints used by the renderer. */
 function registerIpc() {
   handle('app:info', () => ({
@@ -77,15 +178,22 @@ function registerIpc() {
     platform: process.platform,
     encryption: store.isEncryptionAvailable(),
     locale: app.getLocale(),
-    providers: PROVIDERS
+    providers: PROVIDERS,
+    builtIn: oauth.builtInClients(),
+    defaultMail: isDefaultMail()
   }));
   handle('app:guessProvider', (email) => guessProvider(email));
+  handle('app:setDefaultMail', () => setDefaultMail());
+  handle('app:pendingMailto', () => { const m = pendingMailto; pendingMailto = null; return m; });
+  handle('app:badge', (count, overlay) => tray.setUnread(count, overlay));
 
   handle('settings:get', () => store.getSettings());
   handle('settings:save', (s) => {
     const saved = store.saveSettings(s);
     nativeTheme.themeSource = saved.theme;
     buildMenu(); // the menu follows the selected language
+    tray.refresh(saved.showTray !== false, translator());
+    watcher.sync();
     return saved;
   });
 
@@ -93,30 +201,57 @@ function registerIpc() {
   handle('accounts:save', async (account) => {
     const id = store.saveAccount(account);
     await mail.disconnect(id);
+    watcher.restart(id);
     return id;
   });
   handle('accounts:delete', async (id) => {
     await mail.disconnect(id);
     mail.purgeLocal(id);
     store.deleteAccount(id);
+    watcher.sync();
   });
   handle('accounts:test', (id) => mail.testAccount(id));
   handle('accounts:setGroups', (mapping) => store.setAccountGroups(mapping));
   handle('accounts:reorder', (ids) => store.reorderAccounts(ids));
   // Browser sign-in. Returns the secret to store and the address of the
   // account that was actually chosen in the browser.
-  handle('accounts:oauth', async (provider, email) => {
-    const tokens = await oauth.signIn(provider, email);
+  handle('accounts:oauth', async (provider, email, api) => {
+    const tokens = await oauth.signIn(provider, email, api);
     return { secret: JSON.stringify({ refreshToken: tokens.refreshToken }), email: tokens.email };
+  });
+  handle('accounts:thunderbirdProfiles', () => impex.findThunderbirdProfiles());
+  handle('accounts:importThunderbird', async (profilePath) => {
+    let p = profilePath;
+    if (!p) {
+      const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+      if (canceled || !filePaths[0]) return null;
+      p = filePaths[0];
+    }
+    if (!fs.existsSync(path.join(p, 'prefs.js'))) throw Object.assign(new Error('No Thunderbird profile'), { code: 'NO_PROFILE' });
+    const added = importThunderbirdAccounts(p);
+    watcher.sync();
+    return added;
   });
 
   handle('mail:folders', (id) => mail.listFolders(id));
   handle('mail:list', (id, folder, page, query) => mail.listMessages(id, folder, page, query));
-  handle('mail:get', (id, folder, uid) => mail.getMessage(id, folder, uid));
+  handle('mail:get', (id, folder, uid, opts) => mail.getMessage(id, folder, uid, opts));
   handle('mail:flags', (id, folder, uid, flags) => mail.setFlags(id, folder, uid, flags));
   handle('mail:move', (id, folder, uid, target) => mail.moveMessage(id, folder, uid, target));
   handle('mail:delete', (id, folder, uid) => mail.deleteMessage(id, folder, uid));
   handle('mail:send', (id, message) => mail.sendMail(id, message));
+  handle('mail:saveDraft', (id, message, previous) => mail.saveDraft(id, message, previous));
+  handle('mail:deleteDraft', (id, draft) => mail.deleteDraft(id, draft));
+  handle('mail:draftAttachments', (id, folder, uid) => mail.extractAttachments(id, folder, uid, freshTempDir()));
+  handle('mail:createFolder', (id, parent, name) => mail.createFolder(id, parent, name));
+  handle('mail:renameFolder', (id, folder, name) => mail.renameFolder(id, folder, name));
+  handle('mail:deleteFolder', (id, folder) => mail.deleteFolder(id, folder));
+
+  // Send later / snooze
+  handle('schedule:send', (id, message, at) => scheduler.scheduleSend(id, message, at));
+  handle('schedule:snooze', (id, folder, uid, at, info) => scheduler.snooze(id, folder, uid, at, info));
+  handle('schedule:list', () => scheduler.list());
+  handle('schedule:cancel', (jobId) => scheduler.cancel(jobId));
 
   // Save an attachment via the native "Save as" dialog.
   handle('mail:saveAttachment', async (id, folder, uid, index) => {
@@ -129,14 +264,56 @@ function registerIpc() {
     return true;
   });
 
+  // Preview: images come back as data URL, PDFs open in a viewer window.
+  handle('mail:previewAttachment', async (id, folder, uid, index) => {
+    const att = await mail.getAttachment(id, folder, uid, index);
+    const type = String(att.contentType || '').toLowerCase();
+    if (/^image\/(png|jpe?g|gif|webp|bmp|avif)$/.test(type)) {
+      return { kind: 'image', filename: att.filename, url: `data:${type};base64,${att.content.toString('base64')}` };
+    }
+    if (type === 'application/pdf' || /\.pdf$/i.test(att.filename)) {
+      const file = path.join(freshTempDir(), path.basename(att.filename).replace(/[^\w.\- ]/g, '_') || 'document.pdf');
+      fs.writeFileSync(file, att.content, { mode: 0o600 });
+      showPdf(file, att.filename);
+      return { kind: 'pdf' };
+    }
+    return { kind: 'none' };
+  });
+
+  // Export a folder as mbox / import messages.
+  handle('mail:exportFolder', async (id, folder, name) => {
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: path.join(app.getPath('documents'), `${String(name || 'mailbox').replace(/[\\/:*?"<>|]/g, '_')}.mbox`),
+      filters: [{ name: 'mbox', extensions: ['mbox'] }]
+    });
+    if (canceled || !filePath) return null;
+    return mail.exportFolder(id, folder, filePath, (done, total) => toWindow('progress', { done, total }));
+  });
+  handle('mail:importMessages', async (id, folder, asFolder) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      properties: asFolder ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections'],
+      filters: asFolder ? undefined : [{ name: 'E-Mail (mbox, eml, emlx)', extensions: ['mbox', 'eml', 'emlx', '*'] }]
+    });
+    if (canceled || !filePaths.length) return null;
+    return mail.importFiles(id, folder, filePaths, (done, total) => toWindow('progress', { done, total }));
+  });
+
   // Choose files to attach; only paths are returned to the renderer.
   handle('dialog:pickFiles', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'] });
     return canceled ? [] : filePaths.map((p) => ({ path: p, name: path.basename(p), size: fs.statSync(p).size }));
   });
+  // Size and name of dropped files (the renderer only knows their paths).
+  handle('files:info', (paths) => paths
+    .filter((p) => typeof p === 'string' && fs.existsSync(p) && fs.statSync(p).isFile())
+    .map((p) => ({ path: p, name: path.basename(p), size: fs.statSync(p).size })));
 
   handle('app:notify', (title, body) => {
-    if (Notification.isSupported()) new Notification({ title, body, silent: false }).show();
+    if (Notification.isSupported()) {
+      const n = new Notification({ title, body, silent: false });
+      n.on('click', () => tray.showWindow());
+      n.show();
+    }
   });
   handle('app:openExternal', (url) => { if (/^https?:/i.test(url)) shell.openExternal(url); });
 
@@ -146,11 +323,11 @@ function registerIpc() {
   handle('update:install', () => updater.install());
 }
 
-/** Native application menu with the usual mail shortcuts. */
+/** Native application menu with the usual mail shortcuts (Thunderbird-like). */
 function buildMenu() {
-  const send = (cmd) => () => mainWindow?.webContents.send('menu', cmd);
+  const send = (cmd) => () => toWindow('menu', cmd);
   const isMac = process.platform === 'darwin';
-  const t = menuTranslator();
+  const t = translator();
   const template = [
     ...(isMac ? [{ role: 'appMenu' }] : []),
     { label: t('menuFile'), submenu: [
@@ -158,48 +335,85 @@ function buildMenu() {
       { label: t('addAccount') + '…', click: send('addAccount') },
       { label: t('manageGroups') + '…', click: send('groups') },
       { type: 'separator' },
+      { label: t('importExport'), submenu: [
+        { label: t('importThunderbird') + '…', click: send('importThunderbird') },
+        { label: t('importMessages') + '…', click: send('importMessages') },
+        { label: t('exportFolder') + '…', click: send('exportFolder') }
+      ] },
+      { label: t('scheduled') + '…', click: send('scheduled') },
+      { type: 'separator' },
       { label: t('settings') + '…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { type: 'separator' },
-      isMac ? { role: 'close' } : { role: 'quit' }
+      isMac ? { role: 'close' } : { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: () => { app.isQuitting = true; app.quit(); } }
     ] },
     { role: 'editMenu' },
     { label: t('menuMessage'), submenu: [
-      { label: t('getMail'), accelerator: 'CmdOrCtrl+Shift+N', click: send('refresh') },
+      { label: t('getMail'), accelerator: 'CmdOrCtrl+Shift+T', click: send('refresh') },
       { label: t('reply'), accelerator: 'CmdOrCtrl+R', click: send('reply') },
       { label: t('replyAll'), accelerator: 'CmdOrCtrl+Shift+R', click: send('replyAll') },
-      { label: t('forward'), accelerator: 'CmdOrCtrl+Shift+F', click: send('forward') },
+      { label: t('forward'), accelerator: 'CmdOrCtrl+L', click: send('forward') },
       { type: 'separator' },
-      { label: t('toggleFlag'), accelerator: 'CmdOrCtrl+Shift+L', click: send('flag') },
-      { label: t('markUnread'), accelerator: 'CmdOrCtrl+Shift+U', click: send('unread') }
+      { label: t('toggleFlag'), click: send('flag') },
+      { label: t('markUnread'), click: send('unread') },
+      { label: t('snooze') + '…', click: send('snooze') }
     ] },
-    { role: 'viewMenu' },
+    { label: t('menuView'), submenu: [
+      { label: t('conversationView'), click: send('toggleThreads') },
+      { type: 'separator' },
+      { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' },
+      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }
+    ] },
     { role: 'windowMenu' },
     { role: 'help', submenu: [
+      { label: t('shortcuts'), accelerator: 'F1', click: send('shortcuts') },
       { label: t('checkUpdates'), click: () => updater.check(true) }
     ] }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// macOS delivers mailto: links through "open-url" (also before "ready").
+app.on('open-url', (e, url) => { e.preventDefault(); openMailto(url); });
+
 // Only one instance should access the local store at a time.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (mainWindow) { mainWindow.restore(); mainWindow.focus(); } });
+  pendingMailto = parseMailto(fromArgv(process.argv));
+  app.on('second-instance', (_e, argv) => {
+    const url = fromArgv(argv);
+    if (url) openMailto(url);
+    else tray.showWindow();
+  });
+  app.on('before-quit', () => { app.isQuitting = true; });
   app.whenReady().then(() => {
-    nativeTheme.themeSource = store.getSettings().theme;
+    const settings = store.getSettings();
+    nativeTheme.themeSource = settings.theme;
     registerIpc();
     buildMenu();
     createWindow();
+    tray.init({ window: () => mainWindow, t: translator(), send: (cmd) => toWindow('menu', cmd), enabled: settings.showTray !== false });
+
+    // Push: IMAP IDLE tells the window about new messages immediately.
+    watcher.init((event) => toWindow('mail:changed', event));
+    // Send later / snooze.
+    scheduler.init((event) => {
+      toWindow('scheduled', event);
+      if (event.type === 'returned' || event.type === 'sent') toWindow('mail:changed', { accountId: event.accountId });
+    });
 
     // Updates: forward status events to the window; check automatically a
     // little after start-up and then every twelve hours (if enabled).
-    updater.init((event) => mainWindow?.webContents.send('update', event));
+    updater.init((event) => toWindow('update', event));
     const autoCheck = () => { if (store.getSettings().autoUpdate) updater.check(false); };
     setTimeout(autoCheck, 10 * 1000);
     setInterval(autoCheck, 12 * 60 * 60 * 1000);
 
-    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+    app.on('activate', () => { if (!mainWindow) createWindow(); else tray.showWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  app.on('will-quit', () => {
+    watcher.stopAll();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
 }

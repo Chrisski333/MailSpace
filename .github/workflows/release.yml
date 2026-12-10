@@ -46,6 +46,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y rpm libarchive-tools
       - run: npm ci
       - run: npm test
+      # Built-in OAuth client ids (optional). They come from the repository
+      # settings (Settings → Secrets and variables → Actions), are written to
+      # the git-ignored src/main/build-config.json and packaged with the app.
+      - name: Write OAuth build configuration
+        env:
+          MAILSPACE_MS_CLIENT_ID: ${{ vars.MAILSPACE_MS_CLIENT_ID }}
+          MAILSPACE_GOOGLE_CLIENT_ID: ${{ vars.MAILSPACE_GOOGLE_CLIENT_ID }}
+          MAILSPACE_GOOGLE_CLIENT_SECRET: ${{ secrets.MAILSPACE_GOOGLE_CLIENT_SECRET }}
+        run: node scripts/write-build-config.js
       - run: npx electron-builder ${{ matrix.args }} --publish never
       - name: Upload to release
         shell: bash

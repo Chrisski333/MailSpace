@@ -1,0 +1,237 @@
+'use strict';
+/**
+ * IMAP backend (Gmail, Outlook.com, Exchange, iCloud and any IMAP server).
+ *
+ * Every backend in this folder implements the same interface, so that
+ * mail.js can treat them alike:
+ *
+ *   listFolders(account)                         -> [{ path, name, role, unseen, depth }]
+ *   listMessages(account, folder, page, query)   -> { total, messages: [summary] }
+ *   rawMessage(account, folder, uid)             -> Buffer (RFC 822 source)
+ *   setFlags(account, folder, uid, flags)        -> flags: { seen?, flagged?, answered? }
+ *   moveMessage(account, folder, uid, target)
+ *   expunge(account, folder, uid)                -> delete permanently
+ *   append(account, folder, raw, flags)          -> { uid } (uid may be null)
+ *   findByMessageId(account, folder, messageId)  -> uid | null
+ *   createFolder(account, parent, name) / renameFolder(account, path, name) / deleteFolder(account, path)
+ *   send(account, message, raw)                  -> deliver a message
+ *   test(account)                                -> throws when the account does not work
+ *   close(accountId)                             -> drop cached connections
+ *
+ * A "summary" is { uid, subject, from, to, date, seen, flagged, answered,
+ * size, messageId, inReplyTo, threadId }. `uid` is a number for IMAP and
+ * POP3 and a string id for the Graph and Gmail APIs.
+ */
+const { ImapFlow } = require('imapflow');
+const smtp = require('./smtp');
+const { authFor } = require('./auth');
+const oauth = require('../oauth');
+
+const PAGE_SIZE = 50;
+
+/** Open IMAP connections, keyed by account id. */
+const pool = new Map();
+
+/**
+ * Create (but do not connect) an ImapFlow client for an account.
+ * @param {object} [extra] additional ImapFlow options
+ */
+async function createClient(account, extra = {}) {
+  return new ImapFlow({
+    ...extra,
+    host: account.incoming.host,
+    port: Number(account.incoming.port),
+    secure: !!account.incoming.secure,
+    auth: await authFor(account),
+    logger: false,               // never log message content or credentials
+    emitLogs: false
+  });
+}
+
+/** Return a connected ImapFlow client for an account (re-using it). */
+async function connection(account) {
+  const existing = pool.get(account.id);
+  if (existing && existing.usable) return existing;
+  const client = await createClient(account);
+  client.on('error', () => pool.delete(account.id));
+  client.on('close', () => pool.delete(account.id));
+  try {
+    await client.connect();
+  } catch (err) {
+    // An expired or revoked access token: drop it so the next attempt
+    // fetches a fresh one with the refresh token.
+    if (account.authType === 'oauth2') oauth.invalidate(account.id);
+    throw err;
+  }
+  pool.set(account.id, client);
+  return client;
+}
+
+/** Run `fn` with the given mailbox selected (and locked against other calls). */
+async function withBox(account, folder, fn) {
+  const client = await connection(account);
+  const lock = await client.getMailboxLock(folder);
+  try { return await fn(client); } finally { lock.release(); }
+}
+
+/** Map special-use flags to a stable role name the UI can use for icons. */
+function roleOf(box) {
+  const map = { '\\Inbox': 'inbox', '\\Sent': 'sent', '\\Drafts': 'drafts', '\\Trash': 'trash',
+    '\\Junk': 'junk', '\\Archive': 'archive', '\\Flagged': 'flagged', '\\All': 'all' };
+  if (box.path.toUpperCase() === 'INBOX') return 'inbox';
+  return map[box.specialUse] || 'folder';
+}
+
+/** Convert an ImapFlow message into the common summary format. */
+function summary(msg) {
+  const env = msg.envelope || {};
+  return {
+    uid: msg.uid,
+    subject: env.subject || '',
+    from: env.from?.[0] || {},
+    to: env.to || [],
+    date: (env.date || msg.internalDate || new Date()).toISOString(),
+    seen: msg.flags?.has('\\Seen') || false,
+    flagged: msg.flags?.has('\\Flagged') || false,
+    answered: msg.flags?.has('\\Answered') || false,
+    size: msg.size || 0,
+    messageId: env.messageId || '',
+    inReplyTo: env.inReplyTo || '',
+    threadId: msg.threadId || ''          // only set by servers with OBJECTID/X-GM-EXT
+  };
+}
+
+async function listFolders(account) {
+  const client = await connection(account);
+  const boxes = await client.list({ statusQuery: { unseen: true } });
+  return boxes
+    .filter((b) => !b.flags?.has('\\Noselect'))
+    .map((b) => ({
+      path: b.path, name: b.name, role: roleOf(b), unseen: b.status?.unseen || 0,
+      delimiter: b.delimiter, depth: b.delimiter ? b.path.split(b.delimiter).length - 1 : 0
+    }));
+}
+
+async function listMessages(account, folder, page = 0, query = '') {
+  return withBox(account, folder, async (client) => {
+    // NOOP collects the server's pending updates for the open mailbox (new
+    // messages announced by EXISTS). Without it a cached connection may still
+    // believe the mailbox is empty and answer without asking the server.
+    if (page === 0) await client.noop();
+    let uids = query
+      ? await client.search({ or: [{ subject: query }, { from: query }, { body: query }] }, { uid: true })
+      : await client.search({ all: true }, { uid: true });
+    uids = (uids || []).sort((a, b) => b - a);
+    const slice = uids.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    const messages = [];
+    if (slice.length) {
+      const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true };
+      for await (const msg of client.fetch(slice, fields, { uid: true })) messages.push(summary(msg));
+    }
+    messages.sort((a, b) => b.uid - a.uid);
+    return { total: uids.length, messages };
+  });
+}
+
+async function rawMessage(account, folder, uid) {
+  return withBox(account, folder, async (client) => {
+    const { content } = await client.download(String(uid), undefined, { uid: true });
+    const chunks = [];
+    for await (const c of content) chunks.push(c);
+    return Buffer.concat(chunks);
+  });
+}
+
+const FLAG_NAMES = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' };
+
+async function setFlags(account, folder, uid, flags) {
+  return withBox(account, folder, async (client) => {
+    for (const [k, v] of Object.entries(flags)) {
+      if (!FLAG_NAMES[k]) continue;
+      if (v) await client.messageFlagsAdd(String(uid), [FLAG_NAMES[k]], { uid: true });
+      else await client.messageFlagsRemove(String(uid), [FLAG_NAMES[k]], { uid: true });
+    }
+  });
+}
+
+/** Move a message; returns its uid in the target folder when the server tells it (UIDPLUS). */
+async function moveMessage(account, folder, uid, target) {
+  return withBox(account, folder, async (client) => {
+    const res = await client.messageMove(String(uid), target, { uid: true });
+    return res?.uidMap?.get(Number(uid)) ?? null;
+  });
+}
+
+async function expunge(account, folder, uid) {
+  return withBox(account, folder, (client) => client.messageDelete(String(uid), { uid: true }));
+}
+
+/** Store a message in a folder (APPEND). Servers with UIDPLUS return its uid. */
+async function append(account, folder, raw, flags = {}) {
+  const list = [];
+  if (flags.seen) list.push('\\Seen');
+  if (flags.draft) list.push('\\Draft');
+  if (flags.flagged) list.push('\\Flagged');
+  const res = await (await connection(account)).append(folder, raw, list, flags.date);
+  return { uid: res?.uid ?? null };
+}
+
+async function findByMessageId(account, folder, messageId) {
+  return withBox(account, folder, async (client) => {
+    const uids = await client.search({ header: { 'message-id': messageId } }, { uid: true });
+    return uids?.length ? uids[uids.length - 1] : null;
+  });
+}
+
+/** Delimiter of the account's folder hierarchy ("/" or "."). */
+async function delimiterOf(account) {
+  const boxes = await (await connection(account)).list();
+  return boxes.find((b) => b.delimiter)?.delimiter || '/';
+}
+
+async function createFolder(account, parent, name) {
+  const client = await connection(account);
+  const path = parent ? parent + (await delimiterOf(account)) + name : name;
+  await client.mailboxCreate(path);
+  return path;
+}
+
+async function renameFolder(account, path, name) {
+  const delim = await delimiterOf(account);
+  const parts = path.split(delim);
+  parts[parts.length - 1] = name;
+  const target = parts.join(delim);
+  await (await connection(account)).mailboxRename(path, target);
+  return target;
+}
+
+async function deleteFolder(account, path) {
+  await (await connection(account)).mailboxDelete(path);
+}
+
+/** Send via SMTP. Providers that do not file sent mail themselves get an APPEND. */
+async function send(account, message, raw, sentFolder) {
+  await smtp.send(account, message);
+  const autoFiles = account.provider === 'gmail' || /office365|outlook/.test(account.smtp?.host || '');
+  if (!autoFiles && sentFolder) await append(account, sentFolder, raw, { seen: true });
+}
+
+async function test(account) {
+  await close(account.id);
+  // Open the inbox as well: Outlook.com accepts the login and only fails
+  // on the first mailbox access ("User is authenticated but not connected").
+  await (await connection(account)).status('INBOX', { messages: true });
+  await smtp.verify(account);
+}
+
+async function close(accountId) {
+  const c = pool.get(accountId);
+  pool.delete(accountId);
+  if (c) await c.logout().catch(() => {});
+}
+
+module.exports = {
+  name: 'imap', PAGE_SIZE, createClient,
+  listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
+  findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
+};

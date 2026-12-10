@@ -37,6 +37,11 @@ const state = {
   page: 0,
   query: '',
   selected: null,      // full message currently displayed (+ summary)
+  rows: [],            // list rows: conversations or single messages
+  sel: new Set(),      // keys of the selected rows (multi-selection)
+  anchor: null,        // row index where a Shift selection starts
+  dragMessages: null,  // messages being dragged onto a folder
+  scheduled: [],       // "send later" and snoozed messages
   remoteAllowed: false,
   update: null         // latest update status event from the main process
 };
@@ -85,7 +90,7 @@ function toast(msg, isError = false) {
  * Error codes from the main process that have a translated, more helpful
  * explanation (see explain() in src/main/mail.js).
  */
-const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword' };
+const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile' };
 
 /** Text to show for an error: the translated explanation if there is one. */
 const errorText = (err) => (ERROR_TEXTS[err?.code] ? t(ERROR_TEXTS[err.code]) : err?.message || String(err));
@@ -119,7 +124,7 @@ function applyIcons() {
 }
 
 /** Translated display name of a folder: special folders use the UI language. */
-const TRANSLATED_ROLES = { inbox: 'inbox', sent: 'sent', drafts: 'drafts', trash: 'trash', junk: 'junk', archive: 'archive', flagged: 'flagged', all: 'allMail' };
+const TRANSLATED_ROLES = { inbox: 'inbox', sent: 'sent', drafts: 'drafts', trash: 'trash', junk: 'junk', archive: 'archive', flagged: 'flagged', all: 'allMail', snoozed: 'snoozedFolder' };
 const folderName = (f) => (TRANSLATED_ROLES[f.role] ? t(TRANSLATED_ROLES[f.role]) : f.name);
 
 /** Translated label of an account type preset. */
@@ -131,8 +136,22 @@ function providerLabel(key, p) {
 /* Sidebar: group switcher, unified inbox, accounts and folders        */
 /* ------------------------------------------------------------------ */
 
-const ROLE_ICONS = { inbox: 'inbox', sent: 'sent', drafts: 'drafts', trash: 'trash', junk: 'junk', archive: 'archive', flagged: 'flag', all: 'all', folder: 'folder' };
-const ROLE_ORDER = ['inbox', 'drafts', 'sent', 'flagged', 'archive', 'junk', 'trash', 'all', 'folder'];
+const ROLE_ICONS = { inbox: 'inbox', sent: 'sent', drafts: 'drafts', trash: 'trash', junk: 'junk', archive: 'archive', flagged: 'flag', all: 'all', snoozed: 'clock', folder: 'folder' };
+const ROLE_ORDER = ['inbox', 'drafts', 'sent', 'snoozed', 'flagged', 'archive', 'junk', 'trash', 'all', 'folder'];
+
+/**
+ * Folders of an account in display order: special folders first, then the
+ * user's folders as a tree (IMAP: sorted by path so subfolders follow their
+ * parent; Graph and Gmail already deliver them in tree order).
+ */
+function sortedFolders(accountId) {
+  const list = (state.folders[accountId] || []).map((f, i) => ({ f, i }));
+  const special = list.filter((x) => x.f.role !== 'folder')
+    .sort((a, b) => ROLE_ORDER.indexOf(a.f.role) - ROLE_ORDER.indexOf(b.f.role) || a.i - b.i);
+  const own = list.filter((x) => x.f.role === 'folder')
+    .sort((a, b) => (a.f.delimiter && b.f.delimiter ? a.f.path.localeCompare(b.f.path) : a.i - b.i));
+  return [...special, ...own].map((x) => x.f);
+}
 
 /** Load folders for all accounts and redraw the sidebar. */
 async function loadSidebar() {
@@ -227,13 +246,36 @@ function sectionHead(text, actionIcon, actionTitle, onAction) {
 }
 
 /** Create a clickable sidebar entry. */
-function sidebarItem({ iconName, text, badge, active, nested, onClick }) {
+function sidebarItem({ iconName, text, badge, active, depth, onClick }) {
   const el = document.createElement('div');
-  el.className = 'folder' + (nested ? ' nested' : '') + (active ? ' active' : '');
+  el.className = 'folder' + (active ? ' active' : '');
+  if (depth) el.style.paddingLeft = `${12 + depth * 16}px`;
   el.innerHTML = `<span class="folder-label">${icon(iconName)}<span>${esc(text)}</span></span>` +
     (badge ? `<span class="badge">${badge}</span>` : '');
   el.onclick = onClick;
   return el;
+}
+
+/** Let messages be dropped onto a folder entry (moves them there). */
+function makeDropTarget(el, accountId, folderPath) {
+  el.addEventListener('dragover', (e) => {
+    if (!canDrop(accountId, folderPath)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    clearDropMarks();
+    el.classList.add('drop-target');
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+  el.addEventListener('drop', (e) => {
+    if (!canDrop(accountId, folderPath)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const list = state.dragMessages;
+    state.dragMessages = null;
+    clearDropMarks();
+    moveMessages(list, folderPath);
+  });
 }
 
 function renderSidebar() {
@@ -254,9 +296,12 @@ function renderSidebar() {
     return;
   }
   // The unified inbox of the selected group (or of all accounts) - only
-  // when it combines at least two accounts.
+  // when it combines at least two accounts - and the scheduled messages.
+  if (hasUnified(groupId) || state.scheduled.length) nav.append(sectionHead(t('mailboxes')));
+  if (state.scheduled.length) {
+    nav.append(sidebarItem({ iconName: 'clock', text: t('scheduled'), badge: state.scheduled.length, onClick: openScheduledDialog }));
+  }
   if (hasUnified(groupId)) {
-    nav.append(sectionHead(t('mailboxes')));
     nav.append(sidebarItem({
       iconName: 'unified',
       text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
@@ -276,19 +321,21 @@ function renderSidebar() {
     head.classList.add('drag-handle');
     head.draggable = true;
     head.title = t('dragToReorder');
+    head.addEventListener('contextmenu', (e) => accountMenu(e, acc));
     block.append(head);
     nav.append(block);
-    const folders = [...(state.folders[acc.id] || [])]
-      .sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || a.path.localeCompare(b.path));
-    for (const f of folders) {
-      block.append(sidebarItem({
+    for (const f of sortedFolders(acc.id)) {
+      const item = sidebarItem({
         iconName: ROLE_ICONS[f.role] || 'folder',
         text: folderName(f),
-        badge: f.unseen,
-        nested: f.delimiter && f.path.includes(f.delimiter) && f.role === 'folder',
+        badge: f.role === 'sent' || f.role === 'drafts' ? 0 : f.unseen,
+        depth: f.role === 'folder' ? f.depth || 0 : 0,
         active: state.current?.type === 'folder' && state.current.accountId === acc.id && state.current.folder === f.path,
         onClick: () => openFolder(acc.id, f)
-      }));
+      });
+      item.addEventListener('contextmenu', (e) => folderMenu(e, acc, f));
+      makeDropTarget(item, acc.id, f.path);
+      block.append(item);
     }
   }
   enableAccountDrag(nav);
@@ -380,6 +427,7 @@ async function openCurrent() {
   state.page = 0;
   state.query = $('#search').value = '';
   state.selected = null;
+  state.sel.clear();
   renderSidebar();
   renderMessage();
   await loadMessages();
@@ -410,15 +458,26 @@ async function fetchPage(page) {
   };
 }
 
-/** (Re-)load the current mailbox; `append` loads the next page. */
-async function loadMessages(append = false) {
+/**
+ * (Re-)load the current mailbox; `append` loads the next page. `quiet`
+ * keeps the list on screen while loading (automatic refresh).
+ */
+async function loadMessages(append = false, quiet = false) {
   if (!state.current) return;
   $('#folder-title').textContent = state.current.name;
-  if (!append) { state.page = 0; $('#message-list').innerHTML = `<li class="muted">${esc(t('loading'))}</li>`; }
+  if (!append) {
+    state.page = 0;
+    if (!quiet) $('#message-list').innerHTML = `<li class="muted">${esc(t('loading'))}</li>`;
+  }
   const res = await guard(() => fetchPage(state.page));
-  if (!res) { $('#message-list').innerHTML = ''; return; }
+  if (!res) { if (!quiet) $('#message-list').innerHTML = ''; return; }
   state.messages = append ? state.messages.concat(res.messages) : res.messages;
   state.total = res.total;
+  // The open message may have disappeared (moved, deleted or sent elsewhere).
+  if (!append && state.selected && !state.messages.some((m) => sameMsg(m, state.selected.summary))) {
+    state.selected = null;
+    renderMessage();
+  }
   renderList();
   // POP3 accounts download new mail while listing; refresh their (local,
   // therefore cheap) folder counts so the sidebar badges are up to date.
@@ -433,26 +492,157 @@ async function loadMessages(append = false) {
 }
 
 /** Identity of a message across accounts. */
-const sameMsg = (a, b) => a && b && a.uid === b.uid && a.accountId === b.accountId && a.folder === b.folder;
+const msgKey = (m) => `${m.accountId}|${m.folder}|${m.uid}`;
+const sameMsg = (a, b) => a && b && msgKey(a) === msgKey(b);
+
+/** Is the conversation view switched on? */
+const threadsOn = () => state.settings.conversationView !== false;
+
+/**
+ * Rows of the list: one per conversation (conversation view) or one per
+ * message. Each row has a key and its messages, newest first.
+ */
+function buildRows() {
+  if (threadsOn()) return Threads.groupThreads(state.messages, msgKey);
+  return state.messages.map((m) => ({ key: msgKey(m), messages: [m], latest: m, unread: m.seen ? 0 : 1, flagged: m.flagged }));
+}
+
+/** Row that contains a message. */
+const rowOf = (m) => state.rows.find((r) => r.messages.some((x) => sameMsg(x, m)));
+
+/** Messages the toolbar actions apply to: the selected rows, else the open message. */
+function selectedMessages() {
+  if (state.sel.size) return state.rows.filter((r) => state.sel.has(r.key)).flatMap((r) => r.messages);
+  return state.selected ? [state.selected.summary] : [];
+}
 
 function renderList() {
   const ul = $('#message-list');
   ul.innerHTML = '';
+  state.rows = buildRows();
+  // Forget selected rows that no longer exist.
+  const keys = new Set(state.rows.map((r) => r.key));
+  for (const k of [...state.sel]) if (!keys.has(k)) state.sel.delete(k);
   const showRecipient = ['sent', 'drafts'].includes(state.current?.role);
   const showAccount = state.current?.type === 'unified';
-  for (const m of state.messages) {
+  state.rows.forEach((row, index) => {
+    const m = row.latest;
     const li = document.createElement('li');
-    li.className = (m.seen ? '' : 'unread') + (m.flagged ? ' flagged' : '');
-    if (sameMsg(state.selected?.summary, m)) li.classList.add('selected');
-    const who = showRecipient ? fmtAddrs(m.to) : (m.from.name || m.from.address);
-    li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span><span class="date">${esc(fmtDate(m.date))}</span></div>
-      <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${m.flagged ? icon('flag', 'flag-mark') : ''}</div>
+    li.className = (row.unread ? 'unread' : '') + (row.flagged ? ' flagged' : '');
+    li.dataset.key = row.key;
+    if (state.sel.has(row.key)) li.classList.add('selected');
+    const who = showRecipient ? fmtAddrs(m.to)
+      : [...new Set(row.messages.map((x) => x.from.name || x.from.address))].slice(0, 3).join(', ');
+    const count = row.messages.length > 1 ? `<span class="thread-count">${row.messages.length}</span>` : '';
+    li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
+      <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${row.flagged ? icon('flag', 'flag-mark') : ''}</div>
       ${showAccount ? `<div class="account-tag">${esc(accountLabel(accountById(m.accountId)))}</div>` : ''}`;
-    li.onclick = () => openMessage(m);
+    li.onclick = (e) => clickRow(row, index, e);
+    // Drag messages onto a folder in the sidebar.
+    li.draggable = true;
+    li.addEventListener('dragstart', (e) => {
+      if (!state.sel.has(row.key)) { state.sel = new Set([row.key]); state.anchor = index; markSelection(); }
+      state.dragMessages = selectedMessages();
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('application/x-mailspace-messages', String(state.dragMessages.length));
+      const ghost = $('#drag-ghost');
+      ghost.textContent = t('nMessages', { n: state.dragMessages.length });
+      e.dataTransfer.setDragImage(ghost, 10, 10);
+    });
+    li.addEventListener('dragend', () => { state.dragMessages = null; clearDropMarks(); });
     ul.append(li);
-  }
+  });
   $('#folder-count').textContent = state.total ? ` ${state.total}` : '';
   $('#list-more').classList.toggle('hidden', state.messages.length >= state.total);
+}
+
+/** Update the "selected" marks without rebuilding the list. */
+function markSelection() {
+  $('#message-list').querySelectorAll('li[data-key]').forEach((li) => li.classList.toggle('selected', state.sel.has(li.dataset.key)));
+}
+
+/**
+ * Click on a row: plain click opens it, Ctrl/Cmd adds or removes it from
+ * the selection, Shift selects a range (like Finder, Explorer, Thunderbird).
+ */
+function clickRow(row, index, e) {
+  if (e.shiftKey && state.anchor != null) {
+    const [a, b] = [Math.min(state.anchor, index), Math.max(state.anchor, index)];
+    state.sel = new Set(state.rows.slice(a, b + 1).map((r) => r.key));
+  } else if (e.ctrlKey || e.metaKey) {
+    if (state.sel.has(row.key)) state.sel.delete(row.key); else state.sel.add(row.key);
+    state.anchor = index;
+  } else {
+    state.sel = new Set([row.key]);
+    state.anchor = index;
+    markSelection();
+    openMessage(row.latest);
+    return;
+  }
+  markSelection();
+  if (state.sel.size === 1) {
+    const only = state.rows.find((r) => state.sel.has(r.key));
+    openMessage(only.latest);
+  } else {
+    renderMessage();
+  }
+}
+
+/** Select the row at a list position (keyboard navigation). */
+function selectRowAt(index, extend = false) {
+  const row = state.rows[index];
+  if (!row) return;
+  if (extend && state.anchor != null) {
+    const [a, b] = [Math.min(state.anchor, index), Math.max(state.anchor, index)];
+    state.sel = new Set(state.rows.slice(a, b + 1).map((r) => r.key));
+    markSelection();
+    renderMessage();
+  } else {
+    state.sel = new Set([row.key]);
+    state.anchor = index;
+    markSelection();
+    openMessage(row.latest);
+  }
+  $(`#message-list li[data-key="${CSS.escape(row.key)}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+/** Index of the row that is currently open (or -1). */
+const currentRowIndex = () => (state.selected ? state.rows.findIndex((r) => r.messages.some((x) => sameMsg(x, state.selected.summary))) : -1);
+
+/* ------------------------------------------------------------------ */
+/* Moving messages by drag and drop                                    */
+/* ------------------------------------------------------------------ */
+
+function clearDropMarks() {
+  document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+}
+
+/** Can the dragged messages be dropped onto this folder? (same account only) */
+function canDrop(accountId, folderPath) {
+  const list = state.dragMessages;
+  return !!list?.length && list.every((m) => m.accountId === accountId) && list.some((m) => m.folder !== folderPath);
+}
+
+/** Move messages to a folder of their account. */
+async function moveMessages(list, target) {
+  const moved = [];
+  for (const m of list) {
+    if (m.folder === target) continue;
+    if (await guard(() => api.move(m.accountId, m.folder, m.uid, target).then(() => true))) moved.push(m);
+  }
+  if (moved.length) {
+    removeMessages(moved);
+    toast(t('movedN', { n: moved.length }));
+    refreshCounts(moved);
+  }
+}
+
+/** Reload the folder lists of the accounts concerned (unread badges). */
+async function refreshCounts(list) {
+  const ids = [...new Set(list.map((m) => m.accountId))];
+  await Promise.all(ids.map(async (id) => { state.folders[id] = await api.folders(id).catch(() => state.folders[id]); }));
+  renderSidebar();
+  updateBadge();
 }
 
 /* ------------------------------------------------------------------ */
@@ -465,6 +655,9 @@ async function openMessage(summary) {
   if (!summary.seen) { summary.seen = true; changeUnread(summary.accountId, summary.folder, -1); }
   state.selected = { ...msg, summary };
   state.remoteAllowed = state.settings.loadRemoteImages;
+  // Keep the selection in step with the open message.
+  const row = rowOf(summary);
+  if (row && !state.sel.has(row.key)) { state.sel = new Set([row.key]); }
   renderList();
   renderMessage();
 }
@@ -472,29 +665,28 @@ async function openMessage(summary) {
 /** Adjust an unread badge locally without reloading all folders. */
 function changeUnread(accountId, folderPath, delta) {
   const f = state.folders[accountId]?.find((x) => x.path === folderPath);
-  if (f) { f.unseen = Math.max(0, (f.unseen || 0) + delta); renderSidebar(); }
+  if (f) { f.unseen = Math.max(0, (f.unseen || 0) + delta); renderSidebar(); updateBadge(); }
 }
 
 function renderMessage() {
-  const m = state.selected;
-  $('#reader-empty').classList.toggle('hidden', !!m);
+  const multi = state.sel.size > 1;
+  const m = multi ? null : state.selected;
+  $('#reader-empty').classList.toggle('hidden', !!m || multi);
+  $('#reader-multi').classList.toggle('hidden', !multi);
   $('#reader-content').classList.toggle('hidden', !m);
-  if (!m) return;
+  if (multi) return renderMulti();
+  if (!m) return undefined;
   const { accountId, folder } = m.summary;
   $('#msg-subject').textContent = m.subject || t('noSubject');
   $('#msg-from').textContent = fmtAddrs(m.from);
   $('#msg-to').textContent = `${t('to')}: ${fmtAddrs(m.to)}` + (m.cc.length ? `   ${t('cc')}: ${fmtAddrs(m.cc)}` : '');
   $('#msg-date').textContent = fmtLong(m.date);
+  // Drafts can be opened in the composer.
+  const isDraft = state.folders[accountId]?.find((f) => f.path === folder)?.role === 'drafts';
+  $('#btn-edit-draft').classList.toggle('hidden', !isDraft);
 
-  // Move-to-folder selector (folders of the message's own account)
-  const sel = $('#move-target');
-  sel.innerHTML = `<option value="">${esc(t('moveTo'))}</option>`;
-  for (const f of state.folders[accountId] || []) {
-    if (f.path === folder) continue;
-    const o = document.createElement('option');
-    o.value = f.path; o.textContent = folderName(f);
-    sel.append(o);
-  }
+  fillMoveSelect($('#move-target'), accountId, folder);
+  renderThreadPanel(m);
 
   // Body: sanitised HTML or plain text, inside the sandboxed iframe.
   let html;
@@ -509,153 +701,198 @@ function renderMessage() {
   const csp = `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline' ${state.remoteAllowed ? 'https:' : ''}; font-src data:`;
   $('#msg-body').srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">
-    <style>body{font-family:system-ui,sans-serif;font-size:14px;color:#111;margin:16px;word-wrap:break-word}img{max-width:100%;height:auto}a{color:#0066cc}</style>
+    <style>body{font-family:system-ui,sans-serif;font-size:14px;color:#111;margin:16px;word-wrap:break-word}img{max-width:100%;height:auto}a{color:#0066cc}
+    blockquote{margin:0 0 0 4px;padding-left:10px;border-left:3px solid #9bb7e0;color:#334}</style>
     </head><body>${html}</body></html>`;
   $('#remote-banner').classList.toggle('hidden', !hasRemote || state.remoteAllowed);
 
-  // Attachments
+  // Attachments: images and PDFs can be previewed, everything can be saved.
   const box = $('#msg-attachments');
   box.innerHTML = '';
   for (const a of m.attachments) {
-    const b = document.createElement('button');
-    b.innerHTML = `${icon('attach')}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span>`;
-    b.onclick = () => guard(async () => {
-      if (await api.saveAttachment(accountId, folder, m.uid, a.index)) toast(t('attachmentSaved'));
-    });
-    box.append(b);
+    const previewable = /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(a.contentType) || /pdf/i.test(a.contentType) || /\.pdf$/i.test(a.filename);
+    const chip = document.createElement('span');
+    chip.className = 'att';
+    chip.innerHTML = `<button class="att-main" title="${esc(previewable ? t('preview') : t('saveAttachment'))}">${icon(previewable ? 'eye' : 'attach')}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span></button>
+      <button class="att-save icon-btn" title="${esc(t('saveAttachment'))}">${icon('download')}</button>`;
+    const save = () => guard(async () => { if (await api.saveAttachment(accountId, folder, m.uid, a.index)) toast(t('attachmentSaved')); });
+    $('.att-save', chip).onclick = save;
+    $('.att-main', chip).onclick = () => (previewable ? previewAttachment(m, a) : save());
+    box.append(chip);
+  }
+  return undefined;
+}
+
+/** Fill a "Move to …" selector with the folders of an account. */
+function fillMoveSelect(sel, accountId, exclude) {
+  sel.innerHTML = `<option value="">${esc(t('moveTo'))}</option>`;
+  for (const f of sortedFolders(accountId)) {
+    if (f.path === exclude) continue;
+    const o = document.createElement('option');
+    o.value = f.path;
+    o.textContent = ' '.repeat((f.depth || 0) * 3) + folderName(f);
+    sel.append(o);
   }
 }
 
-/** Handle toolbar / menu actions. */
+/**
+ * Conversation panel above the message: all messages of the conversation,
+ * the open one highlighted; a click opens another one.
+ */
+function renderThreadPanel(m) {
+  const panel = $('#thread-panel');
+  const row = threadsOn() ? rowOf(m.summary) : null;
+  if (!row || row.messages.length < 2) { panel.classList.add('hidden'); panel.innerHTML = ''; return; }
+  panel.classList.remove('hidden');
+  panel.innerHTML = `<div class="thread-title">${esc(t('conversationN', { n: row.messages.length }))}</div>`;
+  for (const x of row.messages) {
+    const item = document.createElement('button');
+    item.className = 'thread-item' + (sameMsg(x, m.summary) ? ' current' : '') + (x.seen ? '' : ' unread');
+    item.innerHTML = `<span class="sender">${esc(x.from.name || x.from.address)}</span><span class="muted">${esc(fmtDate(x.date))}</span>`;
+    item.onclick = () => openMessage(x);
+    panel.append(item);
+  }
+}
+
+/** Reading pane while several conversations/messages are selected. */
+function renderMulti() {
+  const list = selectedMessages();
+  $('#multi-count').textContent = t('nMessages', { n: list.length });
+  const accounts = new Set(list.map((m) => m.accountId));
+  const sel = $('#multi-move');
+  if (accounts.size === 1) {
+    sel.disabled = false;
+    fillMoveSelect(sel, list[0].accountId, list.every((x) => x.folder === list[0].folder) ? list[0].folder : null);
+  } else {
+    sel.disabled = true;
+    sel.innerHTML = `<option>${esc(t('moveTo'))}</option>`;
+  }
+}
+
+/** Show an image in a dialog or a PDF in its own window. */
+async function previewAttachment(m, a) {
+  const res = await guard(() => api.previewAttachment(m.summary.accountId, m.summary.folder, m.uid, a.index));
+  if (!res || res.kind !== 'image') return;
+  const dlg = $('#picker');
+  dlg.innerHTML = `<div class="modal-head">${esc(res.filename)}</div>
+    <div class="modal-body preview"><img alt=""></div>
+    <div class="modal-foot"><button id="pv-save">${icon('download')}<span>${esc(t('saveAttachment'))}</span></button>
+      <span class="spacer"></span><button id="pv-close" class="primary">${esc(t('close'))}</button></div>`;
+  $('img', dlg).src = res.url; // data: URL created by the main process
+  $('#pv-close', dlg).onclick = () => dlg.close();
+  $('#pv-save', dlg).onclick = () => guard(async () => { if (await api.saveAttachment(m.summary.accountId, m.summary.folder, m.uid, a.index)) toast(t('attachmentSaved')); });
+  dlg.showModal();
+}
+
+/* ------------------------------------------------------------------ */
+/* Actions                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Folder with a role in an account ('archive', 'junk', ...). */
+const folderWithRole = (accountId, role) => state.folders[accountId]?.find((f) => f.role === role);
+
+/** Handle toolbar / menu / keyboard actions. */
 async function messageAction(act) {
-  if (act === 'compose') return openCompose();
-  if (act === 'refresh') return refreshAll();
-  if (act === 'settings') return openSettings();
-  if (act === 'addAccount') return openAccountDialog();
-  if (act === 'groups') return openGroupsDialog();
-  const m = state.selected;
-  if (!m) return undefined;
-  const s = m.summary;
-  const { accountId, folder } = s;
   switch (act) {
-    case 'reply': return openCompose(replyDraft(m, false));
-    case 'replyAll': return openCompose(replyDraft(m, true));
-    case 'forward': return openCompose(forwardDraft(m));
-    case 'flag':
-      s.flagged = !s.flagged;
-      await guard(() => api.setFlags(accountId, folder, m.uid, { flagged: s.flagged }));
+    case 'compose': return openCompose();
+    case 'refresh': return refreshAll();
+    case 'settings': return openSettings();
+    case 'addAccount': return openAccountDialog();
+    case 'groups': return openGroupsDialog();
+    case 'scheduled': return openScheduledDialog();
+    case 'shortcuts': return openShortcuts();
+    case 'importThunderbird': return importThunderbird();
+    case 'importMessages': return state.current?.type === 'folder' ? importMessagesInto(state.current.accountId, state.current.folder) : toast(t('chooseFolderFirst'), true);
+    case 'exportFolder': return state.current?.type === 'folder' ? exportFolder(state.current.accountId, state.current.folder, state.current.name) : toast(t('chooseFolderFirst'), true);
+    case 'toggleThreads':
+      state.settings = await guard(() => api.saveSettings({ conversationView: !threadsOn() })) || state.settings;
+      toast(threadsOn() ? t('conversationOn') : t('conversationOff'));
       return renderList();
+    default: break;
+  }
+  const list = selectedMessages();
+  const m = state.selected;
+  if (!list.length) return undefined;
+  switch (act) {
+    case 'reply': return m && openCompose(replyDraft(m, false));
+    case 'replyAll': return m && openCompose(replyDraft(m, true));
+    case 'forward': return m && openCompose(forwardDraft(m));
+    case 'editDraft': return m && editDraft(m);
+    case 'flag': {
+      const value = !list.every((x) => x.flagged);
+      for (const x of list) { x.flagged = value; await guard(() => api.setFlags(x.accountId, x.folder, x.uid, { flagged: value })); }
+      return renderList();
+    }
     case 'unread':
-      s.seen = false;
-      await guard(() => api.setFlags(accountId, folder, m.uid, { seen: false }));
-      changeUnread(accountId, folder, 1);
+    case 'read':
+    case 'toggleRead': {
+      const seen = act === 'read' || (act === 'toggleRead' && list.some((x) => !x.seen));
+      for (const x of list) {
+        if (x.seen === seen) continue;
+        x.seen = seen;
+        await guard(() => api.setFlags(x.accountId, x.folder, x.uid, { seen }));
+        changeUnread(x.accountId, x.folder, seen ? -1 : 1);
+      }
       return renderList();
-    case 'delete':
-      await guard(async () => {
-        await api.remove(accountId, folder, m.uid);
-        removeFromList(s);
-      });
+    }
+    case 'delete': {
+      const done = [];
+      for (const x of list) if (await guard(() => api.remove(x.accountId, x.folder, x.uid).then(() => true))) done.push(x);
+      if (done.length) { removeMessages(done); refreshCounts(done); }
       return undefined;
+    }
+    case 'archive':
+    case 'junk': {
+      // Every message goes to the archive/junk folder of its own account.
+      const byAccount = new Map();
+      for (const x of list) {
+        const target = folderWithRole(x.accountId, act);
+        if (!target) { toast(t(act === 'archive' ? 'noArchive' : 'noJunk'), true); return undefined; }
+        if (!byAccount.has(target.path + '|' + x.accountId)) byAccount.set(target.path + '|' + x.accountId, { target: target.path, list: [] });
+        byAccount.get(target.path + '|' + x.accountId).list.push(x);
+      }
+      for (const { target, list: part } of byAccount.values()) await moveMessages(part, target);
+      return undefined;
+    }
+    case 'snooze': return snoozeMessages(list);
     default: return undefined;
   }
 }
 
-/** Remove a message from the list and select the next one. */
-function removeFromList(summary) {
-  const i = state.messages.findIndex((x) => sameMsg(x, summary));
-  if (i >= 0) state.messages.splice(i, 1);
-  state.total--;
-  state.selected = null;
+/** Remove messages from the list and open the next one. */
+function removeMessages(list) {
+  const keys = new Set(list.map(msgKey));
+  const index = Math.max(0, currentRowIndex());
+  state.messages = state.messages.filter((x) => !keys.has(msgKey(x)));
+  state.total = Math.max(0, state.total - list.length);
+  state.sel.clear();
+  const wasOpen = state.selected && keys.has(msgKey(state.selected.summary));
+  if (wasOpen) state.selected = null;
   renderList();
   renderMessage();
-  const next = state.messages[i] || state.messages[i - 1];
-  if (next) openMessage(next);
+  if (wasOpen || !state.selected) {
+    const next = state.rows[index] || state.rows[index - 1];
+    if (next) selectRowAt(state.rows.indexOf(next));
+  }
 }
 
-/* ------------------------------------------------------------------ */
-/* Composing                                                           */
-/* ------------------------------------------------------------------ */
-
-/** Build the quoted text used for replies and forwards. */
-function quoteText(m) {
-  const body = m.text || new DOMParser().parseFromString(DOMPurify.sanitize(m.html), 'text/html').body.textContent || '';
-  return body.split('\n').map((l) => '> ' + l).join('\n');
-}
-
-function replyDraft(m, all) {
-  const accountId = m.summary.accountId;
-  const own = accountById(accountId)?.email?.toLowerCase();
-  const to = (m.replyTo.length ? m.replyTo : m.from).map(fmtAddr);
-  const cc = all ? [...m.to, ...m.cc].filter((a) => a.address?.toLowerCase() !== own).map(fmtAddr) : [];
-  return {
-    accountId,
-    to: to.join(', '),
-    cc: cc.join(', '),
-    subject: /^(re|aw|sv|vs|r|antw|ynt):/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
-    text: `\n\n${t('wrote', { date: fmtLong(m.date), from: fmtAddrs(m.from) })}\n${quoteText(m)}`,
-    inReplyTo: m.messageId,
-    references: [...m.references, m.messageId].filter(Boolean)
-  };
-}
-
-function forwardDraft(m) {
-  return {
-    accountId: m.summary.accountId,
-    subject: /^fwd?:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
-    text: `\n\n-------- ${t('fwdHeader')} --------\n${t('subject')}: ${m.subject}\n${t('date')}: ${fmtLong(m.date)}\n` +
-      `${t('from')}: ${fmtAddrs(m.from)}\n${t('to')}: ${fmtAddrs(m.to)}\n\n${m.text || ''}`
-  };
-}
-
-/** Open the compose window as a modal dialog. */
-function openCompose(draft = {}) {
-  if (!state.accounts.length) { toast(t('addAccountFirst'), true); return; }
-  const accountId = draft.accountId || state.current?.accountId || state.current?.accountIds?.[0] || state.accounts[0].id;
-  const attachments = [];
-  const dlg = $('#modal');
-  dlg.innerHTML = `
-    <div class="modal-head">${esc(t('newMessage'))}</div>
-    <div class="modal-body">
-      <label class="field">${esc(t('from'))} <select name="from">${state.accounts.map((a) =>
-        `<option value="${esc(a.id)}" ${a.id === accountId ? 'selected' : ''}>${esc(accountLabel(a))} – ${esc(fmtAddr({ name: a.name, address: a.email }))}</option>`).join('')}</select></label>
-      <label class="field">${esc(t('to'))} <input name="to" value="${esc(draft.to)}" placeholder="name@example.com, …"></label>
-      <label class="field">${esc(t('cc'))} <input name="cc" value="${esc(draft.cc)}"></label>
-      <label class="field">${esc(t('bcc'))} <input name="bcc"></label>
-      <label class="field">${esc(t('subject'))} <input name="subject" value="${esc(draft.subject)}"></label>
-      <textarea class="body" name="text" spellcheck="true"></textarea>
-      <div class="chips" id="att-list"></div>
-    </div>
-    <div class="modal-foot">
-      <button id="c-attach">${icon('attach')}<span>${esc(t('attach'))}</span></button><span class="spacer"></span>
-      <button id="c-cancel">${esc(t('cancel'))}</button>
-      <button id="c-send" class="primary">${icon('sent')}<span>${esc(t('send'))}</span></button>
-    </div>`;
-  const field = (n) => $(`[name="${n}"]`, dlg);
-  field('text').value = draft.text || '';
-  const renderAtt = () => {
-    $('#att-list', dlg).innerHTML = attachments.map((a, i) =>
-      `<span class="chip">${icon('attach')}${esc(a.name)} (${esc(fmtSize(a.size))})
-        <button class="chip-remove" data-i="${i}" title="${esc(t('remove'))}">${icon('close')}</button></span>`).join('');
-    dlg.querySelectorAll('.chip-remove').forEach((x) => { x.onclick = () => { attachments.splice(+x.dataset.i, 1); renderAtt(); }; });
-  };
-  $('#c-attach', dlg).onclick = async () => { attachments.push(...(await guard(api.pickFiles) || [])); renderAtt(); };
-  $('#c-cancel', dlg).onclick = () => dlg.close();
-  $('#c-send', dlg).onclick = async () => {
-    if (!field('to').value.trim()) { toast(t('needRecipient'), true); return; }
-    const btn = $('#c-send', dlg);
-    btn.disabled = true;
-    $('span', btn).textContent = t('sending');
-    const ok = await guard(() => api.send(field('from').value, {
-      to: field('to').value, cc: field('cc').value, bcc: field('bcc').value,
-      subject: field('subject').value, text: field('text').value,
-      inReplyTo: draft.inReplyTo, references: draft.references,
-      attachments: attachments.map((a) => ({ path: a.path }))
-    }).then(() => true));
-    if (ok) { dlg.close(); toast(t('messageSent')); } else { btn.disabled = false; $('span', btn).textContent = t('send'); }
-  };
-  dlg.showModal();
-  (draft.to ? field('text') : field('to')).focus();
-  if (draft.to) field('text').setSelectionRange(0, 0);
+/** "Remind me": move messages into the snooze folder until the chosen time. */
+async function snoozeMessages(list) {
+  const at = await chooseTime(t('snooze'));
+  if (!at) return;
+  const done = [];
+  for (const x of list) {
+    let messageId = x.messageId;
+    if (!messageId && state.selected && sameMsg(state.selected.summary, x)) messageId = state.selected.messageId;
+    const ok = await guard(() => api.snooze(x.accountId, x.folder, x.uid, at, { messageId, subject: x.subject }).then(() => true));
+    if (ok) done.push(x);
+  }
+  if (done.length) {
+    removeMessages(done);
+    toast(t('snoozedUntil', { time: fmtLong(new Date(at).toISOString()) }));
+    loadScheduled();
+    refreshCounts(done);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -678,6 +915,7 @@ function openAccountDialog(existing) {
       <label class="field">${esc(t('group'))} <select name="groupId">
         <option value="">${esc(t('noGroup'))}</option>
         ${groups().map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
+      <label class="field" id="api-row">${esc(t('connection'))} <select name="api"></select></label>
       <label class="field">${esc(t('signIn'))} <select name="authType"></select></label>
       <label class="field" id="pw-row">${esc(t('password'))} <input name="password" type="password" placeholder="${existing ? esc(t('unchanged')) : ''}"></label>
       <p class="hint" id="auth-hint"></p>
@@ -710,10 +948,18 @@ function openAccountDialog(existing) {
 
   const f = (n) => $(`[name="${n}"]`, dlg);
   /** OAuth client ID currently configured for an identity provider. */
-  const clientIdOf = (prov) => (prov === 'google' ? state.settings.oauth.googleClientId : state.settings.oauth.microsoftClientId);
+  // Release builds contain built-in ids (state.info.builtIn), so users
+  // normally never see the client-ID box.
+  const clientIdOf = (prov) => state.info.builtIn?.[prov] ||
+    (prov === 'google' ? state.settings.oauth.googleClientId : state.settings.oauth.microsoftClientId);
   const updateAuth = () => {
     const key = f('provider').value;
     const p = P[key];
+    // The Graph / Gmail API work with browser sign-in only and need no servers.
+    const viaApi = !!f('api').value;
+    if (viaApi) f('authType').value = 'oauth2';
+    f('authType').disabled = viaApi;
+    $('#advanced', dlg).classList.toggle('hidden', viaApi);
     const oauthSel = f('authType').value === 'oauth2';
     $('#pw-row', dlg).classList.toggle('hidden', oauthSel);
     // Microsoft hints: Exchange Online accepts only browser sign-in; for
@@ -721,7 +967,7 @@ function openAccountDialog(existing) {
     // no longer work, so browser sign-in is recommended.
     let hint;
     if (key === 'exchange') hint = `${t('exchangeOAuthOnly')} ${t('oauthHint')}`;
-    else if (key === 'outlook') hint = (oauthSel ? t('oauthHint') : t('outlookPwHint')) + ' ' + t('outlookImapHint');
+    else if (key === 'outlook') hint = (oauthSel ? t('oauthHint') : t('outlookPwHint')) + ' ' + (viaApi ? t('graphHint') : t('outlookImapHint'));
     else if (oauthSel) hint = t('oauthHint');
     else hint = key === 'icloud' || key === 'gmail' ? t('appPwHint') : (p.custom ? t('customHint') : '');
     $('#auth-hint', dlg).textContent = hint;
@@ -735,6 +981,11 @@ function openAccountDialog(existing) {
   const fill = (key, keepServers) => {
     const p = P[key];
     f('authType').innerHTML = p.auth.map((a) => `<option value="${a}">${esc(a === 'oauth2' ? t('oauth') : t('passwordAuth'))}</option>`).join('');
+    // Connection type: IMAP/SMTP or the provider's own web API.
+    const apiName = p.oauthProvider === 'microsoft' ? 'graph' : p.oauthProvider === 'google' ? 'gmail' : '';
+    f('api').innerHTML = `<option value="">IMAP / SMTP</option>` +
+      (apiName ? `<option value="${apiName}">${esc(apiName === 'graph' ? t('viaGraph') : t('viaGmailApi'))}</option>` : '');
+    $('#api-row', dlg).classList.toggle('hidden', !apiName);
     $('#proto', dlg).textContent = p.protocol.toUpperCase();
     $('#pop-del', dlg).classList.toggle('hidden', p.protocol !== 'pop3');
     if (!keepServers) {
@@ -746,6 +997,7 @@ function openAccountDialog(existing) {
   };
   f('provider').onchange = () => fill(f('provider').value);
   f('authType').onchange = updateAuth;
+  f('api').onchange = updateAuth;
   $('#a-guide', dlg).onclick = () => api.openExternal(GUIDE_URL);
   f('email').onchange = async () => {
     if (existing) return;
@@ -761,6 +1013,7 @@ function openAccountDialog(existing) {
     f('label').value = acc.label || '';
     f('groupId').value = acc.groupId || '';
     f('name').value = acc.name || ''; f('email').value = acc.email || ''; f('username').value = acc.username || '';
+    f('api').value = acc.api || '';
     f('authType').value = acc.authType;
     f('inHost').value = acc.incoming.host; f('inPort').value = acc.incoming.port; f('inSecure').value = acc.incoming.secure ? '1' : '0';
     f('smtpHost').value = acc.smtp.host; f('smtpPort').value = acc.smtp.port; f('smtpSecure').value = acc.smtp.secure ? '1' : '0';
@@ -809,13 +1062,14 @@ function openAccountDialog(existing) {
       name: f('name').value.trim(),
       email: f('email').value.trim(),
       username: f('username').value.trim(),
-      authType: f('authType').value,
+      authType: f('api').value ? 'oauth2' : f('authType').value,
+      api: f('api').value,
       deleteFromServer: f('deleteFromServer').checked,
       incoming: { host: f('inHost').value.trim(), port: Number(f('inPort').value), secure: f('inSecure').value === '1' },
       smtp: { host: f('smtpHost').value.trim(), port: Number(f('smtpPort').value), secure: f('smtpSecure').value === '1' }
     };
     if (!/^[^@\s]+@[^@\s]+$/.test(record.email)) { toast(t('invalidEmail'), true); return; }
-    if (!record.incoming.host || !record.smtp.host) { toast(t('needHosts'), true); $('#advanced', dlg).open = true; return; }
+    if (!record.api && (!record.incoming.host || !record.smtp.host)) { toast(t('needHosts'), true); $('#advanced', dlg).open = true; return; }
 
     if (record.authType === 'oauth2' && !clientIdOf(p.oauthProvider) && !(await saveClientId(p.oauthProvider))) return;
 
@@ -825,9 +1079,12 @@ function openAccountDialog(existing) {
       if (record.authType === 'oauth2') {
         // Re-run the browser sign-in for new accounts, when switching the
         // method or when the user explicitly asked to sign in again.
-        if (!existing || existing.authType !== 'oauth2' || !existing.hasSecret || forceSignIn) {
+        // Microsoft issues Graph and Outlook (IMAP) tokens separately, so a
+        // change of the connection type needs a new sign-in as well.
+        const apiChanged = record.oauthProvider === 'microsoft' && (existing?.api || '') !== record.api;
+        if (!existing || existing.authType !== 'oauth2' || !existing.hasSecret || forceSignIn || apiChanged) {
           toast(t('completeSignIn'));
-          const signed = await api.oauthSignIn(record.oauthProvider, record.email);
+          const signed = await api.oauthSignIn(record.oauthProvider, record.email, record.api);
           record.secret = signed.secret;
           // XOAUTH2 must use the address of the account actually chosen in
           // the browser - it may differ from what was typed (aliases,
@@ -950,6 +1207,292 @@ function openGroupsDialog() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Folder management (context menu)                                    */
+/* ------------------------------------------------------------------ */
+
+/** Show a small context menu at the mouse position. items: [{label, icon, action, danger}] or '-' */
+function contextMenu(e, items) {
+  e.preventDefault();
+  closeContextMenu();
+  const menu = document.createElement('div');
+  menu.id = 'ctx-menu';
+  for (const it of items) {
+    if (it === '-') { menu.append(Object.assign(document.createElement('hr'), {})); continue; }
+    const b = document.createElement('button');
+    b.className = it.danger ? 'danger' : '';
+    b.innerHTML = `${icon(it.icon || 'folder')}<span>${esc(it.label)}</span>`;
+    b.onclick = () => { closeContextMenu(); it.action(); };
+    menu.append(b);
+  }
+  document.body.append(menu);
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(e.clientX, window.innerWidth - r.width - 4)}px`;
+  menu.style.top = `${Math.min(e.clientY, window.innerHeight - r.height - 4)}px`;
+  setTimeout(() => document.addEventListener('mousedown', outsideClose), 0);
+}
+function outsideClose(e) { if (!e.target.closest('#ctx-menu')) closeContextMenu(); }
+function closeContextMenu() {
+  $('#ctx-menu')?.remove();
+  document.removeEventListener('mousedown', outsideClose);
+}
+
+/** Context menu of a folder in the sidebar. */
+function folderMenu(e, acc, f) {
+  const own = f.role === 'folder';
+  contextMenu(e, [
+    { label: t('newSubfolder'), icon: 'folderAdd', action: () => createFolderIn(acc.id, f.path) },
+    ...(own ? [
+      { label: t('renameFolder'), icon: 'edit', action: () => renameFolderOf(acc.id, f) },
+      { label: t('deleteFolder'), icon: 'trash', danger: true, action: () => deleteFolderOf(acc.id, f) }
+    ] : []),
+    '-',
+    { label: t('markAllRead'), icon: 'read', action: () => markFolderRead(acc.id, f) },
+    { label: t('importMessages'), icon: 'import', action: () => importMessagesInto(acc.id, f.path) },
+    { label: t('exportFolder'), icon: 'export', action: () => exportFolder(acc.id, f.path, folderName(f)) }
+  ]);
+}
+
+/** Context menu of an account header. */
+function accountMenu(e, acc) {
+  contextMenu(e, [
+    { label: t('newFolder'), icon: 'folderAdd', action: () => createFolderIn(acc.id, '') },
+    { label: t('editAccount'), icon: 'edit', action: () => openAccountDialog(acc) }
+  ]);
+}
+
+async function createFolderIn(accountId, parent) {
+  const name = await askText(t('newFolder'), '', t('add'));
+  if (!name) return;
+  if (await guard(() => api.createFolder(accountId, parent, name).then(() => true))) {
+    toast(t('folderCreated', { name }));
+    await refreshCounts([{ accountId }]);
+  }
+}
+
+async function renameFolderOf(accountId, f) {
+  const name = await askText(t('renameFolder'), f.name, t('save'));
+  if (!name || name === f.name) return;
+  const newPath = await guard(() => api.renameFolder(accountId, f.path, name));
+  if (newPath === undefined) return;
+  const wasOpen = state.current?.type === 'folder' && state.current.accountId === accountId && state.current.folder === f.path;
+  await refreshCounts([{ accountId }]);
+  if (wasOpen) {
+    const nf = state.folders[accountId]?.find((x) => x.path === newPath);
+    if (nf) openFolder(accountId, nf);
+  }
+}
+
+async function deleteFolderOf(accountId, f) {
+  if (!confirm(t('confirmDeleteFolder', { name: f.name }))) return;
+  if (!(await guard(() => api.deleteFolder(accountId, f.path).then(() => true)))) return;
+  const wasOpen = state.current?.type === 'folder' && state.current.accountId === accountId && state.current.folder === f.path;
+  await refreshCounts([{ accountId }]);
+  if (wasOpen) openGroupStart(activeGroup());
+}
+
+/** Mark every message of a folder as read (page by page). */
+async function markFolderRead(accountId, f) {
+  await guard(async () => {
+    for (let page = 0; ; page++) {
+      const { messages } = await api.list(accountId, f.path, page, '');
+      for (const m of messages.filter((x) => !x.seen)) await api.setFlags(accountId, f.path, m.uid, { seen: true });
+      if (messages.length < 50) break;
+    }
+  });
+  await refreshCounts([{ accountId }]);
+  if (state.current?.accountId === accountId && state.current.folder === f.path) loadMessages(false, true);
+}
+
+/* ------------------------------------------------------------------ */
+/* Import and export                                                   */
+/* ------------------------------------------------------------------ */
+
+/** Import .eml/.emlx/mbox files (or an Apple Mail export folder) into a folder. */
+async function importMessagesInto(accountId, folder) {
+  const asFolder = confirm(t('importWhat'));
+  const n = await guard(() => api.importMessages(accountId, folder, asFolder));
+  if (n == null) return;
+  toast(t('importedN', { n }));
+  await refreshCounts([{ accountId }]);
+  if (state.current?.accountId === accountId && state.current.folder === folder) loadMessages(false, true);
+}
+
+async function exportFolder(accountId, folder, name) {
+  const n = await guard(() => api.exportFolder(accountId, folder, name));
+  if (n != null) toast(t('exportedN', { n }));
+}
+
+/** Import accounts from a Thunderbird profile (passwords cannot be imported). */
+async function importThunderbird() {
+  const profiles = await guard(api.thunderbirdProfiles) || [];
+  const dlg = $('#modal');
+  dlg.innerHTML = `
+    <div class="modal-head">${esc(t('importThunderbird'))}</div>
+    <div class="modal-body">
+      <p class="hint">${esc(t('importTbHint'))}</p>
+      ${profiles.length ? `<div class="stack">${profiles.map((p, i) => `<label class="check"><input type="radio" name="profile" value="${i}" ${i ? '' : 'checked'}>
+        <span>${esc(p.name)} <span class="muted">${esc(p.path)}</span></span></label>`).join('')}</div>` : `<p>${esc(t('noTbProfile'))}</p>`}
+      <p class="hint">${esc(t('appleMailHint'))}</p>
+    </div>
+    <div class="modal-foot"><button id="tb-other">${esc(t('chooseProfile'))}</button><span class="spacer"></span>
+      <button id="tb-cancel">${esc(t('cancel'))}</button>
+      <button id="tb-go" class="primary" ${profiles.length ? '' : 'disabled'}>${icon('import')}<span>${esc(t('import'))}</span></button></div>`;
+  const run = async (path) => {
+    const n = await guard(() => api.importThunderbird(path));
+    if (n == null) return;
+    dlg.close();
+    toast(t('importedAccounts', { n }));
+    await loadSidebar();
+    if (!state.current) openGroupStart(activeGroup());
+  };
+  $('#tb-cancel', dlg).onclick = () => dlg.close();
+  $('#tb-other', dlg).onclick = () => run(null);
+  $('#tb-go', dlg).onclick = () => {
+    const i = Number($('[name="profile"]:checked', dlg)?.value);
+    if (profiles[i]) run(profiles[i].path);
+  };
+  dlg.showModal();
+}
+
+/* ------------------------------------------------------------------ */
+/* Send later / snoozed messages                                       */
+/* ------------------------------------------------------------------ */
+
+async function loadScheduled() {
+  state.scheduled = await api.scheduledList().catch(() => []);
+  renderSidebar();
+}
+
+function openScheduledDialog() {
+  const dlg = $('#modal');
+  const render = () => {
+    const jobs = [...state.scheduled].sort((a, b) => a.at - b.at);
+    dlg.innerHTML = `
+      <div class="modal-head">${esc(t('scheduled'))}</div>
+      <div class="modal-body">
+        ${jobs.length ? jobs.map((j) => `<div class="job">
+          ${icon(j.type === 'send' ? 'sent' : 'clock')}
+          <div class="job-text"><strong>${esc(j.subject || t('noSubject'))}</strong>
+            <span class="muted">${esc(j.type === 'send' ? `${t('sendAt')} ${fmtLong(new Date(j.at).toISOString())} · ${j.to}` : `${t('returnsAt')} ${fmtLong(new Date(j.at).toISOString())}`)}
+            · ${esc(accountLabel(accountById(j.accountId)))}</span>
+            ${j.error ? `<span class="error-text">${esc(j.error)}</span>` : ''}</div>
+          <button data-id="${esc(j.id)}">${esc(j.type === 'send' ? t('cancelSending') : t('returnNow'))}</button></div>`).join('')
+        : `<p class="muted">${esc(t('nothingScheduled'))}</p>`}
+      </div>
+      <div class="modal-foot"><button id="sc-close" class="primary">${esc(t('close'))}</button></div>`;
+    $('#sc-close', dlg).onclick = () => dlg.close();
+    dlg.querySelectorAll('[data-id]').forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        await guard(() => api.cancelScheduled(b.dataset.id));
+        await loadScheduled();
+        render();
+      };
+    });
+  };
+  render();
+  dlg.showModal();
+}
+
+/* ------------------------------------------------------------------ */
+/* Keyboard shortcuts                                                  */
+/* ------------------------------------------------------------------ */
+
+const mod = () => (state.info.platform === 'darwin' ? '⌘' : 'Ctrl+');
+
+/** Shortcut overview (F1 or "?"). */
+function openShortcuts() {
+  const k = mod();
+  const rows = [
+    [`${k}N`, t('newMessage')], [`${k}R`, t('reply')], [`${k}Shift+R`, t('replyAll')], [`${k}L`, t('forward')],
+    [`${k}Enter`, t('send')], ['F5', t('getMail')], [`${k}K`, t('search')],
+    ['↑ ↓ / F B', t('kbNextPrev')], ['Shift+↑ ↓', t('kbExtend')], [`${k}A`, t('kbSelectAll')], ['N', t('kbNextUnread')],
+    ['M', t('kbToggleRead')], ['S', t('toggleFlag')], ['A', t('archive')], ['J', t('kbJunk')],
+    ['Z', t('snooze')], ['Del', t('delete')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
+  ];
+  const dlg = $('#modal');
+  dlg.innerHTML = `<div class="modal-head">${esc(t('shortcuts'))}</div>
+    <div class="modal-body"><table class="keys">${rows.map(([key, what]) => `<tr><td><kbd>${esc(key)}</kbd></td><td>${esc(what)}</td></tr>`).join('')}</table></div>
+    <div class="modal-foot"><button id="k-close" class="primary">${esc(t('close'))}</button></div>`;
+  $('#k-close', dlg).onclick = () => dlg.close();
+  dlg.showModal();
+}
+
+/** Thunderbird-like single-key shortcuts in the main window. */
+function onKey(e) {
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable;
+  if ($('#modal').open || $('#picker').open) return;
+  const cmd = e.ctrlKey || e.metaKey;
+  if (cmd && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); return; }
+  if (e.key === 'Escape') {
+    if (document.activeElement === $('#search')) { $('#search').blur(); return; }
+    closeContextMenu();
+    if (state.sel.size > 1) { state.sel.clear(); markSelection(); renderMessage(); }
+    return;
+  }
+  if (typing) return;
+  if (cmd && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    state.sel = new Set(state.rows.map((r) => r.key));
+    markSelection();
+    renderMessage();
+    return;
+  }
+  if (cmd || e.altKey) return;
+  const i = currentRowIndex();
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  const actions = {
+    ArrowDown: () => selectRowAt(Math.min(state.rows.length - 1, i + 1), e.shiftKey),
+    ArrowUp: () => selectRowAt(Math.max(0, i - 1), e.shiftKey),
+    f: () => selectRowAt(Math.min(state.rows.length - 1, i + 1)),
+    b: () => selectRowAt(Math.max(0, i - 1)),
+    n: () => {
+      const next = state.rows.findIndex((r, j) => j > i && r.unread);
+      if (next >= 0) selectRowAt(next); else toast(t('noMoreUnread'));
+    },
+    Home: () => selectRowAt(0),
+    End: () => selectRowAt(state.rows.length - 1),
+    Delete: () => messageAction('delete'),
+    Backspace: () => messageAction('delete'),
+    m: () => messageAction('toggleRead'),
+    s: () => messageAction('flag'),
+    a: () => messageAction('archive'),
+    j: () => messageAction('junk'),
+    z: () => messageAction('snooze'),
+    t: () => messageAction('toggleThreads'),
+    '?': () => openShortcuts(),
+    F5: () => refreshAll()
+  };
+  if (actions[key]) { e.preventDefault(); actions[key](); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Unread counter (Dock / taskbar)                                     */
+/* ------------------------------------------------------------------ */
+
+/** Small red circle with the number, for the Windows taskbar overlay. */
+function overlayImage(count) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d');
+  g.fillStyle = '#d32f2f';
+  g.beginPath(); g.arc(16, 16, 15, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff';
+  g.font = `bold ${count > 99 ? 13 : 18}px system-ui, sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(count > 99 ? '99+' : String(count), 16, 17);
+  return c.toDataURL('image/png');
+}
+
+let lastBadge = -1;
+function updateBadge() {
+  const n = totalUnread();
+  if (n === lastBadge) return;
+  lastBadge = n;
+  api.setBadge(n, state.info.platform === 'win32' && n ? overlayImage(n) : undefined).catch(() => {});
+}
+
+/* ------------------------------------------------------------------ */
 /* Settings                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -967,11 +1510,19 @@ function openSettings() {
         <option value="system">${esc(t('system'))}</option><option value="light">${esc(t('light'))}</option>
         <option value="dark">${esc(t('dark'))}</option></select></label>
       <label class="field">${esc(t('checkEvery'))} <span><input name="checkInterval" type="number" min="1" style="width:80px"> ${esc(t('minutes'))}</span></label>
+      <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
+      <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
+      <label class="check"><input type="checkbox" name="showTray"> ${esc(t('showTray'))}</label>
+      <label class="check"><input type="checkbox" name="closeToTray"> ${esc(t('closeToTray'))}</label>
+      <div class="row"><span id="s-default-state" class="hint"></span><span class="spacer"></span>
+        <button id="s-default">${icon('inbox')}<span>${esc(t('makeDefault'))}</span></button></div>
+      <div class="row"><span class="hint">${esc(t('importExport'))}</span><span class="spacer"></span>
+        <button id="s-import-tb">${icon('import')}<span>${esc(t('importThunderbird'))}</span></button></div>
       <div class="row"><label class="check"><input type="checkbox" name="autoUpdate"> ${esc(t('autoUpdate'))}</label>
         <span class="spacer"></span><button id="s-update">${icon('update')}<span>${esc(t('checkUpdates'))}</span></button></div>
       <fieldset><legend>${esc(t('oauthApps'))}</legend>
-        <p class="hint">${esc(t('oauthHelp'))}</p>
+        <p class="hint">${esc(state.info.builtIn?.microsoft || state.info.builtIn?.google ? t('oauthBuiltIn') : t('oauthHelp'))}</p>
         <label class="field">Google Client ID <input name="googleClientId"></label>
         <label class="field">Google Client Secret <input name="googleClientSecret" type="password"></label>
         <label class="field">Microsoft Client ID <input name="microsoftClientId"></label>
@@ -985,6 +1536,19 @@ function openSettings() {
   f('theme').value = s.theme;
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
+  f('push').checked = s.push !== false;
+  f('conversationView').checked = s.conversationView !== false;
+  f('showTray').checked = s.showTray !== false;
+  f('closeToTray').checked = !!s.closeToTray;
+  const showDefault = () => { $('#s-default-state', dlg).textContent = state.info.defaultMail ? t('isDefault') : t('notDefault'); };
+  showDefault();
+  $('#s-default', dlg).onclick = async () => {
+    const ok = await guard(api.setDefaultMail);
+    if (ok !== undefined) state.info.defaultMail = ok;
+    showDefault();
+    toast(ok ? t('isDefault') : t('defaultInSystem'));
+  };
+  $('#s-import-tb', dlg).onclick = () => { dlg.close(); importThunderbird(); };
   f('autoUpdate').checked = s.autoUpdate !== false;
   $('#s-update', dlg).onclick = () => { dlg.close(); checkUpdatesNow(); };
   f('googleClientId').value = s.oauth.googleClientId;
@@ -997,6 +1561,10 @@ function openSettings() {
       theme: f('theme').value,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
+      push: f('push').checked,
+      conversationView: f('conversationView').checked,
+      showTray: f('showTray').checked,
+      closeToTray: f('closeToTray').checked && f('showTray').checked,
       autoUpdate: f('autoUpdate').checked,
       oauth: {
         googleClientId: f('googleClientId').value.trim(),
@@ -1027,7 +1595,14 @@ function openSettings() {
 /* ------------------------------------------------------------------ */
 
 /** Refresh folder counts and the current list; notify about new mail. */
+let refreshing = null;
 async function refreshAll() {
+  // Several triggers (timer, push, button) may coincide: run once at a time.
+  if (refreshing) return refreshing;
+  refreshing = doRefresh().finally(() => { refreshing = null; });
+  return refreshing;
+}
+async function doRefresh() {
   const before = totalUnread();
   await loadSidebar();
   if (state.current) {
@@ -1036,13 +1611,21 @@ async function refreshAll() {
       if (!hasUnified(state.current.groupId)) { await openGroupStart(state.current.groupId); return; }
       state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
     }
-    await loadMessages();
+    await loadMessages(false, true);
   }
   const after = totalUnread();
   if (after > before) api.notify('MailSpace', t('newMail', { n: after - before }));
+  updateBadge();
 }
 
 const totalUnread = () => Object.values(state.folders).flat().filter((f) => f.role === 'inbox').reduce((n, f) => n + (f.unseen || 0), 0);
+
+/** Push (IMAP IDLE) reported new mail: refresh shortly afterwards. */
+let pushTimer;
+function onMailChanged() {
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(refreshAll, 1500);
+}
 
 let checkTimer;
 function scheduleChecks() {
@@ -1118,12 +1701,10 @@ async function init() {
   $('#btn-more').onclick = () => { state.page++; loadMessages(true); };
   $('#btn-load-remote').onclick = () => { state.remoteAllowed = true; renderMessage(); };
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
-  $('#move-target').onchange = async (e) => {
-    const target = e.target.value;
-    if (!target || !state.selected) return;
-    const s = state.selected.summary;
-    if (await guard(() => api.move(s.accountId, s.folder, s.uid, target).then(() => true))) removeFromList(s);
-  };
+  $('#btn-edit-draft').onclick = () => messageAction('editDraft');
+  $('#move-target').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
+  $('#multi-move').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
+  document.querySelectorAll('#reader-multi [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   let searchTimer;
   $('#search').oninput = (e) => {
     clearTimeout(searchTimer);
@@ -1131,22 +1712,32 @@ async function init() {
   };
   api.onMenu(messageAction);
 
-  // Keyboard: Delete removes the selected message, arrows move the selection.
-  document.addEventListener('keydown', (e) => {
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || $('#modal').open) return;
-    if (e.key === 'Delete' || (e.key === 'Backspace' && e.metaKey)) messageAction('delete');
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      const i = state.messages.findIndex((m) => sameMsg(m, state.selected?.summary));
-      const next = state.messages[i + (e.key === 'ArrowDown' ? 1 : -1)];
-      if (next) { e.preventDefault(); openMessage(next); }
-    }
+  document.addEventListener('keydown', onKey);
+  // Dropping files anywhere outside the composer must not open them.
+  document.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+  document.addEventListener('drop', (e) => { if ([...e.dataTransfer.types].includes('Files')) e.preventDefault(); });
+
+  // Background events from the main process
+  api.onMailChanged(onMailChanged);
+  api.onScheduled((ev) => {
+    if (ev.type === 'sent') toast(t('scheduledSent', { subject: ev.subject || t('noSubject') }));
+    if (ev.type === 'returned') api.notify('MailSpace', t('snoozeReturned', { subject: ev.subject || t('noSubject') }));
+    if (ev.type === 'error') toast(`${ev.subject}: ${ev.error}`, true);
+    loadScheduled();
   });
+  api.onMailto((fields) => openCompose({ ...fields, text: fields.body }));
+  api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
 
   await loadSidebar();
   // Start with the unified inbox of the last selected group.
-  if (state.accounts.length) openGroupStart(activeGroup());
+  if (state.accounts.length) await openGroupStart(activeGroup());
   else openAccountDialog();
   scheduleChecks();
+  updateBadge();
+  loadScheduled();
+  // MailSpace was started through a mailto: link.
+  const mailto = await api.pendingMailto().catch(() => null);
+  if (mailto && state.accounts.length) openCompose({ ...mailto, text: mailto.body });
 }
 
 init();

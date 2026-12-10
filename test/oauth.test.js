@@ -14,7 +14,7 @@ const Module = require('node:module');
 let opened = null;                      // URL the "browser" was asked to open
 const fakeElectron = { shell: { openExternal: (url) => { opened = url; } } };
 const fakeStore = {
-  getSettings: () => ({ oauth: { microsoftClientId: 'test-client-id', googleClientId: '', googleClientSecret: '' } }),
+  getSettings: () => ({ oauth: { microsoftClientId: '00000000-0000-4000-8000-000000000000', googleClientId: '', googleClientSecret: '' } }),
   saveAccount: () => {}
 };
 const origLoad = Module._load;
@@ -74,4 +74,23 @@ test('Microsoft sign-in uses exact loopback redirect and sends scopes', async (t
 
 test('missing client ID gives a clear error code', async () => {
   await assert.rejects(oauth.signIn('google'), (err) => err.code === 'NO_CLIENT_ID');
+});
+
+test('client ids are validated and looked up in settings, environment, build config', () => {
+  // Invalid formats are ignored (a damaged configuration cannot be used).
+  process.env.MAILSPACE_GOOGLE_CLIENT_ID = 'not-a-google-id';
+  assert.strictEqual(oauth.resolveClient('google').id, '');
+  process.env.MAILSPACE_GOOGLE_CLIENT_ID = '123-abc.apps.googleusercontent.com';
+  assert.deepStrictEqual(oauth.resolveClient('google'), { id: '123-abc.apps.googleusercontent.com', secret: '', source: 'env' });
+  assert.strictEqual(oauth.builtInClients().google, true);
+  delete process.env.MAILSPACE_GOOGLE_CLIENT_ID;
+  // The id from the settings wins.
+  assert.strictEqual(oauth.resolveClient('microsoft').source, 'settings');
+  assert.ok(!oauth.FORMATS.microsoft.test('00000000-0000-4000-8000-00000000000'), 'GUID must be complete');
+});
+
+test('Microsoft Graph accounts request Graph scopes', () => {
+  assert.match(oauth.scopeFor('microsoft', 'graph'), /graph\.microsoft\.com\/Mail\.ReadWrite/);
+  assert.match(oauth.scopeFor('microsoft', ''), /outlook\.office\.com\/IMAP/);
+  assert.strictEqual(oauth.scopeFor('google', 'gmail'), oauth.ENDPOINTS.google.scope);
 });

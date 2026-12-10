@@ -32,8 +32,8 @@ const DEFAULTS = {
     activeGroup: 'all',       // group shown in the sidebar ('all' = all accounts)
     loadRemoteImages: false,  // privacy: block tracking pixels by default
     checkInterval: 5,         // minutes between automatic mail checks
-    // OAuth2 client registrations. Left empty on purpose: every user or
-    // distributor registers their own application (see README).
+    // Own OAuth2 client registrations (optional). Release builds contain
+    // built-in ids (see oauth.js); ids entered here take precedence.
     oauth: {
       googleClientId: '',
       googleClientSecret: '',
@@ -61,11 +61,6 @@ function load() {
     cache = structuredClone(DEFAULTS);
   }
   migrate(cache);
-  // Environment variables may override OAuth client ids (useful for builds).
-  const o = cache.settings.oauth;
-  o.googleClientId ||= process.env.MAILSPACE_GOOGLE_CLIENT_ID || '';
-  o.googleClientSecret ||= process.env.MAILSPACE_GOOGLE_CLIENT_SECRET || '';
-  o.microsoftClientId ||= process.env.MAILSPACE_MS_CLIENT_ID || '';
   return cache;
 }
 

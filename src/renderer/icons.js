@@ -66,7 +66,32 @@
     // Key: sign in
     key: ['M8 15a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M11 11h10', 'M18 11v3', 'M15 11v2'],
     // Down arrow into tray: save / download
-    download: ['M12 4v11', 'M7.5 10.5L12 15l4.5-4.5', 'M4 19h16']
+    download: ['M12 4v11', 'M7.5 10.5L12 15l4.5-4.5', 'M4 19h16'],
+    // Clock: send later, snooze ("remind me"), snoozed folder
+    clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
+    // Text formatting (rich-text editor)
+    bold: ['M7 4h6a4 4 0 0 1 0 8H7z', 'M7 12h7a4 4 0 0 1 0 8H7z'],
+    italic: ['M10 4h8', 'M6 20h8', 'M14 4l-4 16'],
+    underline: ['M7 4v7a5 5 0 0 0 10 0V4', 'M5 20h14'],
+    strike: ['M5 12h14', 'M16.5 7.5C16 5.5 14.2 4 12 4 9.5 4 7.5 5.5 7.5 7.5c0 1.6 1 2.6 2.7 3.4', 'M8 16.5c.5 2 2.2 3.5 4.5 3.5 2.6 0 4.5-1.6 4.5-3.6 0-.8-.2-1.5-.7-2'],
+    listUl: ['M9 6h11', 'M9 12h11', 'M9 18h11', 'M4.5 6v.01', 'M4.5 12v.01', 'M4.5 18v.01'],
+    listOl: ['M10 6h10', 'M10 12h10', 'M10 18h10', 'M4 5l1.5-1v5', 'M3.5 14.5a1.5 1.5 0 1 1 2.3 1.2L3.5 19H6'],
+    quote: ['M5 6v12', 'M9 8h10', 'M9 12h10', 'M9 16h6'],
+    link: ['M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1', 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'],
+    clearFormat: ['M6 4h12', 'M12 4l-3 16', 'M15 14l6 6', 'M21 14l-6 6'],
+    // Keyboard: shortcut overview
+    keyboard: ['M3 6h18v12H3z', 'M7 10h.01', 'M11 10h.01', 'M15 10h.01', 'M7 14h10'],
+    // Folder with plus: new folder
+    folderAdd: ['M3 6h6l2 2h10v11H3z', 'M12 11v5', 'M9.5 13.5h5'],
+    // Arrow into / out of a box: import / export
+    import: ['M12 3v11', 'M8 10l4 4 4-4', 'M4 15v5h16v-5'],
+    export: ['M12 14V3', 'M8 7l4-4 4 4', 'M4 15v5h16v-5'],
+    // Eye: preview
+    eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z', 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
+    // Checked envelope: mark as read
+    read: ['M3 7h18v11H3z', 'M3 7l9 6 9-6'],
+    // Chevron: thread disclosure
+    chevron: ['M9 6l6 6-6 6']
   };
 
   /**

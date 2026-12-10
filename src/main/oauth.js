@@ -11,8 +11,26 @@
  *  4. The code is exchanged for an access token and a refresh token.
  *
  * The refresh token is stored encrypted (see store.js); access tokens are only
- * held in memory. Client ids are NOT shipped in the code - they come from
- * the settings or environment variables.
+ * held in memory.
+ *
+ * Client ids are never part of the source code or the repository. They are
+ * looked up in this order:
+ *  1. the program settings (users may register their own application),
+ *  2. environment variables (MAILSPACE_MS_CLIENT_ID, MAILSPACE_GOOGLE_CLIENT_ID,
+ *     MAILSPACE_GOOGLE_CLIENT_SECRET),
+ *  3. build-config.json next to this file. It is written only by the release
+ *     workflow from GitHub repository variables/secrets and is listed in
+ *     .gitignore, so official builds work without any setup while the
+ *     public repository contains no ids.
+ * Desktop applications are "public clients": their id can always be read
+ * from the installed program, so it is not a secret. What protects the
+ * sign-in is PKCE (a one-time secret per sign-in), the loopback redirect
+ * and the user's consent in the provider's own login page. Microsoft needs
+ * no client secret at all; Google's "secret" for desktop apps is documented
+ * by Google as not confidential.
+ *
+ * Every id is checked for the provider's format before use, so a damaged or
+ * manipulated configuration cannot redirect the sign-in.
  *
  * Microsoft specifics (these caused Outlook sign-ins to fail in 1.1.0):
  *  - The redirect URI registered in Entra ID is "http://localhost" without a
@@ -49,16 +67,63 @@ const ENDPOINTS = {
     auth: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
     scope: 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access openid email',
+    // Microsoft Graph (account option "Microsoft Graph API" instead of IMAP).
+    // A token is issued for one resource only, hence a separate scope set.
+    graphScope: 'https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email',
     redirectHost: 'localhost'
   }
 };
 
-/** Read the client registration of a provider from the settings. */
+/** Scopes for an account: Microsoft accounts using Graph need other ones. */
+function scopeFor(provider, api) {
+  return provider === 'microsoft' && api === 'graph' ? ENDPOINTS.microsoft.graphScope : ENDPOINTS[provider].scope;
+}
+
+/** Expected formats of client ids. */
+const FORMATS = {
+  microsoft: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  google: /^[\w-]+\.apps\.googleusercontent\.com$/
+};
+
+/** Client ids built into release builds (see file comment), or {}. */
+function buildConfig() {
+  try { return require('./build-config.json'); } catch { return {}; }
+}
+
+/**
+ * Find the client registration of a provider and where it came from.
+ * @returns {{id:string, secret:string, source:'settings'|'env'|'build'|''}}
+ */
+function resolveClient(provider) {
+  const o = store.getSettings().oauth || {};
+  const b = buildConfig();
+  const candidates = provider === 'google'
+    ? [['settings', o.googleClientId, o.googleClientSecret],
+       ['env', process.env.MAILSPACE_GOOGLE_CLIENT_ID, process.env.MAILSPACE_GOOGLE_CLIENT_SECRET],
+       ['build', b.googleClientId, b.googleClientSecret]]
+    : [['settings', o.microsoftClientId, ''],
+       ['env', process.env.MAILSPACE_MS_CLIENT_ID, ''],
+       ['build', b.microsoftClientId, '']];
+  for (const [source, id, secret] of candidates) {
+    const clean = String(id || '').trim();
+    if (clean && FORMATS[provider].test(clean)) return { id: clean, secret: String(secret || '').trim(), source };
+  }
+  return { id: '', secret: '', source: '' };
+}
+
+/** Which providers can be used without entering an own client id. */
+function builtInClients() {
+  const b = buildConfig();
+  const valid = (p, id) => FORMATS[p].test(String(id || '').trim());
+  return {
+    microsoft: valid('microsoft', process.env.MAILSPACE_MS_CLIENT_ID) || valid('microsoft', b.microsoftClientId),
+    google: valid('google', process.env.MAILSPACE_GOOGLE_CLIENT_ID) || valid('google', b.googleClientId)
+  };
+}
+
+/** Client registration of a provider; throws NO_CLIENT_ID when none is usable. */
 function clientFor(provider) {
-  const o = store.getSettings().oauth;
-  const client = provider === 'google'
-    ? { id: o.googleClientId, secret: o.googleClientSecret }
-    : { id: o.microsoftClientId, secret: '' };
+  const client = resolveClient(provider);
   if (!client.id) {
     const err = new Error(`No OAuth2 client ID configured for ${provider === 'google' ? 'Google' : 'Microsoft'}.`);
     err.code = 'NO_CLIENT_ID';
@@ -131,12 +196,14 @@ const resultPage = (ok, detail = '') => `<!DOCTYPE html><html><head><meta charse
  * Run the interactive browser sign-in.
  * @param {'google'|'microsoft'} provider
  * @param {string} [loginHint] e-mail address to pre-fill
+ * @param {string} [api] 'graph' to request Microsoft Graph permissions
  * @returns {Promise<{refreshToken:string, accessToken:string, expires:number, email:string}>}
  *          `email` is the address of the account chosen in the browser.
  */
-async function signIn(provider, loginHint) {
+async function signIn(provider, loginHint, api = '') {
   const client = clientFor(provider);
   const ep = ENDPOINTS[provider];
+  const scope = scopeFor(provider, api);
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
@@ -166,7 +233,7 @@ async function signIn(provider, loginHint) {
         code: url.searchParams.get('code'),
         redirect_uri: redirectUri,
         code_verifier: verifier,
-        scope: ep.scope
+        scope
       });
       if (!tokens.refresh_token) throw new Error('The provider did not return a refresh token.');
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(resultPage(true));
@@ -187,7 +254,7 @@ async function signIn(provider, loginHint) {
     client_id: client.id,
     response_type: 'code',
     redirect_uri: redirectUri,
-    scope: ep.scope,
+    scope,
     code_challenge: challenge,
     code_challenge_method: 'S256',
     state,
@@ -234,7 +301,7 @@ async function getAccessToken(account) {
     grant_type: 'refresh_token',
     refresh_token: refreshToken,
     // Required for Microsoft: otherwise the token is issued for Graph.
-    scope: ENDPOINTS[account.oauthProvider].scope
+    scope: scopeFor(account.oauthProvider, account.api)
   });
   // Microsoft rotates refresh tokens; persist the new one.
   if (tokens.refresh_token && tokens.refresh_token !== refreshToken) {
@@ -244,4 +311,4 @@ async function getAccessToken(account) {
   return tokens.access_token;
 }
 
-module.exports = { signIn, getAccessToken, invalidate, emailFromIdToken, ENDPOINTS };
+module.exports = { signIn, getAccessToken, invalidate, emailFromIdToken, resolveClient, builtInClients, scopeFor, ENDPOINTS, FORMATS };

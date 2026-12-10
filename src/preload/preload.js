@@ -4,7 +4,7 @@
  * main process. It exposes a narrow, explicit API on `window.mailspace`;
  * the renderer never gets direct access to Node.js or ipcRenderer.
  */
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 /** Invoke an IPC channel and unwrap the {ok, data, error} envelope. */
 async function call(channel, ...args) {
@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld('mailspace', {
   guessProvider: (email) => call('app:guessProvider', email),
   notify: (title, body) => call('app:notify', title, body),
   openExternal: (url) => call('app:openExternal', url),
+  setDefaultMail: () => call('app:setDefaultMail'),
+  pendingMailto: () => call('app:pendingMailto'),
+  setBadge: (count, overlay) => call('app:badge', count, overlay),
 
   getSettings: () => call('settings:get'),
   saveSettings: (s) => call('settings:save', s),
@@ -32,23 +35,53 @@ contextBridge.exposeInMainWorld('mailspace', {
   testAccount: (id) => call('accounts:test', id),
   setAccountGroups: (mapping) => call('accounts:setGroups', mapping),
   reorderAccounts: (ids) => call('accounts:reorder', ids),
-  oauthSignIn: (provider, email) => call('accounts:oauth', provider, email),
+  oauthSignIn: (provider, email, api) => call('accounts:oauth', provider, email, api),
+  thunderbirdProfiles: () => call('accounts:thunderbirdProfiles'),
+  importThunderbird: (profilePath) => call('accounts:importThunderbird', profilePath),
 
   folders: (id) => call('mail:folders', id),
   list: (id, folder, page, query) => call('mail:list', id, folder, page, query),
-  get: (id, folder, uid) => call('mail:get', id, folder, uid),
+  get: (id, folder, uid, opts) => call('mail:get', id, folder, uid, opts),
   setFlags: (id, folder, uid, flags) => call('mail:flags', id, folder, uid, flags),
   move: (id, folder, uid, target) => call('mail:move', id, folder, uid, target),
   remove: (id, folder, uid) => call('mail:delete', id, folder, uid),
   send: (id, message) => call('mail:send', id, message),
+  saveDraft: (id, message, previous) => call('mail:saveDraft', id, message, previous),
+  deleteDraft: (id, draft) => call('mail:deleteDraft', id, draft),
+  draftAttachments: (id, folder, uid) => call('mail:draftAttachments', id, folder, uid),
+  createFolder: (id, parent, name) => call('mail:createFolder', id, parent, name),
+  renameFolder: (id, folder, name) => call('mail:renameFolder', id, folder, name),
+  deleteFolder: (id, folder) => call('mail:deleteFolder', id, folder),
+  exportFolder: (id, folder, name) => call('mail:exportFolder', id, folder, name),
+  importMessages: (id, folder, asFolder) => call('mail:importMessages', id, folder, asFolder),
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
+  previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
   pickFiles: () => call('dialog:pickFiles'),
+  /**
+   * Files dropped onto the composer: the sandboxed page cannot see file
+   * paths, so they are looked up here (webUtils) and checked by main.
+   */
+  droppedFiles: (files) => call('files:info', Array.from(files).map((f) => webUtils.getPathForFile(f)).filter(Boolean)),
+
+  scheduleSend: (id, message, at) => call('schedule:send', id, message, at),
+  snooze: (id, folder, uid, at, info) => call('schedule:snooze', id, folder, uid, at, info),
+  scheduledList: () => call('schedule:list'),
+  cancelScheduled: (jobId) => call('schedule:cancel', jobId),
 
   checkUpdates: () => call('update:check'),
   downloadUpdate: () => call('update:download'),
   installUpdate: () => call('update:install'),
   /** Subscribe to update status events ({state, version, percent, error}). */
   onUpdate: (cb) => ipcRenderer.on('update', (_e, ev) => cb(ev)),
+
+  /** New mail reported by IMAP IDLE ({accountId, folder}). */
+  onMailChanged: (cb) => ipcRenderer.on('mail:changed', (_e, ev) => cb(ev)),
+  /** Send-later / snooze events ({type, subject, error}). */
+  onScheduled: (cb) => ipcRenderer.on('scheduled', (_e, ev) => cb(ev)),
+  /** mailto: link opened while MailSpace runs. */
+  onMailto: (cb) => ipcRenderer.on('mailto', (_e, fields) => cb(fields)),
+  /** Progress of import/export ({done, total}). */
+  onProgress: (cb) => ipcRenderer.on('progress', (_e, p) => cb(p)),
 
   /** Subscribe to commands from the native menu. */
   onMenu: (cb) => ipcRenderer.on('menu', (_e, cmd) => cb(cmd))

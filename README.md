@@ -14,12 +14,28 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - Account groups (e.g. Private, Work, University); the switcher at the top of the sidebar shows
   one group or all accounts. A unified inbox appears as soon as a group (or the whole program)
   has at least two accounts
+- **Conversation view** (Apple Mail style): replies are grouped into one row; the reading pane
+  shows all messages of the conversation (can be switched off, key `T`)
+- **Multi-selection** (Ctrl/Cmd and Shift click), **drag and drop** of messages onto folders and
+  Thunderbird-like **keyboard shortcuts** (`F1` or `?` shows the list)
+- **Folder management**: create, rename and delete folders and subfolders (right-click a folder or account)
+- **Rich-text editor** (bold, italic, lists, quotes, links) with automatic **drafts** in the server's
+  Drafts folder; drafts can be reopened and finished later
+- **Send later** and **Remind me** (snooze): a message disappears into a "Snoozed" folder and returns
+  to the inbox as unread at the chosen time
+- **Attachments** by drag and drop into the composer; **preview** of images and PDFs
+- **Push**: new mail appears immediately (IMAP IDLE); polling remains as a fallback
+- **Microsoft Graph API** (Outlook.com, Microsoft 365) and **Gmail API** as alternatives to IMAP/SMTP
+- **Default mail program** for `mailto:` links (Settings → "Use as default mail program")
+- **Unread counter** on the Dock icon (macOS), taskbar overlay (Windows) or launcher (Linux),
+  **tray icon** with an optional "keep running when the window is closed"
+- **Import / export**: accounts from Thunderbird (without passwords), messages from mbox, `.eml`,
+  Apple Mail `.emlx` and Apple Mail mailbox exports; any folder can be exported as mbox
 - Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
 - Sign-in with OAuth2 (browser, PKCE) for Gmail and Microsoft, or password / app password
-- Read, reply, reply all, forward, flag, mark unread, move, delete, search
-- Attachments (send and save), periodic mail check with desktop notifications
+- Read, reply, reply all, forward, flag, mark unread, move, archive, delete, search
 - Privacy: remote images blocked by default, HTML mails sanitised and shown in a script-free sandbox
 - Passwords and tokens encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
 
@@ -38,10 +54,35 @@ See [Releases](../../releases):
 
 ## OAuth2 setup (Gmail, Outlook.com, Microsoft 365)
 
-For privacy and security reasons **no OAuth client IDs are shipped** with MailSpace.
-Register your own application once and enter the ID when adding the account (MailSpace asks for it),
-in *Settings → OAuth2 applications*, or via the environment variables
-`MAILSPACE_GOOGLE_CLIENT_ID`, `MAILSPACE_GOOGLE_CLIENT_SECRET`, `MAILSPACE_MS_CLIENT_ID`.
+**Users of the official releases do not need to set anything up**, provided the maintainer has
+configured the built-in client IDs as described below: "Sign in with browser" then simply works,
+for any number of accounts.
+
+How the built-in IDs are handled securely:
+
+- The IDs are **not in the repository**. The release workflow reads them from the repository's
+  *Actions variables/secrets* and writes them into `src/main/build-config.json`, which is
+  listed in `.gitignore` and only exists inside the build.
+- Desktop apps are *public clients*: an ID inside an installed program can always be read, so it is
+  not a secret. The sign-in is protected by PKCE (a one-time key per sign-in), the loopback redirect
+  and the consent page of Microsoft/Google. Microsoft needs no client secret; Google documents the
+  "secret" of desktop clients as not confidential.
+- Every ID is checked for the provider's format (GUID / `*.apps.googleusercontent.com`) before it is
+  used, both when building and at runtime.
+- Order of precedence: your own ID in *Settings → OAuth2 applications* → environment variables
+  (`MAILSPACE_MS_CLIENT_ID`, `MAILSPACE_GOOGLE_CLIENT_ID`, `MAILSPACE_GOOGLE_CLIENT_SECRET`) → built-in ID.
+
+**For the maintainer** (once): register the applications as described below, then in GitHub
+*Settings → Secrets and variables → Actions* create
+
+| Name | Kind | Value |
+|---|---|---|
+| `MAILSPACE_MS_CLIENT_ID` | Variable | Application (client) ID from Microsoft Entra |
+| `MAILSPACE_GOOGLE_CLIENT_ID` | Variable | Google OAuth client ID (Desktop app) |
+| `MAILSPACE_GOOGLE_CLIENT_SECRET` | Secret | Google client secret of that client |
+
+All three are optional; without them users can still enter their own IDs. Applications whose
+publisher is not verified may be blocked by the administrators of some work and school accounts.
 
 ### Outlook.com, Hotmail, Live and Microsoft 365 / Exchange Online
 
@@ -66,8 +107,14 @@ App registration for browser sign-in:
 3. *Redirect URI*: platform **Public client/native (mobile & desktop)**, value **`http://localhost`** (exactly this, without port or path).
 4. After creating it: *Authentication* → *Allow public client flows* → **Yes**.
 5. *API permissions* → *Add a permission* → *APIs my organization uses* → **Office 365 Exchange Online** →
-   *Delegated*: `IMAP.AccessAsUser.All` and `SMTP.Send` (plus `offline_access` from Microsoft Graph).
-6. Copy the *Application (client) ID* into MailSpace.
+   *Delegated*: `IMAP.AccessAsUser.All` and `SMTP.Send`; and from **Microsoft Graph** → *Delegated*:
+   `offline_access`, `openid`, `email`, `Mail.ReadWrite` and `Mail.Send` (the last two are needed for
+   the connection type "Microsoft Graph API").
+6. Copy the *Application (client) ID* into MailSpace or into the repository variable above.
+
+**Microsoft Graph instead of IMAP:** in the account settings, *Connection* can be switched to
+"Microsoft Graph API". MailSpace then uses HTTPS instead of IMAP/SMTP, which also works when
+Outlook.com refuses IMAP sessions. Switching requires one new browser sign-in.
 
 For Microsoft 365 work or school accounts, the administrator must allow IMAP and
 "Authenticated SMTP" for the mailbox; otherwise the server answers "AUTHENTICATE failed".
@@ -77,6 +124,9 @@ For Microsoft 365 work or school accounts, the administrator must allow IMAP and
 Google Cloud Console → enable the Gmail API → *OAuth consent screen* → create an OAuth client of
 type **Desktop app**, add the scope `https://mail.google.com/` and copy client ID and client secret.
 Alternatively use an app password (requires 2-step verification).
+
+With browser sign-in, *Connection* can be set to "Gmail API" instead of IMAP/SMTP. Gmail labels are
+shown as folders; moving a message replaces its label. No new sign-in is needed for switching.
 
 ## Updates
 
@@ -91,6 +141,7 @@ On macOS and with the Windows portable version, MailSpace opens the download pag
 npm install
 npm start          # run the app
 npm test           # unit tests
+npm run lint       # syntax check of all source files
 npm run dist       # build installers for the current OS
 ```
 
@@ -98,7 +149,7 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 ## Where is my data?
 
-All account data, settings and downloaded POP3 messages are stored in the per-user
+All account data, settings, scheduled messages and downloaded POP3 messages are stored in the per-user
 application data folder (e.g. `~/.config/MailSpace`, `%APPDATA%\MailSpace`,
 `~/Library/Application Support/MailSpace`) - never in the program directory.
 
