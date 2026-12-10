@@ -29,9 +29,31 @@ const PAGE_SIZE = 50;
 /** Build ImapFlow/Nodemailer compatible auth options for an account. */
 async function authFor(account) {
   if (account.authType === 'oauth2') {
+    // For OAuth2 the user name must be the address the token was issued for.
     return { user: account.username || account.email, accessToken: await oauth.getAccessToken(account) };
   }
   return { user: account.username || account.email, pass: account.secret };
+}
+
+/**
+ * Turn low-level IMAP/SMTP/OAuth errors into messages a user can act on.
+ * The server's own response text is kept, because it usually names the
+ * exact cause (e.g. "AUTHENTICATE failed", "IMAP is disabled").
+ */
+function explain(err, account) {
+  const server = err.responseText || err.response || '';
+  if (err.code === 'NO_CLIENT_ID' || err.code === 'REAUTH') return err;
+  if (err.authenticationFailed || err.code === 'EAUTH' || /AUTHENTICATE failed|LOGIN failed|535/i.test(server + err.message)) {
+    const e = new Error(`Authentication failed for ${account.email}` + (server ? ` (${String(server).trim()})` : '') +
+      (account.authType === 'oauth2' ? ' – please sign in again.' : ' – please check user name and password.'));
+    e.code = account.authType === 'oauth2' ? 'REAUTH' : 'AUTH';
+    return e;
+  }
+  if (err.code === 'ENOTFOUND') return new Error(`Server not found: ${err.hostname || ''}`);
+  if (err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || err.code === 'ESOCKET') {
+    return new Error(`Cannot connect to the server (${err.code}). Please check host, port and encryption.`);
+  }
+  return err;
 }
 
 /* ------------------------------------------------------------------ */
@@ -56,7 +78,14 @@ async function imap(accountId) {
   });
   client.on('error', () => imapPool.delete(accountId));
   client.on('close', () => imapPool.delete(accountId));
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (err) {
+    // An expired or revoked access token: drop it so the next attempt
+    // fetches a fresh one with the refresh token.
+    if (account.authType === 'oauth2') oauth.invalidate(accountId);
+    throw explain(err, account);
+  }
   imapPool.set(accountId, client);
   return client;
 }
@@ -343,7 +372,12 @@ async function sendMail(accountId, mail) {
     references: mail.references?.length ? mail.references : undefined,
     attachments: (mail.attachments || []).map((a) => ({ path: a.path }))
   };
-  await transport.sendMail(message);
+  try {
+    await transport.sendMail(message);
+  } catch (err) {
+    if (account.authType === 'oauth2') oauth.invalidate(accountId);
+    throw explain(err, account);
+  }
 
   // Build the raw message once more for the "Sent" copy (without Bcc header
   // being visible to recipients, but kept for the sender's own copy).
@@ -362,10 +396,15 @@ async function testAccount(accountId) {
   const account = store.getAccount(accountId);
   if (account.protocol === 'pop3') {
     const c = new Pop3Client(account.incoming);
-    await c.connect();
-    const auth = await authFor(account);
-    await c.login(auth.user, auth.pass);
-    await c.quit();
+    try {
+      await c.connect();
+      const auth = await authFor(account);
+      await c.login(auth.user, auth.pass);
+    } catch (err) {
+      throw explain(err, account);
+    } finally {
+      await c.quit();
+    }
   } else {
     await disconnect(accountId);
     await imap(accountId);
@@ -373,9 +412,14 @@ async function testAccount(accountId) {
   const auth = await authFor(account);
   const transport = nodemailer.createTransport({
     host: account.smtp.host, port: Number(account.smtp.port), secure: !!account.smtp.secure,
+    requireTLS: !account.smtp.secure,
     auth: auth.accessToken ? { type: 'OAuth2', user: auth.user, accessToken: auth.accessToken } : auth
   });
-  await transport.verify();
+  try {
+    await transport.verify();
+  } catch (err) {
+    throw explain(err, account);
+  }
   return true;
 }
 

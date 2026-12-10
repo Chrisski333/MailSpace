@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('mailspace', {
   saveAccount: (a) => call('accounts:save', a),
   deleteAccount: (id) => call('accounts:delete', id),
   testAccount: (id) => call('accounts:test', id),
+  setAccountGroups: (mapping) => call('accounts:setGroups', mapping),
   oauthSignIn: (provider, email) => call('accounts:oauth', provider, email),
 
   folders: (id) => call('mail:folders', id),
@@ -37,6 +38,12 @@ contextBridge.exposeInMainWorld('mailspace', {
   send: (id, message) => call('mail:send', id, message),
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
   pickFiles: () => call('dialog:pickFiles'),
+
+  checkUpdates: () => call('update:check'),
+  downloadUpdate: () => call('update:download'),
+  installUpdate: () => call('update:install'),
+  /** Subscribe to update status events ({state, version, percent, error}). */
+  onUpdate: (cb) => ipcRenderer.on('update', (_e, ev) => cb(ev)),
 
   /** Subscribe to commands from the native menu. */
   onMenu: (cb) => ipcRenderer.on('menu', (_e, cmd) => cb(cmd))

@@ -24,9 +24,12 @@ const DEFAULTS = {
   settings: {
     language: 'auto',         // 'auto' (follow the OS) or a code from i18n.js
     theme: 'system',          // 'system' | 'light' | 'dark'
-    // Unified inboxes: [{ id, name, all: boolean, accountIds: string[] }]
-    // "all" includes every account, also accounts added later.
-    unifiedInboxes: [],
+    autoUpdate: true,         // look for new versions automatically
+    // Account groups such as "Private", "Work" or "University":
+    // [{ id, name }]. Each account refers to at most one group through its
+    // `groupId`; every group automatically has its own unified inbox.
+    groups: [],
+    activeGroup: 'all',       // group shown in the sidebar ('all' = all accounts)
     loadRemoteImages: false,  // privacy: block tracking pixels by default
     checkInterval: 5,         // minutes between automatic mail checks
     // OAuth2 client registrations. Left empty on purpose: every user or
@@ -49,7 +52,7 @@ function load() {
     cache = {
       accounts: raw.accounts || [],
       settings: {
-        ...DEFAULTS.settings,
+        ...structuredClone(DEFAULTS.settings),
         ...raw.settings,
         oauth: { ...DEFAULTS.settings.oauth, ...(raw.settings?.oauth || {}) }
       }
@@ -57,12 +60,33 @@ function load() {
   } catch {
     cache = structuredClone(DEFAULTS);
   }
+  migrate(cache);
   // Environment variables may override OAuth client ids (useful for builds).
   const o = cache.settings.oauth;
   o.googleClientId ||= process.env.MAILSPACE_GOOGLE_CLIENT_ID || '';
   o.googleClientSecret ||= process.env.MAILSPACE_GOOGLE_CLIENT_SECRET || '';
   o.microsoftClientId ||= process.env.MAILSPACE_MS_CLIENT_ID || '';
   return cache;
+}
+
+/**
+ * Upgrade data written by older versions.
+ * 1.1.0 had freely defined "unified inboxes"; 1.1.1 replaces them with
+ * account groups. Every unified inbox that did not simply contain all
+ * accounts becomes a group; an account joins the first group it was in.
+ */
+function migrate(data) {
+  const old = data.settings.unifiedInboxes;
+  if (!Array.isArray(old)) return;
+  for (const u of old) {
+    if (u.all || !u.accountIds?.length) continue;
+    const group = { id: u.id, name: u.name };
+    data.settings.groups.push(group);
+    for (const acc of data.accounts) {
+      if (!acc.groupId && u.accountIds.includes(acc.id)) acc.groupId = group.id;
+    }
+  }
+  delete data.settings.unifiedInboxes;
 }
 
 /** Write the data file atomically (write temp file, then rename). */
@@ -126,6 +150,17 @@ function saveAccount(account) {
   return id;
 }
 
+/**
+ * Assign accounts to groups in one step.
+ * @param {Object<string, string|null>} mapping accountId -> groupId (or null)
+ */
+function setAccountGroups(mapping) {
+  for (const acc of load().accounts) {
+    if (acc.id in mapping) acc.groupId = mapping[acc.id] || null;
+  }
+  save();
+}
+
 /** Remove an account and its cached data. */
 function deleteAccount(id) {
   const data = load();
@@ -143,7 +178,7 @@ function saveSettings(settings) {
 }
 
 module.exports = {
-  listAccounts, getAccount, saveAccount, deleteAccount,
+  listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups,
   getSettings, saveSettings, encryptSecret, decryptSecret,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

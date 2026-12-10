@@ -19,11 +19,19 @@
     <!-- Sidebar: unified inboxes, accounts and mailboxes -->
     <aside id="sidebar">
       <div class="drag-region"></div>
+      <!-- Group switcher: "All accounts" first, then the user's groups -->
+      <div class="group-switch">
+        <span data-icon="groups"></span>
+        <select id="group-select" data-i18n-title="groups"></select>
+        <button id="btn-groups" class="icon-btn" data-i18n-title="manageGroups"><span data-icon="edit"></span></button>
+      </div>
       <div class="sidebar-actions">
         <button id="btn-compose" class="primary" data-i18n-title="newMessage"><span data-icon="compose"></span><span data-i18n="new"></span></button>
         <button id="btn-refresh" class="icon-btn" data-i18n-title="getMail"><span data-icon="refresh"></span></button>
       </div>
       <nav id="accounts"></nav>
+      <!-- Update notice (filled by app.js when a new version is found) -->
+      <div id="update-box" class="hidden"></div>
       <div class="sidebar-footer">
         <button id="btn-add-account"><span data-icon="add"></span><span data-i18n="addAccount"></span></button>
         <button id="btn-settings" class="icon-btn" data-i18n-title="settings"><span data-icon="settings"></span></button>

@@ -59,6 +59,12 @@
     close: ['M6 6l12 12', 'M18 6L6 18'],
     // Magnifier: search
     search: ['M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z', 'M15.5 15.5L20 20'],
+    // Three stacked cards: account groups
+    groups: ['M4 5h16v4H4z', 'M4 11h16v4H4z', 'M4 17h10'],
+    // Arrow pointing up out of a tray: update
+    update: ['M12 3v10', 'M8 7l4-4 4 4', 'M5 13v6h14v-6'],
+    // Key: sign in
+    key: ['M8 15a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M11 11h10', 'M18 11v3', 'M15 11v2'],
     // Down arrow into tray: save / download
     download: ['M12 4v11', 'M7.5 10.5L12 15l4.5-4.5', 'M4 19h16']
   };

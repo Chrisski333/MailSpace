@@ -27,9 +27,10 @@ const PROVIDERS = {
   outlook: {
     label: 'Outlook.com / Hotmail',
     protocol: 'imap',
-    // Microsoft disabled basic authentication for consumer accounts, so
-    // OAuth2 is the primary method.
-    auth: ['oauth2', 'password'],
+    // Microsoft switched off password (basic) authentication for IMAP/SMTP
+    // on Outlook.com in September 2024 - app passwords included. Only OAuth2
+    // works, so no password option is offered.
+    auth: ['oauth2'],
     oauthProvider: 'microsoft',
     incoming: { host: 'outlook.office365.com', port: 993, secure: true },
     smtp: { host: 'smtp-mail.outlook.com', port: 587, secure: false }
@@ -37,7 +38,8 @@ const PROVIDERS = {
   exchange: {
     label: 'Microsoft Exchange (Microsoft 365)',
     protocol: 'imap',
-    auth: ['oauth2', 'password'],
+    // Exchange Online no longer accepts basic authentication for IMAP.
+    auth: ['oauth2'],
     oauthProvider: 'microsoft',
     incoming: { host: 'outlook.office365.com', port: 993, secure: true },
     smtp: { host: 'smtp.office365.com', port: 587, secure: false }

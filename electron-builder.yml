@@ -10,7 +10,14 @@ files:
   - package.json
   - "!**/*.map"
 asar: true
-publish: null
+# Update channel: releases of the public GitHub repository. electron-builder
+# writes app-update.yml into the app and latest*.yml next to the installers;
+# electron-updater reads them to find new versions (see src/main/updater.js).
+publish:
+  provider: github
+  owner: Chrisski333
+  repo: MailSpace
+  releaseType: release
 
 # Windows: NSIS installer + portable executable
 win:

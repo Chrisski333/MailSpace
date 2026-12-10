@@ -16,6 +16,7 @@ const mail = require('./mail');
 const oauth = require('./oauth');
 const { PROVIDERS, guessProvider } = require('./providers');
 const i18n = require('../shared/i18n');
+const updater = require('./updater');
 
 /** Translation function for the native menu, following the UI language. */
 function menuTranslator() {
@@ -99,6 +100,7 @@ function registerIpc() {
     store.deleteAccount(id);
   });
   handle('accounts:test', (id) => mail.testAccount(id));
+  handle('accounts:setGroups', (mapping) => store.setAccountGroups(mapping));
   handle('accounts:oauth', async (provider, email) => {
     const tokens = await oauth.signIn(provider, email);
     return JSON.stringify({ refreshToken: tokens.refreshToken });
@@ -133,6 +135,11 @@ function registerIpc() {
     if (Notification.isSupported()) new Notification({ title, body, silent: false }).show();
   });
   handle('app:openExternal', (url) => { if (/^https?:/i.test(url)) shell.openExternal(url); });
+
+  // Update function (see updater.js)
+  handle('update:check', () => updater.check(true));
+  handle('update:download', () => updater.download());
+  handle('update:install', () => updater.install());
 }
 
 /** Native application menu with the usual mail shortcuts. */
@@ -145,6 +152,7 @@ function buildMenu() {
     { label: t('menuFile'), submenu: [
       { label: t('newMessage'), accelerator: 'CmdOrCtrl+N', click: send('compose') },
       { label: t('addAccount') + '…', click: send('addAccount') },
+      { label: t('manageGroups') + '…', click: send('groups') },
       { type: 'separator' },
       { label: t('settings') + '…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { type: 'separator' },
@@ -161,7 +169,10 @@ function buildMenu() {
       { label: t('markUnread'), accelerator: 'CmdOrCtrl+Shift+U', click: send('unread') }
     ] },
     { role: 'viewMenu' },
-    { role: 'windowMenu' }
+    { role: 'windowMenu' },
+    { role: 'help', submenu: [
+      { label: t('checkUpdates'), click: () => updater.check(true) }
+    ] }
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -176,6 +187,14 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     buildMenu();
     createWindow();
+
+    // Updates: forward status events to the window; check automatically a
+    // little after start-up and then every twelve hours (if enabled).
+    updater.init((event) => mainWindow?.webContents.send('update', event));
+    const autoCheck = () => { if (store.getSettings().autoUpdate) updater.check(false); };
+    setTimeout(autoCheck, 10 * 1000);
+    setInterval(autoCheck, 12 * 60 * 60 * 1000);
+
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

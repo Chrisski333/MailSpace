@@ -29,7 +29,7 @@ const state = {
   /**
    * Currently shown mailbox:
    *  { type: 'folder', accountId, folder, role, name }  or
-   *  { type: 'unified', id, name, accountIds }
+   *  { type: 'unified', groupId, name, accountIds }  (inbox of a group / of all accounts)
    */
   current: null,
   messages: [],        // summaries, each tagged with accountId and folder
@@ -37,7 +37,8 @@ const state = {
   page: 0,
   query: '',
   selected: null,      // full message currently displayed (+ summary)
-  remoteAllowed: false
+  remoteAllowed: false,
+  update: null         // latest update status event from the main process
 };
 
 /* ------------------------------------------------------------------ */
@@ -118,7 +119,7 @@ function providerLabel(key, p) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Sidebar: unified inboxes, accounts and folders                      */
+/* Sidebar: group switcher, unified inbox, accounts and folders        */
 /* ------------------------------------------------------------------ */
 
 const ROLE_ICONS = { inbox: 'inbox', sent: 'sent', drafts: 'drafts', trash: 'trash', junk: 'junk', archive: 'archive', flagged: 'flag', all: 'all', folder: 'folder' };
@@ -130,13 +131,43 @@ async function loadSidebar() {
   await Promise.all(state.accounts.map(async (a) => {
     state.folders[a.id] = await api.folders(a.id).catch((e) => { toast(`${accountLabel(a)}: ${e.message}`, true); return []; });
   }));
+  renderGroupSwitch();
   renderSidebar();
 }
 
-/** Account ids that belong to a unified inbox ("all" includes new accounts). */
-function unifiedAccountIds(u) {
-  return u.all ? state.accounts.map((a) => a.id) : u.accountIds.filter((id) => accountById(id));
+/* --- Groups ----------------------------------------------------------- */
+
+/** All groups defined by the user, in their order. */
+const groups = () => state.settings.groups || [];
+const groupById = (id) => groups().find((g) => g.id === id);
+
+/** Currently selected group id ('all' = all accounts). */
+function activeGroup() {
+  const id = state.settings.activeGroup;
+  return id && id !== 'all' && groupById(id) ? id : 'all';
 }
+
+/** Accounts shown for a group ('all' = every account). */
+function accountsOf(groupId) {
+  return groupId === 'all' ? state.accounts : state.accounts.filter((a) => a.groupId === groupId);
+}
+
+/** Fill the group switcher at the top of the sidebar. */
+function renderGroupSwitch() {
+  const sel = $('#group-select');
+  sel.innerHTML = `<option value="all">${esc(t('allAccounts'))}</option>` +
+    groups().map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('');
+  sel.value = activeGroup();
+}
+
+/** Switch the sidebar to another group and open its unified inbox. */
+async function switchGroup(groupId) {
+  state.settings = await guard(() => api.saveSettings({ activeGroup: groupId })) || state.settings;
+  renderGroupSwitch();
+  await openUnified(activeGroup());
+}
+
+/* --- Sidebar rendering ----------------------------------------------- */
 
 /** The inbox folder of an account, if known. */
 const inboxOf = (accountId) => state.folders[accountId]?.find((f) => f.role === 'inbox');
@@ -158,20 +189,12 @@ function sectionHead(text, actionIcon, actionTitle, onAction) {
 }
 
 /** Create a clickable sidebar entry. */
-function sidebarItem({ iconName, text, badge, active, nested, onClick, onEdit }) {
+function sidebarItem({ iconName, text, badge, active, nested, onClick }) {
   const el = document.createElement('div');
   el.className = 'folder' + (nested ? ' nested' : '') + (active ? ' active' : '');
   el.innerHTML = `<span class="folder-label">${icon(iconName)}<span>${esc(text)}</span></span>` +
     (badge ? `<span class="badge">${badge}</span>` : '');
   el.onclick = onClick;
-  if (onEdit) {
-    const b = document.createElement('button');
-    b.className = 'item-edit';
-    b.title = t('edit');
-    b.innerHTML = icon('edit');
-    b.onclick = (e) => { e.stopPropagation(); onEdit(); };
-    el.append(b);
-  }
   return el;
 }
 
@@ -182,22 +205,28 @@ function renderSidebar() {
     nav.innerHTML = `<p class="muted" style="padding:12px">${esc(t('noAccounts'))}</p>`;
     return;
   }
+  const groupId = activeGroup();
+  const members = accountsOf(groupId);
 
-  // Unified inboxes
-  nav.append(sectionHead(t('unified'), 'add', t('newUnified'), () => openUnifiedDialog()));
-  for (const u of state.settings.unifiedInboxes || []) {
-    const ids = unifiedAccountIds(u);
-    const unseen = ids.reduce((n, id) => n + (inboxOf(id)?.unseen || 0), 0);
-    nav.append(sidebarItem({
-      iconName: 'unified', text: u.name, badge: unseen,
-      active: state.current?.type === 'unified' && state.current.id === u.id,
-      onClick: () => openUnified(u),
-      onEdit: () => openUnifiedDialog(u)
-    }));
+  // The unified inbox of the selected group (or of all accounts).
+  nav.append(sectionHead(t('mailboxes')));
+  if (!members.length) {
+    const p = document.createElement('p');
+    p.className = 'hint sidebar-hint';
+    p.textContent = t('groupEmpty');
+    nav.append(p);
+    return;
   }
+  nav.append(sidebarItem({
+    iconName: 'unified',
+    text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
+    badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
+    active: state.current?.type === 'unified' && state.current.groupId === groupId,
+    onClick: () => openUnified(groupId)
+  }));
 
-  // Accounts with their folders
-  for (const acc of state.accounts) {
+  // The member accounts with their folders
+  for (const acc of members) {
     nav.append(sectionHead(accountLabel(acc), 'edit', t('editAccount'), () => openAccountDialog(acc)));
     const folders = [...(state.folders[acc.id] || [])]
       .sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || a.path.localeCompare(b.path));
@@ -223,8 +252,10 @@ async function openFolder(accountId, folder) {
   await openCurrent();
 }
 
-async function openUnified(u) {
-  state.current = { type: 'unified', id: u.id, name: u.name, accountIds: unifiedAccountIds(u), role: 'inbox' };
+/** Open the unified inbox of a group ('all' = inboxes of all accounts). */
+async function openUnified(groupId) {
+  const name = groupId === 'all' ? t('allInboxes') : groupById(groupId).name;
+  state.current = { type: 'unified', groupId, name, accountIds: accountsOf(groupId).map((a) => a.id), role: 'inbox' };
   await openCurrent();
 }
 
@@ -384,6 +415,7 @@ async function messageAction(act) {
   if (act === 'refresh') return refreshAll();
   if (act === 'settings') return openSettings();
   if (act === 'addAccount') return openAccountDialog();
+  if (act === 'groups') return openGroupsDialog();
   const m = state.selected;
   if (!m) return undefined;
   const s = m.summary;
@@ -526,9 +558,19 @@ function openAccountDialog(existing) {
       <label class="field">${esc(t('email'))} <input name="email" type="email" placeholder="name@example.com"></label>
       <label class="field">${esc(t('accountName'))} <input name="label" placeholder="${esc(t('accountNamePh'))}"></label>
       <label class="field">${esc(t('senderName'))} <input name="name" placeholder="${esc(t('senderNamePh'))}"></label>
+      <label class="field">${esc(t('group'))} <select name="groupId">
+        <option value="">${esc(t('noGroup'))}</option>
+        ${groups().map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <label class="field">${esc(t('signIn'))} <select name="authType"></select></label>
       <label class="field" id="pw-row">${esc(t('password'))} <input name="password" type="password" placeholder="${existing ? esc(t('unchanged')) : ''}"></label>
       <p class="hint" id="auth-hint"></p>
+      <!-- Shown when browser sign-in is chosen but no client ID is configured -->
+      <div id="client-id-box" class="notice hidden">
+        <p class="hint">${esc(t('needClientId'))}</p>
+        <label class="field"><span id="client-id-label">Client ID</span> <input name="clientId" autocomplete="off" spellcheck="false"></label>
+        <label class="field hidden" id="client-secret-row">Client Secret <input name="clientSecret" type="password" autocomplete="off"></label>
+        <button type="button" id="a-guide" class="link">${esc(t('setupGuide'))}</button>
+      </div>
       <details id="advanced">
         <summary>${esc(t('serverSettings'))}</summary>
         <fieldset><legend>${esc(t('incoming'))} (<span id="proto"></span>)</legend>
@@ -544,18 +586,30 @@ function openAccountDialog(existing) {
       </details>
     </div>
     <div class="modal-foot">
-      ${existing ? `<button id="a-delete" class="danger">${icon('trash')}<span>${esc(t('removeAccount'))}</span></button>` : ''}<span class="spacer"></span>
+      ${existing ? `<button id="a-delete" class="danger">${icon('trash')}<span>${esc(t('removeAccount'))}</span></button>` : ''}
+      ${existing ? `<button id="a-reauth" class="hidden">${icon('key')}<span>${esc(t('signInAgain'))}</span></button>` : ''}<span class="spacer"></span>
       <button id="a-cancel">${esc(t('cancel'))}</button><button id="a-save" class="primary">${esc(existing ? t('save') : t('add'))}</button>
     </div>`;
 
   const f = (n) => $(`[name="${n}"]`, dlg);
+  /** OAuth client ID currently configured for an identity provider. */
+  const clientIdOf = (prov) => (prov === 'google' ? state.settings.oauth.googleClientId : state.settings.oauth.microsoftClientId);
   const updateAuth = () => {
     const key = f('provider').value;
+    const p = P[key];
     const oauthSel = f('authType').value === 'oauth2';
     $('#pw-row', dlg).classList.toggle('hidden', oauthSel);
+    // Outlook.com / Microsoft 365 only allow browser sign-in - say so clearly.
+    const msOnly = p.oauthProvider === 'microsoft' && !p.auth.includes('password');
     $('#auth-hint', dlg).textContent = oauthSel
-      ? t('oauthHint')
-      : (key === 'icloud' || key === 'gmail' ? t('appPwHint') : (P[key].custom ? t('customHint') : ''));
+      ? (msOnly ? `${t('outlookOAuthOnly')} ${t('oauthHint')}` : t('oauthHint'))
+      : (key === 'icloud' || key === 'gmail' ? t('appPwHint') : (p.custom ? t('customHint') : ''));
+    // Ask for the client ID right here instead of failing later.
+    const needId = oauthSel && !clientIdOf(p.oauthProvider);
+    $('#client-id-box', dlg).classList.toggle('hidden', !needId);
+    $('#client-id-label', dlg).textContent = `${p.oauthProvider === 'google' ? 'Google' : 'Microsoft'} Client ID`;
+    $('#client-secret-row', dlg).classList.toggle('hidden', p.oauthProvider !== 'google');
+    $('#a-reauth', dlg)?.classList.toggle('hidden', !(existing && oauthSel && existing.authType === 'oauth2'));
   };
   const fill = (key, keepServers) => {
     const p = P[key];
@@ -571,17 +625,20 @@ function openAccountDialog(existing) {
   };
   f('provider').onchange = () => fill(f('provider').value);
   f('authType').onchange = updateAuth;
+  $('#a-guide', dlg).onclick = () => api.openExternal(GUIDE_URL);
   f('email').onchange = async () => {
     if (existing) return;
     const guess = await api.guessProvider(f('email').value);
     if (guess && guess !== f('provider').value) { f('provider').value = guess; fill(guess); }
   };
 
-  // Populate
+  // Populate (new accounts join the group currently shown in the sidebar)
+  if (!existing && activeGroup() !== 'all') f('groupId').value = activeGroup();
   f('provider').value = acc.provider;
   fill(acc.provider, !!existing);
   if (existing) {
     f('label').value = acc.label || '';
+    f('groupId').value = acc.groupId || '';
     f('name').value = acc.name || ''; f('email').value = acc.email || ''; f('username').value = acc.username || '';
     f('authType').value = acc.authType;
     f('inHost').value = acc.incoming.host; f('inPort').value = acc.incoming.port; f('inSecure').value = acc.incoming.secure ? '1' : '0';
@@ -590,14 +647,26 @@ function openAccountDialog(existing) {
     updateAuth();
   }
 
+  /** Store the client ID typed into the dialog in the settings. */
+  const saveClientId = async (prov) => {
+    const id = f('clientId').value.trim();
+    if (!id) { toast(t('needClientId'), true); f('clientId').focus(); return false; }
+    const oauthCfg = { ...state.settings.oauth };
+    if (prov === 'google') { oauthCfg.googleClientId = id; oauthCfg.googleClientSecret = f('clientSecret').value.trim(); }
+    else oauthCfg.microsoftClientId = id;
+    state.settings = await guard(() => api.saveSettings({ oauth: oauthCfg })) || state.settings;
+    return !!clientIdOf(prov);
+  };
+
+  // "Sign in again" runs the browser sign-in even though a token is stored.
+  let forceSignIn = false;
+  if (existing) $('#a-reauth', dlg).onclick = () => { forceSignIn = true; $('#a-save', dlg).click(); };
+
   $('#a-cancel', dlg).onclick = () => dlg.close();
   if (existing) {
     $('#a-delete', dlg).onclick = async () => {
       if (!confirm(t('confirmRemove', { name: accountLabel(acc) }))) return;
       await guard(() => api.deleteAccount(acc.id));
-      // Drop the account from unified inboxes as well.
-      for (const u of state.settings.unifiedInboxes) u.accountIds = u.accountIds.filter((id) => id !== acc.id);
-      state.settings = await api.saveSettings({ unifiedInboxes: state.settings.unifiedInboxes });
       const shown = state.current?.accountId === acc.id || state.current?.accountIds?.includes(acc.id);
       if (shown) { state.current = null; state.messages = []; state.selected = null; renderList(); renderMessage(); }
       dlg.close();
@@ -613,6 +682,7 @@ function openAccountDialog(existing) {
       protocol: p.protocol,
       oauthProvider: p.oauthProvider,
       label: f('label').value.trim(),
+      groupId: f('groupId').value || null,
       name: f('name').value.trim(),
       email: f('email').value.trim(),
       username: f('username').value.trim(),
@@ -624,12 +694,15 @@ function openAccountDialog(existing) {
     if (!/^[^@\s]+@[^@\s]+$/.test(record.email)) { toast(t('invalidEmail'), true); return; }
     if (!record.incoming.host || !record.smtp.host) { toast(t('needHosts'), true); $('#advanced', dlg).open = true; return; }
 
+    if (record.authType === 'oauth2' && !clientIdOf(p.oauthProvider) && !(await saveClientId(p.oauthProvider))) return;
+
     const btn = $('#a-save', dlg);
     btn.disabled = true; btn.textContent = t('checking');
     const ok = await guard(async () => {
       if (record.authType === 'oauth2') {
-        // Re-run the browser sign-in for new accounts or when switching method.
-        if (!existing || existing.authType !== 'oauth2' || !existing.hasSecret) {
+        // Re-run the browser sign-in for new accounts, when switching the
+        // method or when the user explicitly asked to sign in again.
+        if (!existing || existing.authType !== 'oauth2' || !existing.hasSecret || forceSignIn) {
           toast(t('completeSignIn'));
           record.secret = await api.oauthSignIn(record.oauthProvider, record.email);
         }
@@ -637,11 +710,19 @@ function openAccountDialog(existing) {
         record.secret = f('password').value;
       }
       record.id = await api.saveAccount(record);
+      if (record.secret !== undefined) acc.hasSecret = true;
       await api.testAccount(record.id);
       return true;
     });
+    forceSignIn = false;
     btn.disabled = false; btn.textContent = existing ? t('save') : t('add');
-    if (ok) { dlg.close(); toast(t('accountReady')); await loadSidebar(); }
+    if (ok) {
+      dlg.close();
+      toast(t('accountReady'));
+      await loadSidebar();
+      // The account may have joined or left the group that is shown.
+      if (state.current?.type === 'unified') await openUnified(state.current.groupId);
+    }
     else if (record.id && !existing) {
       // Keep the account so the user can fix the settings, but tell them.
       acc.id = record.id;
@@ -653,62 +734,84 @@ function openAccountDialog(existing) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Unified inboxes                                                     */
+/* Account groups                                                      */
 /* ------------------------------------------------------------------ */
 
+/** Online setup guide for OAuth2 (README section in the repository). */
+const GUIDE_URL = 'https://github.com/Chrisski333/MailSpace#oauth2-setup-gmail-outlookcom-microsoft-365';
+
 /**
- * Create or edit a unified inbox: a name plus a selection of accounts
- * (or "all accounts", which automatically includes accounts added later).
+ * Manage account groups: create, rename, delete and assign accounts.
+ * Every group automatically gets its own unified inbox in the sidebar.
  */
-function openUnifiedDialog(existing) {
-  if (!state.accounts.length) { toast(t('addAccountFirst'), true); return; }
-  const u = existing ? structuredClone(existing) : { id: uid(), name: t('inbox'), all: true, accountIds: [] };
+function openGroupsDialog() {
+  // Work on copies; nothing is stored before "Save".
+  let list = structuredClone(groups());
+  const assign = Object.fromEntries(state.accounts.map((a) => [a.id, a.groupId || '']));
   const dlg = $('#modal');
   dlg.innerHTML = `
-    <div class="modal-head">${esc(existing ? t('editUnified') : t('newUnified'))}</div>
+    <div class="modal-head">${esc(t('manageGroups'))}</div>
     <div class="modal-body">
-      <label class="field">${esc(t('name'))} <input name="uname" value="${esc(u.name)}"></label>
-      <fieldset><legend>${esc(t('accounts'))}</legend>
-        <label class="check"><input type="checkbox" name="all" ${u.all ? 'checked' : ''}> <strong>${esc(t('allAccounts'))}</strong></label>
-        ${state.accounts.map((a) => `<label class="check"><input type="checkbox" name="acc" value="${esc(a.id)}"
-          ${u.all || u.accountIds.includes(a.id) ? 'checked' : ''}> ${esc(accountLabel(a))} <span class="muted">${esc(a.email)}</span></label>`).join('')}
+      <fieldset><legend>${esc(t('groups'))}</legend>
+        <div id="g-list" class="stack"></div>
+        <div class="row"><input name="newGroup" placeholder="${esc(t('groupNamePh'))}">
+          <button id="g-add">${icon('add')}<span>${esc(t('newGroup'))}</span></button></div>
       </fieldset>
+      <fieldset><legend>${esc(t('accounts'))}</legend><div id="g-accounts" class="stack"></div></fieldset>
     </div>
-    <div class="modal-foot">
-      ${existing ? `<button id="u-delete" class="danger">${icon('trash')}<span>${esc(t('remove'))}</span></button>` : ''}<span class="spacer"></span>
-      <button id="u-cancel">${esc(t('cancel'))}</button><button id="u-save" class="primary">${esc(t('save'))}</button>
-    </div>`;
-  const all = $('[name="all"]', dlg);
-  const boxes = [...dlg.querySelectorAll('[name="acc"]')];
-  const sync = () => boxes.forEach((b) => { b.disabled = all.checked; if (all.checked) b.checked = true; });
-  all.onchange = sync;
-  sync();
+    <div class="modal-foot"><span class="spacer"></span>
+      <button id="g-cancel">${esc(t('cancel'))}</button><button id="g-save" class="primary">${esc(t('save'))}</button></div>`;
 
-  const persist = async (list) => {
-    state.settings = await guard(() => api.saveSettings({ unifiedInboxes: list })) || state.settings;
+  const render = () => {
+    // Group names (editable) with a delete button each
+    $('#g-list', dlg).innerHTML = list.map((g, i) => `<div class="row">
+        <input data-i="${i}" class="g-name" value="${esc(g.name)}">
+        <button class="icon-btn danger g-del" data-i="${i}" title="${esc(t('remove'))}">${icon('trash')}</button></div>`).join('');
+    dlg.querySelectorAll('.g-name').forEach((inp) => { inp.oninput = () => { list[+inp.dataset.i].name = inp.value; renderAccounts(); }; });
+    dlg.querySelectorAll('.g-del').forEach((b) => {
+      b.onclick = () => {
+        const g = list[+b.dataset.i];
+        if (!confirm(t('confirmDeleteGroup', { name: g.name }))) return;
+        list.splice(+b.dataset.i, 1);
+        for (const id of Object.keys(assign)) if (assign[id] === g.id) assign[id] = '';
+        render();
+      };
+    });
+    renderAccounts();
+  };
+  // One group selector per account
+  const renderAccounts = () => {
+    $('#g-accounts', dlg).innerHTML = state.accounts.map((a) => `<label class="field">
+        <span title="${esc(a.email)}">${esc(accountLabel(a))} <span class="muted">${esc(a.email)}</span></span>
+        <select data-acc="${esc(a.id)}"><option value="">${esc(t('noGroup'))}</option>
+          ${list.map((g) => `<option value="${esc(g.id)}" ${assign[a.id] === g.id ? 'selected' : ''}>${esc(g.name || '…')}</option>`).join('')}
+        </select></label>`).join('');
+    dlg.querySelectorAll('[data-acc]').forEach((sel) => { sel.onchange = () => { assign[sel.dataset.acc] = sel.value; }; });
+  };
+  $('#g-add', dlg).onclick = () => {
+    const name = $('[name="newGroup"]', dlg).value.trim();
+    if (!name) { $('[name="newGroup"]', dlg).focus(); return; }
+    list.push({ id: uid(), name });
+    $('[name="newGroup"]', dlg).value = '';
+    render();
+  };
+  $('[name="newGroup"]', dlg).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#g-add', dlg).click(); } };
+  $('#g-cancel', dlg).onclick = () => dlg.close();
+  $('#g-save', dlg).onclick = async () => {
+    list = list.map((g) => ({ ...g, name: g.name.trim() })).filter((g) => g.name);
+    const valid = new Set(list.map((g) => g.id));
+    const mapping = Object.fromEntries(Object.entries(assign).map(([id, g]) => [id, valid.has(g) ? g : null]));
+    const ok = await guard(async () => {
+      state.settings = await api.saveSettings({ groups: list });
+      await api.setAccountGroups(mapping);
+      return true;
+    });
+    if (!ok) return;
     dlg.close();
-    renderSidebar();
+    await loadSidebar();
+    if (state.current?.type === 'unified' || activeGroup() !== state.settings.activeGroup) await switchGroup(activeGroup());
   };
-  $('#u-cancel', dlg).onclick = () => dlg.close();
-  if (existing) {
-    $('#u-delete', dlg).onclick = async () => {
-      if (state.current?.type === 'unified' && state.current.id === u.id) {
-        state.current = null; state.messages = []; state.selected = null; renderList(); renderMessage();
-      }
-      await persist(state.settings.unifiedInboxes.filter((x) => x.id !== u.id));
-    };
-  }
-  $('#u-save', dlg).onclick = async () => {
-    u.name = $('[name="uname"]', dlg).value.trim() || t('inbox');
-    u.all = all.checked;
-    u.accountIds = u.all ? [] : boxes.filter((b) => b.checked).map((b) => b.value);
-    if (!u.all && !u.accountIds.length) { toast(t('selectAccounts'), true); return; }
-    const list = (state.settings.unifiedInboxes || []).filter((x) => x.id !== u.id);
-    const idx = (state.settings.unifiedInboxes || []).findIndex((x) => x.id === u.id);
-    list.splice(idx < 0 ? list.length : idx, 0, u);
-    await persist(list);
-    openUnified(u);
-  };
+  render();
   dlg.showModal();
 }
 
@@ -731,6 +834,8 @@ function openSettings() {
         <option value="dark">${esc(t('dark'))}</option></select></label>
       <label class="field">${esc(t('checkEvery'))} <span><input name="checkInterval" type="number" min="1" style="width:80px"> ${esc(t('minutes'))}</span></label>
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
+      <div class="row"><label class="check"><input type="checkbox" name="autoUpdate"> ${esc(t('autoUpdate'))}</label>
+        <span class="spacer"></span><button id="s-update">${icon('update')}<span>${esc(t('checkUpdates'))}</span></button></div>
       <fieldset><legend>${esc(t('oauthApps'))}</legend>
         <p class="hint">${esc(t('oauthHelp'))}</p>
         <label class="field">Google Client ID <input name="googleClientId"></label>
@@ -746,6 +851,8 @@ function openSettings() {
   f('theme').value = s.theme;
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
+  f('autoUpdate').checked = s.autoUpdate !== false;
+  $('#s-update', dlg).onclick = () => { dlg.close(); checkUpdatesNow(); };
   f('googleClientId').value = s.oauth.googleClientId;
   f('googleClientSecret').value = s.oauth.googleClientSecret;
   f('microsoftClientId').value = s.oauth.microsoftClientId;
@@ -756,6 +863,7 @@ function openSettings() {
       theme: f('theme').value,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
+      autoUpdate: f('autoUpdate').checked,
       oauth: {
         googleClientId: f('googleClientId').value.trim(),
         googleClientSecret: f('googleClientSecret').value.trim(),
@@ -767,9 +875,13 @@ function openSettings() {
       const fo = state.folders[state.current.accountId]?.find((x) => x.path === state.current.folder);
       if (fo) state.current.name = folderName(fo);
     }
+    if (state.current?.type === 'unified') state.current.name = state.current.groupId === 'all' ? t('allInboxes') : groupById(state.current.groupId)?.name;
+    renderGroupSwitch();
     renderSidebar();
     renderList();
     renderMessage();
+    renderUpdate();
+    $('#folder-title').textContent = state.current?.name || t('welcome');
     scheduleChecks();
     dlg.close();
   };
@@ -785,10 +897,8 @@ async function refreshAll() {
   const before = totalUnread();
   await loadSidebar();
   if (state.current) {
-    if (state.current.type === 'unified') {
-      const u = state.settings.unifiedInboxes.find((x) => x.id === state.current.id);
-      if (u) state.current.accountIds = unifiedAccountIds(u);
-    }
+    // Accounts may have been added to or removed from the shown group.
+    if (state.current.type === 'unified') state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
     await loadMessages();
   }
   const after = totalUnread();
@@ -801,6 +911,53 @@ let checkTimer;
 function scheduleChecks() {
   clearInterval(checkTimer);
   checkTimer = setInterval(refreshAll, state.settings.checkInterval * 60 * 1000);
+}
+
+/* ------------------------------------------------------------------ */
+/* Updates                                                             */
+/* ------------------------------------------------------------------ */
+
+/** Ask the main process to look for a new version (shows the result). */
+function checkUpdatesNow() {
+  guard(() => api.checkUpdates());
+}
+
+/**
+ * Show the current update status in the box above the sidebar footer:
+ * available → download/install (or open the download page on macOS),
+ * downloading → progress, ready → restart. "Current" and errors from a
+ * manual check are shown as a toast.
+ */
+function renderUpdate() {
+  const box = $('#update-box');
+  const u = state.update;
+  if (!u || u.state === 'current' || u.state === 'error' || u.dismissed) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  if (u.state === 'available') {
+    box.innerHTML = `<div class="update-title">${icon('update')}<span>${esc(t('updateAvailable', { version: u.version }))}</span></div>
+      <div class="row"><button id="u-go" class="primary">${esc(u.canInstall ? t('updateInstall') : t('updateDownloadPage'))}</button>
+      <button id="u-later">${esc(t('later'))}</button></div>`;
+    $('#u-go', box).onclick = () => guard(api.downloadUpdate);
+  } else if (u.state === 'downloading') {
+    box.innerHTML = `<div class="update-title">${icon('download')}<span>${esc(t('updateDownloading', { percent: u.percent || 0 }))}</span></div>
+      <progress max="100" value="${Number(u.percent) || 0}"></progress>`;
+  } else if (u.state === 'ready') {
+    box.innerHTML = `<div class="update-title">${icon('update')}<span>${esc(t('updateReady', { version: u.version }))}</span></div>
+      <div class="row"><button id="u-restart" class="primary">${esc(t('restartNow'))}</button>
+      <button id="u-later">${esc(t('later'))}</button></div>`;
+    $('#u-restart', box).onclick = () => guard(api.installUpdate);
+  }
+  const later = $('#u-later', box);
+  if (later) later.onclick = () => { state.update.dismissed = true; renderUpdate(); };
+}
+
+/** Handle status events sent by the main process (see updater.js). */
+function onUpdateEvent(ev) {
+  if (ev.state === 'current') toast(t('upToDate', { version: ev.version }));
+  if (ev.state === 'error') toast(t('updateFailed', { error: ev.error }), true);
+  // Keep the version of an available update while it downloads.
+  state.update = { ...(state.update || {}), ...ev, dismissed: false };
+  renderUpdate();
 }
 
 /* ------------------------------------------------------------------ */
@@ -818,6 +975,9 @@ async function init() {
   $('#btn-refresh').onclick = () => refreshAll();
   $('#btn-add-account').onclick = () => openAccountDialog();
   $('#btn-settings').onclick = () => openSettings();
+  $('#btn-groups').onclick = () => openGroupsDialog();
+  $('#group-select').onchange = (e) => switchGroup(e.target.value);
+  api.onUpdate(onUpdateEvent);
   $('#btn-more').onclick = () => { state.page++; loadMessages(true); };
   $('#btn-load-remote').onclick = () => { state.remoteAllowed = true; renderMessage(); };
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
@@ -846,12 +1006,9 @@ async function init() {
   });
 
   await loadSidebar();
-  // Start with the first unified inbox, otherwise the first account's inbox.
-  const firstUnified = state.settings.unifiedInboxes?.[0];
-  const first = state.accounts[0];
-  if (firstUnified && first) openUnified(firstUnified);
-  else if (first && inboxOf(first.id)) openFolder(first.id, inboxOf(first.id));
-  else if (!first) openAccountDialog();
+  // Start with the unified inbox of the last selected group.
+  if (state.accounts.length) openUnified(activeGroup());
+  else openAccountDialog();
   scheduleChecks();
 }
 

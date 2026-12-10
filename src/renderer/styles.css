@@ -46,7 +46,7 @@ input, select, textarea {
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
 
-#app { display: grid; grid-template-columns: 240px 360px 1fr; height: 100vh; }
+#app { display: grid; grid-template-columns: 264px 360px 1fr; height: 100vh; }
 
 /* Sidebar */
 #sidebar { background: var(--bg-side); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-width: 0; }
@@ -130,3 +130,25 @@ label.check { display: flex; gap: 8px; align-items: center; }
 
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #333; color: #fff; padding: 8px 16px; border-radius: 8px; max-width: 80vw; z-index: 10; }
 #toast.error { background: var(--danger); }
+
+/* Group switcher at the top of the sidebar */
+.group-switch { display: flex; align-items: center; gap: 6px; padding: 4px 8px 2px; color: var(--accent); }
+.group-switch select { flex: 1; min-width: 0; font-weight: 600; background: var(--bg); }
+.sidebar-hint { padding: 4px 14px; margin: 0; }
+
+/* Update notice above the sidebar footer */
+#update-box { margin: 8px; padding: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); display: grid; gap: 8px; font-size: 13px; }
+#update-box .update-title { display: flex; gap: 8px; align-items: flex-start; color: var(--accent); font-weight: 600; }
+#update-box progress { width: 100%; accent-color: var(--accent); }
+
+/* Dialog helpers */
+.row { display: flex; gap: 8px; align-items: center; }
+.row > input { flex: 1; }
+.stack { display: grid; gap: 6px; }
+.notice { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 8px 12px; display: grid; gap: 8px; }
+.notice .hint { margin: 0; }
+button.link { border: 0; padding: 0; color: var(--accent); text-decoration: underline; justify-self: start; }
+button.link:hover { background: transparent; }
+/* Wider label column for the account list in the groups dialog */
+#g-accounts label.field { grid-template-columns: minmax(180px, 1fr) 1fr; }
+#g-accounts label.field > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

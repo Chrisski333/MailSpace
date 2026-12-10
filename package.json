@@ -1,7 +1,7 @@
 {
   "name": "mailspace",
   "productName": "MailSpace",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "A cross-platform desktop mail client inspired by Apple Mail and Mozilla Thunderbird.",
   "main": "src/main/main.js",
   "author": "MailSpace Contributors",
@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "dompurify": "^3.5.1",
+    "electron-updater": "^6.8.11",
     "imapflow": "^2.12.2",
     "mailparser": "^3.15.4",
     "nodemailer": "^10.6.6"

@@ -10,7 +10,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - User interface in 12 languages: Danish, Dutch, English, French, German, Irish, Italian,
   Norwegian, Portuguese, Spanish, Swedish and Welsh (follows the OS language or can be chosen in the settings)
 - Own name per account (e.g. "Work", "Private") independent of the sender name
-- Unified inboxes combining the inboxes of several or all accounts
+- Account groups (e.g. Private, Work, University), each with its own unified inbox;
+  the switcher at the top of the sidebar shows one group or all accounts
+- Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
 - Sign-in with OAuth2 (browser, PKCE) for Gmail and Microsoft, or password / app password
@@ -34,17 +36,39 @@ See [Releases](../../releases):
 
 ## OAuth2 setup (Gmail, Outlook.com, Microsoft 365)
 
-For privacy and security reasons **no OAuth client ids are shipped** with MailSpace.
-Either use an app password, or register your own application and enter the ids in
-*Settings → OAuth2 applications* (or set the environment variables
-`MAILSPACE_GOOGLE_CLIENT_ID`, `MAILSPACE_GOOGLE_CLIENT_SECRET`, `MAILSPACE_MS_CLIENT_ID`):
+For privacy and security reasons **no OAuth client IDs are shipped** with MailSpace.
+Register your own application once and enter the ID when adding the account (MailSpace asks for it),
+in *Settings → OAuth2 applications*, or via the environment variables
+`MAILSPACE_GOOGLE_CLIENT_ID`, `MAILSPACE_GOOGLE_CLIENT_SECRET`, `MAILSPACE_MS_CLIENT_ID`.
 
-- **Google:** Google Cloud Console → create an OAuth client of type *Desktop app*,
-  enable the Gmail API, scope `https://mail.google.com/`.
-- **Microsoft:** Microsoft Entra admin center → App registrations → new registration,
-  "Accounts in any organizational directory and personal Microsoft accounts",
-  platform *Mobile and desktop applications* with redirect URI `http://localhost`,
-  delegated permissions `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`.
+### Outlook.com, Hotmail, Live and Microsoft 365 / Exchange Online
+
+Microsoft has switched off password sign-in (including app passwords) for IMAP and SMTP,
+so these accounts **only work with browser sign-in**.
+
+1. Open the [Microsoft Entra admin center](https://entra.microsoft.com) → *App registrations* → *New registration*.
+2. *Supported account types*: **Accounts in any organizational directory and personal Microsoft accounts**.
+3. *Redirect URI*: platform **Public client/native (mobile & desktop)**, value **`http://localhost`** (exactly this, without port or path).
+4. After creating it: *Authentication* → *Allow public client flows* → **Yes**.
+5. *API permissions* → *Add a permission* → *APIs my organization uses* → **Office 365 Exchange Online** →
+   *Delegated*: `IMAP.AccessAsUser.All` and `SMTP.Send` (plus `offline_access` from Microsoft Graph).
+6. Copy the *Application (client) ID* into MailSpace.
+
+For Microsoft 365 work or school accounts, the administrator must allow IMAP and
+"Authenticated SMTP" for the mailbox; otherwise the server answers "AUTHENTICATE failed".
+
+### Gmail
+
+Google Cloud Console → enable the Gmail API → *OAuth consent screen* → create an OAuth client of
+type **Desktop app**, add the scope `https://mail.google.com/` and copy client ID and client secret.
+Alternatively use an app password (requires 2-step verification).
+
+## Updates
+
+MailSpace checks the GitHub releases for new versions (can be turned off in the settings).
+On Windows (installer) and Linux (AppImage, .deb, .rpm, .pacman) the update is downloaded and
+installed from within the app; Linux packages ask for the administrator password.
+On macOS and with the Windows portable version, MailSpace opens the download page.
 
 ## Development
 
