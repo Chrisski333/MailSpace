@@ -34,7 +34,7 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
-- Sign-in with OAuth2 (browser, PKCE) for Gmail and Microsoft, or password / app password
+- Sign-in with OAuth2 (PKCE; Microsoft in an own window, Gmail in the browser), or password / app password
 - Read, reply, reply all, forward, flag, mark unread, move, archive, delete, search
 - Privacy: remote images blocked by default, HTML mails sanitised and shown in a script-free sandbox
 - Passwords and tokens encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
@@ -99,6 +99,13 @@ publisher is not verified may be blocked by the administrators of some work and 
   and uses the address of the account actually chosen in the browser.
 - **Microsoft 365 / Exchange Online:** basic authentication for IMAP was switched off in 2022, so
   only browser sign-in is offered.
+
+Since 2.0.1 the Microsoft sign-in opens in its own MailSpace window (Google keeps using the default
+browser, because Google blocks embedded sign-in windows). The window starts with an empty session
+and catches Microsoft's redirect to `http://localhost` itself; no local server and no port is
+involved. This fixes a blank page reading only *"Bad Request"* at the end of the sign-in in the
+default browser, caused outside MailSpace (e.g. by too many old Microsoft login cookies, or by
+security software or a proxy intercepting `localhost`). Closing the window cancels the sign-in.
 
 App registration for browser sign-in:
 

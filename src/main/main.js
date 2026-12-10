@@ -216,7 +216,10 @@ function registerIpc() {
   // Browser sign-in. Returns the secret to store and the address of the
   // account that was actually chosen in the browser.
   handle('accounts:oauth', async (provider, email, api) => {
-    const tokens = await oauth.signIn(provider, email, api);
+    const tokens = await oauth.signIn(provider, email, api, {
+      parent: mainWindow,
+      title: 'Microsoft – MailSpace'
+    });
     return { secret: JSON.stringify({ refreshToken: tokens.refreshToken }), email: tokens.email };
   });
   handle('accounts:thunderbirdProfiles', () => impex.findThunderbirdProfiles());

@@ -1,8 +1,10 @@
 'use strict';
 /**
  * Tests the OAuth2 flow against a simulated Microsoft login. These are the
- * details that broke Outlook sign-in before 1.1.1:
- *  - the redirect URI must be exactly "http://localhost:<port>" (no path),
+ * details that broke Outlook sign-in before 1.1.1 and 2.0.1:
+ *  - the redirect URI must be exactly "http://localhost" (no path) and is
+ *    caught inside the sign-in window (2.0.0 used the default browser, where
+ *    users ended on a "Bad Request" page),
  *  - every token request (code exchange and refresh) must carry the
  *    outlook.office.com scopes.
  * No network access: Electron, the settings store and fetch are replaced.
@@ -11,8 +13,31 @@ const test = require('node:test');
 const assert = require('node:assert');
 const Module = require('node:module');
 
+const { EventEmitter } = require('node:events');
+
 let opened = null;                      // URL the "browser" was asked to open
-const fakeElectron = { shell: { openExternal: (url) => { opened = url; } } };
+let windowUrl = null;                   // URL loaded in the sign-in window
+let requestHook = null;                 // webRequest.onBeforeRequest listener
+let lastWindow = null;
+/** Minimal stand-in for Electron's BrowserWindow and session. */
+class FakeWindow extends EventEmitter {
+  constructor(opts) {
+    super();
+    this.opts = opts;
+    this.destroyed = false;
+    this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
+    lastWindow = this;
+  }
+  loadURL(url) { windowUrl = url; return Promise.resolve(); }
+  show() {}
+  isDestroyed() { return this.destroyed; }
+  destroy() { this.destroyed = true; this.emit('closed'); }
+}
+const fakeElectron = {
+  shell: { openExternal: (url) => { opened = url; } },
+  BrowserWindow: FakeWindow,
+  session: { fromPartition: (name) => ({ name, webRequest: { onBeforeRequest: (fn) => { requestHook = fn; } } }) }
+};
 const fakeStore = {
   getSettings: () => ({ oauth: { microsoftClientId: '00000000-0000-4000-8000-000000000000', googleClientId: '', googleClientSecret: '' } }),
   saveAccount: () => {}
@@ -29,7 +54,7 @@ Module._load = origLoad;
 const tokenRequests = [];
 const realFetch = global.fetch;
 
-test('Microsoft sign-in uses exact loopback redirect and sends scopes', async (t) => {
+test('Microsoft sign-in catches the redirect in its window and sends scopes', async (t) => {
   t.after(() => { global.fetch = realFetch; });
   // Fake token endpoint; real fetch for the loopback redirect below.
   global.fetch = async (url, init) => {
@@ -43,17 +68,22 @@ test('Microsoft sign-in uses exact loopback redirect and sends scopes', async (t
   };
 
   const pending = oauth.signIn('microsoft', 'someone@example.invalid');
-  while (!opened) await new Promise((r) => setTimeout(r, 10));
-  const auth = new URL(opened);
+  while (!windowUrl) await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(opened, null, 'Microsoft must not use the default browser');
+  assert.ok(!lastWindow.opts.webPreferences.session.name.startsWith('persist:'), 'fresh in-memory session');
+  assert.strictEqual(lastWindow.opts.webPreferences.sandbox, true);
+  const auth = new URL(windowUrl);
   const redirect = auth.searchParams.get('redirect_uri');
-  assert.match(redirect, /^http:\/\/localhost:\d+$/, 'redirect must be http://localhost:<port> without a path');
+  assert.strictEqual(redirect, 'http://localhost', 'redirect must be exactly the registered URI');
   assert.ok(auth.searchParams.get('scope').includes('https://outlook.office.com/IMAP.AccessAsUser.All'));
   assert.strictEqual(auth.searchParams.get('code_challenge_method'), 'S256');
 
-  // Simulate the browser following the redirect (via IPv4).
-  const back = redirect.replace('localhost', '127.0.0.1') + `/?code=CODE&state=${auth.searchParams.get('state')}`;
-  const page = await realFetch(back);
-  assert.strictEqual(page.status, 200);
+  // Microsoft's pages pass, the redirect is cancelled and evaluated.
+  let verdict;
+  requestHook({ url: 'https://login.live.com/ppsecure/post.srf' }, (v) => { verdict = v; });
+  assert.deepStrictEqual(verdict, {});
+  requestHook({ url: `http://localhost/?code=CODE&state=${auth.searchParams.get('state')}` }, (v) => { verdict = v; });
+  assert.deepStrictEqual(verdict, { cancel: true });
   const result = await pending;
   assert.strictEqual(result.refreshToken, 'RT');
   // The address of the account actually chosen is reported (lower-case).
@@ -70,6 +100,50 @@ test('Microsoft sign-in uses exact loopback redirect and sends scopes', async (t
   const refresh = tokenRequests[1];
   assert.strictEqual(refresh.grant_type, 'refresh_token');
   assert.ok(refresh.scope.includes('https://outlook.office.com/IMAP.AccessAsUser.All'));
+});
+
+test('closing the Microsoft sign-in window cancels the sign-in', async () => {
+  windowUrl = null;
+  const pending = oauth.signIn('microsoft', '');
+  while (!windowUrl) await new Promise((r) => setTimeout(r, 10));
+  lastWindow.destroy();
+  await assert.rejects(pending, (err) => err.code === 'SIGNIN_CANCELLED');
+});
+
+test('a redirect with an error or a wrong state is rejected', async () => {
+  windowUrl = null;
+  const pending = oauth.signIn('microsoft', '');
+  while (!windowUrl) await new Promise((r) => setTimeout(r, 10));
+  const state = new URL(windowUrl).searchParams.get('state');
+  requestHook({ url: `http://localhost/?error=access_denied&error_description=Denied&state=${state}` }, () => {});
+  await assert.rejects(pending, /Denied/);
+  windowUrl = null;
+  const pending2 = oauth.signIn('microsoft', '');
+  while (!windowUrl) await new Promise((r) => setTimeout(r, 10));
+  requestHook({ url: 'http://localhost/?code=X&state=forged' }, () => {});
+  await assert.rejects(pending2, /Invalid OAuth state/);
+});
+
+test('Google signs in through the browser and a loopback server', async (t) => {
+  process.env.MAILSPACE_GOOGLE_CLIENT_ID = '123-abc.apps.googleusercontent.com';
+  t.after(() => { global.fetch = realFetch; delete process.env.MAILSPACE_GOOGLE_CLIENT_ID; });
+  global.fetch = async (url, init) => {
+    if (String(url).startsWith('https://oauth2.googleapis.com/')) {
+      tokenRequests.push(Object.fromEntries(new URLSearchParams(init.body)));
+      return new Response(JSON.stringify({ access_token: 'GA', refresh_token: 'GR', expires_in: 3600 }), { status: 200 });
+    }
+    return realFetch(url, init);
+  };
+  opened = null;
+  const pending = oauth.signIn('google', 'someone@example.invalid');
+  while (!opened) await new Promise((r) => setTimeout(r, 10));
+  const auth = new URL(opened);
+  const redirect = auth.searchParams.get('redirect_uri');
+  assert.match(redirect, /^http:\/\/127\.0\.0\.1:\d+$/);
+  const page = await realFetch(`${redirect}/?code=GCODE&state=${auth.searchParams.get('state')}`);
+  assert.strictEqual(page.status, 200);
+  assert.strictEqual((await pending).refreshToken, 'GR');
+  assert.strictEqual(tokenRequests.at(-1).redirect_uri, redirect);
 });
 
 test('missing client ID gives a clear error code', async () => {

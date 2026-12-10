@@ -90,7 +90,7 @@ function toast(msg, isError = false) {
  * Error codes from the main process that have a translated, more helpful
  * explanation (see explain() in src/main/mail.js).
  */
-const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile' };
+const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled' };
 
 /** Text to show for an error: the translated explanation if there is one. */
 const errorText = (err) => (ERROR_TEXTS[err?.code] ? t(ERROR_TEXTS[err.code]) : err?.message || String(err));
@@ -1083,7 +1083,8 @@ function openAccountDialog(existing) {
         // change of the connection type needs a new sign-in as well.
         const apiChanged = record.oauthProvider === 'microsoft' && (existing?.api || '') !== record.api;
         if (!existing || existing.authType !== 'oauth2' || !existing.hasSecret || forceSignIn || apiChanged) {
-          toast(t('completeSignIn'));
+          // Microsoft signs in in an own window, Google in the browser.
+          if (record.oauthProvider !== 'microsoft') toast(t('completeSignIn'));
           const signed = await api.oauthSignIn(record.oauthProvider, record.email, record.api);
           record.secret = signed.secret;
           // XOAUTH2 must use the address of the account actually chosen in

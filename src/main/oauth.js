@@ -4,11 +4,15 @@
  * Online / Microsoft 365).
  *
  * Uses the "Authorization Code + PKCE" flow for native apps (RFC 8252):
- *  1. A temporary HTTP server is started on the loopback interface with a
- *     random port (IPv4 and IPv6, because "localhost" may resolve to either).
- *  2. The provider's login page is opened in the user's default browser.
- *  3. The provider redirects back to the loopback server with a code.
- *  4. The code is exchanged for an access token and a refresh token.
+ *  1. The provider's login page is shown:
+ *     - Microsoft: in a MailSpace window with a fresh session; the redirect
+ *       to "http://localhost" is intercepted inside that window (see
+ *       windowRedirect for why the default browser is no longer used).
+ *     - Google: in the user's default browser (Google blocks embedded
+ *       windows); a temporary HTTP server on the loopback interface with a
+ *       random port (IPv4 and IPv6) receives the redirect.
+ *  2. The provider redirects back with a code.
+ *  3. The code is exchanged for an access token and a refresh token.
  *
  * The refresh token is stored encrypted (see store.js); access tokens are only
  * held in memory.
@@ -34,8 +38,8 @@
  *
  * Microsoft specifics (these caused Outlook sign-ins to fail in 1.1.0):
  *  - The redirect URI registered in Entra ID is "http://localhost" without a
- *    path. Microsoft ignores the port for loopback URIs but compares the
- *    path, so the redirect must be exactly "http://localhost:<port>".
+ *    path. Microsoft compares scheme, host and path (not the port), so the
+ *    sign-in window uses exactly "http://localhost".
  *  - The `scope` parameter must be sent on every token request. Without it,
  *    a refresh returns a token for Microsoft Graph instead of Outlook, and the
  *    IMAP/SMTP servers reject it with "AUTHENTICATE failed".
@@ -50,7 +54,8 @@
  */
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { shell } = require('electron');
+// BrowserWindow and session are only used by the Microsoft sign-in window.
+const { shell, BrowserWindow, session } = require('electron');
 const store = require('./store');
 
 /** Endpoint and scope definitions of the supported identity providers. */
@@ -192,27 +197,126 @@ const resultPage = (ok, detail = '') => `<!DOCTYPE html><html><head><meta charse
   <h2 style="color:${ok ? '#0066cc' : '#c62828'}">${ok ? 'Sign-in successful' : 'Sign-in failed'}</h2>
   <p>${detail.replace(/[<>&]/g, '')}</p><p>You can close this window and return to MailSpace.</p></body></html>`;
 
-/**
- * Run the interactive browser sign-in.
- * @param {'google'|'microsoft'} provider
- * @param {string} [loginHint] e-mail address to pre-fill
- * @param {string} [api] 'graph' to request Microsoft Graph permissions
- * @returns {Promise<{refreshToken:string, accessToken:string, expires:number, email:string}>}
- *          `email` is the address of the account chosen in the browser.
- */
-async function signIn(provider, loginHint, api = '') {
-  const client = clientFor(provider);
-  const ep = ENDPOINTS[provider];
-  const scope = scopeFor(provider, api);
-  const verifier = b64url(crypto.randomBytes(32));
-  const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
-  const state = b64url(crypto.randomBytes(16));
+/** Error for a sign-in the user aborted (window closed, timeout). */
+function cancelled(message) {
+  const err = new Error(message);
+  err.code = 'SIGNIN_CANCELLED';
+  return err;
+}
 
+/** Parse the redirect URL and return the authorization code (or throw). */
+function codeFromRedirect(url, state) {
+  if (url.searchParams.get('state') !== state) throw new Error('Invalid OAuth state');
+  if (url.searchParams.get('error')) {
+    throw new Error(url.searchParams.get('error_description') || url.searchParams.get('error'));
+  }
+  const code = url.searchParams.get('code');
+  if (!code) throw new Error('The provider returned no authorization code.');
+  return code;
+}
+
+/** True when `url` is the redirect URI (same origin and path, any query). */
+function isRedirect(url, redirectUri) {
+  try {
+    const a = new URL(url);
+    const b = new URL(redirectUri);
+    return a.origin === b.origin && a.pathname === b.pathname;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Microsoft: show the login page in a MailSpace window and catch the
+ * redirect to "http://localhost" before it is loaded.
+ *
+ * Why not the default browser (as up to 2.0.0)? Users reported a blank page
+ * reading only "Bad Request" at the end of the Outlook.com sign-in. Our
+ * loopback server never answers like that; the page comes from outside:
+ * typically Microsoft's own front end rejecting the request because the
+ * browser sends too many accumulated login.live.com/login.microsoftonline.com
+ * cookies, or a proxy / security software intercepting "localhost". An own
+ * window with a fresh, in-memory session avoids both, needs no listening
+ * port at all and is what Thunderbird does as well.
+ *
+ * The window has no preload, no Node.js and runs sandboxed; it only shows
+ * Microsoft's pages. The redirect is intercepted three ways (whichever fires
+ * first wins): the network request itself, a server redirect and a
+ * navigation.
+ *
+ * @returns {Promise<URL>} the redirect URL containing code and state
+ */
+function windowRedirect(authUrl, redirectUri, parent, title) {
+  return new Promise((resolve, reject) => {
+    // A unique partition without "persist:" lives only in memory, so every
+    // sign-in starts without old cookies and leaves nothing behind.
+    const ses = session.fromPartition(`mailspace-oauth-${crypto.randomUUID()}`);
+    const win = new BrowserWindow({
+      width: 520,
+      height: 720,
+      title,
+      parent: parent || undefined,
+      modal: false,
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false }
+    });
+    let settled = false;
+    const finish = (url) => {
+      if (settled) return;
+      settled = true;
+      resolve(new URL(url));
+      // Close after the current event has been handled.
+      setImmediate(() => { if (!win.isDestroyed()) win.destroy(); });
+    };
+
+    // 1. The request to the redirect URI is cancelled and evaluated.
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      if (isRedirect(details.url, redirectUri)) {
+        callback({ cancel: true });
+        finish(details.url);
+      } else {
+        callback({});
+      }
+    });
+    // 2./3. Electron passes the URL as event property (current versions) or
+    // as second argument (older ones).
+    const check = (event, legacyUrl) => {
+      const url = event?.url || legacyUrl;
+      if (url && isRedirect(url, redirectUri)) {
+        event.preventDefault();
+        finish(url);
+      }
+    };
+    win.webContents.on('will-redirect', check);
+    win.webContents.on('will-navigate', check);
+    // Help links ("Terms of use", "Privacy") open in the normal browser.
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https:\/\//.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+    win.once('ready-to-show', () => win.show());
+    win.on('closed', () => {
+      if (!settled) { settled = true; reject(cancelled('The sign-in window was closed.')); }
+    });
+    win.loadURL(authUrl).catch(() => { /* aborted by the redirect interception */ });
+  });
+}
+
+/**
+ * Google: open the login page in the default browser and receive the
+ * redirect on a loopback server (RFC 8252). Google refuses sign-ins in
+ * embedded browser windows ("disallowed_useragent"), so it needs this way.
+ *
+ * @param {(redirectUri:string) => string} makeAuthUrl builds the URL once
+ *        the port is known
+ * @param {(url:URL) => Promise<void>} onRedirect exchanges the code; the
+ *        browser shows success or the error message afterwards
+ */
+async function loopbackRedirect(host, makeAuthUrl, onRedirect) {
   let finish;
   const done = new Promise((resolve, reject) => { finish = { resolve, reject }; });
-  let redirectUri = '';
   let handled = false;
-
   const loop = await startLoopback(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     // The redirect arrives at "/"; ignore other requests such as /favicon.ico.
@@ -222,35 +326,46 @@ async function signIn(provider, loginHint, api = '') {
     }
     handled = true;
     try {
-      if (url.searchParams.get('state') !== state) throw new Error('Invalid OAuth state');
-      if (url.searchParams.get('error')) {
-        throw new Error(url.searchParams.get('error_description') || url.searchParams.get('error'));
-      }
-      const tokens = await tokenRequest(provider, {
-        client_id: client.id,
-        ...(client.secret ? { client_secret: client.secret } : {}),
-        grant_type: 'authorization_code',
-        code: url.searchParams.get('code'),
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
-        scope
-      });
-      if (!tokens.refresh_token) throw new Error('The provider did not return a refresh token.');
+      const result = await onRedirect(url);
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(resultPage(true));
-      finish.resolve({
-        refreshToken: tokens.refresh_token,
-        accessToken: tokens.access_token,
-        expires: Date.now() + (tokens.expires_in - 60) * 1000,
-        email: emailFromIdToken(tokens.id_token)
-      });
+      finish.resolve(result);
     } catch (err) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(resultPage(false, err.message));
       finish.reject(err);
     }
   });
+  shell.openExternal(makeAuthUrl(`http://${host}:${loop.port}`));
+  // Abort if the user does not finish within five minutes.
+  const timeout = setTimeout(() => finish.reject(cancelled('Sign-in timed out')), 5 * 60 * 1000);
+  try {
+    return await done;
+  } finally {
+    clearTimeout(timeout);
+    loop.close();
+  }
+}
 
-  redirectUri = `http://${ep.redirectHost}:${loop.port}`;
-  const params = new URLSearchParams({
+/**
+ * Run the interactive sign-in.
+ * @param {'google'|'microsoft'} provider
+ * @param {string} [loginHint] e-mail address to pre-fill
+ * @param {string} [api] 'graph' to request Microsoft Graph permissions
+ * @param {object} [options]
+ * @param {Electron.BrowserWindow} [options.parent] window that owns the
+ *        Microsoft sign-in window
+ * @param {string} [options.title] title of that window
+ * @returns {Promise<{refreshToken:string, accessToken:string, expires:number, email:string}>}
+ *          `email` is the address of the account chosen in the browser.
+ */
+async function signIn(provider, loginHint, api = '', options = {}) {
+  const client = clientFor(provider);
+  const ep = ENDPOINTS[provider];
+  const scope = scopeFor(provider, api);
+  const verifier = b64url(crypto.randomBytes(32));
+  const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
+  const state = b64url(crypto.randomBytes(16));
+
+  const authUrl = (redirectUri) => `${ep.auth}?${new URLSearchParams({
     client_id: client.id,
     response_type: 'code',
     redirect_uri: redirectUri,
@@ -260,17 +375,38 @@ async function signIn(provider, loginHint, api = '') {
     state,
     ...(loginHint ? { login_hint: loginHint } : {}),
     ...(provider === 'google' ? { access_type: 'offline', prompt: 'consent' } : { prompt: 'select_account' })
-  });
-  shell.openExternal(`${ep.auth}?${params}`);
+  })}`;
 
-  // Abort if the user does not finish within five minutes.
-  const timeout = setTimeout(() => finish.reject(new Error('Sign-in timed out')), 5 * 60 * 1000);
-  try {
-    return await done;
-  } finally {
-    clearTimeout(timeout);
-    loop.close();
+  const exchange = async (url, redirectUri) => {
+    const tokens = await tokenRequest(provider, {
+      client_id: client.id,
+      ...(client.secret ? { client_secret: client.secret } : {}),
+      grant_type: 'authorization_code',
+      code: codeFromRedirect(url, state),
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+      scope
+    });
+    if (!tokens.refresh_token) throw new Error('The provider did not return a refresh token.');
+    return {
+      refreshToken: tokens.refresh_token,
+      accessToken: tokens.access_token,
+      expires: Date.now() + (tokens.expires_in - 60) * 1000,
+      email: emailFromIdToken(tokens.id_token)
+    };
+  };
+
+  if (provider === 'microsoft') {
+    // Exactly the URI registered in Entra ID; nothing listens on it, the
+    // window catches the redirect before it is sent.
+    const redirectUri = 'http://localhost';
+    const url = await windowRedirect(authUrl(redirectUri), redirectUri, options.parent, options.title || 'Microsoft');
+    return exchange(url, redirectUri);
   }
+  let redirectUri = '';
+  return loopbackRedirect(ep.redirectHost,
+    (uri) => { redirectUri = uri; return authUrl(uri); },
+    (url) => exchange(url, redirectUri));
 }
 
 /** In-memory cache of access tokens, keyed by account id. */
