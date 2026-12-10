@@ -1,0 +1,78 @@
+'use strict';
+/**
+ * MailSpace icon set.
+ *
+ * A small, self-made set of line icons drawn on a 24×24 grid with a 1.8px
+ * stroke. They use `currentColor`, so they adapt automatically to the text
+ * colour of the element they are placed in (e.g. white on the accent colour,
+ * light grey in dark mode). No emoji or third-party icon fonts are used.
+ *
+ * Usage: `icon('reply')` returns an SVG string ready to be inserted into
+ * markup produced by the application itself (never by message content).
+ */
+(function (root) {
+  /** Path data per icon name. Multiple shapes are separated into an array. */
+  const PATHS = {
+    // Pencil on a sheet: compose a new message
+    compose: ['M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z', 'M13.5 7.5l3 3', 'M12 20h8'],
+    // Circular arrow: get new mail
+    refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 5v6h-6'],
+    // Plus sign: add
+    add: ['M12 5v14', 'M5 12h14'],
+    // Gear: settings
+    settings: [
+      'M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z',
+      'M19.4 13.5l1.6 1.2-2 3.4-1.9-.7a7.6 7.6 0 0 1-2 1.2L14.8 21h-4l-.3-2.4a7.6 7.6 0 0 1-2-1.2l-1.9.7-2-3.4 1.6-1.2a7.4 7.4 0 0 1 0-2.4L4.6 9.9l2-3.4 1.9.7a7.6 7.6 0 0 1 2-1.2L10.8 3h4l.3 2.4a7.6 7.6 0 0 1 2 1.2l1.9-.7 2 3.4-1.6 1.2a7.4 7.4 0 0 1 0 2.4z'
+    ],
+    // Curved arrow left: reply
+    reply: ['M9 7l-5 5 5 5', 'M4 12h10a6 6 0 0 1 6 6v1'],
+    // Double curved arrow: reply all
+    replyAll: ['M11 7l-5 5 5 5', 'M7 7l-5 5 5 5', 'M6 12h8a6 6 0 0 1 6 6v1'],
+    // Curved arrow right: forward
+    forward: ['M15 7l5 5-5 5', 'M20 12H10a6 6 0 0 0-6 6v1'],
+    // Pennant flag
+    flag: ['M5 21V4', 'M5 4h11l-2 4 2 4H5'],
+    // Envelope with dot: mark as unread
+    unread: ['M3 7h12', 'M3 7v11h16v-6', 'M3 7l8 6 4-3', 'M19.5 7.5a2.5 2.5 0 1 0 0-.01z'],
+    // Waste bin: delete / trash folder
+    trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v6', 'M14 11v6'],
+    // Tray with arrow down: inbox
+    inbox: ['M3 13h5l1.5 3h5l1.5-3h5', 'M3 13l3-8h12l3 8v6H3z', 'M12 4v6', 'M9.5 7.5L12 10l2.5-2.5'],
+    // Paper plane: sent
+    sent: ['M21 3L10 14', 'M21 3l-7 18-4-7-7-4z'],
+    // Document with pencil line: drafts
+    drafts: ['M14 3H6v18h12V7z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
+    // Shield with exclamation: junk
+    junk: ['M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z', 'M12 8v5', 'M12 16.5v.01'],
+    // Box: archive
+    archive: ['M3 4h18v4H3z', 'M5 8v12h14V8', 'M10 12h4'],
+    // Folder
+    folder: ['M3 6h6l2 2h10v11H3z'],
+    // Stack of envelopes: all mail / unified inbox
+    all: ['M3 8h18v12H3z', 'M3 8l9 6 9-6', 'M6 5h12'],
+    unified: ['M3 9h14v11H3z', 'M3 9l7 5 7-5', 'M7 6h14v11'],
+    // Paper clip: attachments
+    attach: ['M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.7-7.7'],
+    // Small pen: edit
+    edit: ['M4 20h4L19 9l-4-4L4 16z'],
+    // Cross: close / remove
+    close: ['M6 6l12 12', 'M18 6L6 18'],
+    // Magnifier: search
+    search: ['M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z', 'M15.5 15.5L20 20'],
+    // Down arrow into tray: save / download
+    download: ['M12 4v11', 'M7.5 10.5L12 15l4.5-4.5', 'M4 19h16']
+  };
+
+  /**
+   * Build the SVG markup for an icon.
+   * @param {string} name icon name (see PATHS)
+   * @param {string} [cls] extra CSS class
+   */
+  function icon(name, cls = '') {
+    const d = PATHS[name] || PATHS.folder;
+    return `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+      stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d.map((p) => `<path d="${p}"/>`).join('')}</svg>`;
+  }
+
+  root.icon = icon;
+})(window);

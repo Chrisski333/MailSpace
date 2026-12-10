@@ -22,7 +22,11 @@ function dataFile() {
 const DEFAULTS = {
   accounts: [],
   settings: {
+    language: 'auto',         // 'auto' (follow the OS) or a code from i18n.js
     theme: 'system',          // 'system' | 'light' | 'dark'
+    // Unified inboxes: [{ id, name, all: boolean, accountIds: string[] }]
+    // "all" includes every account, also accounts added later.
+    unifiedInboxes: [],
     loadRemoteImages: false,  // privacy: block tracking pixels by default
     checkInterval: 5,         // minutes between automatic mail checks
     // OAuth2 client registrations. Left empty on purpose: every user or

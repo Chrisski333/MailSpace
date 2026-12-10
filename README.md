@@ -6,6 +6,11 @@ inspired by Apple Mail and Mozilla Thunderbird.
 ## Features
 
 - Three-pane layout (accounts & folders · message list · reading pane), light/dark theme
+  in the MailSpace brand colours, with a custom icon set
+- User interface in 12 languages: Danish, Dutch, English, French, German, Irish, Italian,
+  Norwegian, Portuguese, Spanish, Swedish and Welsh (follows the OS language or can be chosen in the settings)
+- Own name per account (e.g. "Work", "Private") independent of the sender name
+- Unified inboxes combining the inboxes of several or all accounts
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
 - Sign-in with OAuth2 (browser, PKCE) for Gmail and Microsoft, or password / app password

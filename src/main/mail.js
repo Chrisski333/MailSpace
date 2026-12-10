@@ -156,7 +156,11 @@ async function pop3Sync(account) {
 /** List the folders of an account. */
 async function listFolders(accountId) {
   const account = store.getAccount(accountId);
-  if (account.protocol === 'pop3') return LOCAL_FOLDERS;
+  if (account.protocol === 'pop3') {
+    // Local folders, with unread counts computed from the local index.
+    const msgs = readIndex(accountId).messages;
+    return LOCAL_FOLDERS.map((f) => ({ ...f, unseen: msgs.filter((m) => m.folder === f.path && !m.seen).length }));
+  }
   const client = await imap(accountId);
   const boxes = await client.list({ statusQuery: { unseen: true } });
   return boxes

@@ -15,6 +15,12 @@ const store = require('./store');
 const mail = require('./mail');
 const oauth = require('./oauth');
 const { PROVIDERS, guessProvider } = require('./providers');
+const i18n = require('../shared/i18n');
+
+/** Translation function for the native menu, following the UI language. */
+function menuTranslator() {
+  return i18n.translator(i18n.resolveLanguage(store.getSettings().language, app.getLocale()));
+}
 
 let mainWindow = null;
 
@@ -68,6 +74,7 @@ function registerIpc() {
     version: app.getVersion(),
     platform: process.platform,
     encryption: store.isEncryptionAvailable(),
+    locale: app.getLocale(),
     providers: PROVIDERS
   }));
   handle('app:guessProvider', (email) => guessProvider(email));
@@ -76,6 +83,7 @@ function registerIpc() {
   handle('settings:save', (s) => {
     const saved = store.saveSettings(s);
     nativeTheme.themeSource = saved.theme;
+    buildMenu(); // the menu follows the selected language
     return saved;
   });
 
@@ -131,25 +139,26 @@ function registerIpc() {
 function buildMenu() {
   const send = (cmd) => () => mainWindow?.webContents.send('menu', cmd);
   const isMac = process.platform === 'darwin';
+  const t = menuTranslator();
   const template = [
     ...(isMac ? [{ role: 'appMenu' }] : []),
-    { label: 'File', submenu: [
-      { label: 'New Message', accelerator: 'CmdOrCtrl+N', click: send('compose') },
-      { label: 'Add Account…', click: send('addAccount') },
+    { label: t('menuFile'), submenu: [
+      { label: t('newMessage'), accelerator: 'CmdOrCtrl+N', click: send('compose') },
+      { label: t('addAccount') + '…', click: send('addAccount') },
       { type: 'separator' },
-      { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
+      { label: t('settings') + '…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { type: 'separator' },
       isMac ? { role: 'close' } : { role: 'quit' }
     ] },
     { role: 'editMenu' },
-    { label: 'Message', submenu: [
-      { label: 'Get New Mail', accelerator: 'CmdOrCtrl+Shift+N', click: send('refresh') },
-      { label: 'Reply', accelerator: 'CmdOrCtrl+R', click: send('reply') },
-      { label: 'Reply All', accelerator: 'CmdOrCtrl+Shift+R', click: send('replyAll') },
-      { label: 'Forward', accelerator: 'CmdOrCtrl+Shift+F', click: send('forward') },
+    { label: t('menuMessage'), submenu: [
+      { label: t('getMail'), accelerator: 'CmdOrCtrl+Shift+N', click: send('refresh') },
+      { label: t('reply'), accelerator: 'CmdOrCtrl+R', click: send('reply') },
+      { label: t('replyAll'), accelerator: 'CmdOrCtrl+Shift+R', click: send('replyAll') },
+      { label: t('forward'), accelerator: 'CmdOrCtrl+Shift+F', click: send('forward') },
       { type: 'separator' },
-      { label: 'Toggle Flag', accelerator: 'CmdOrCtrl+Shift+L', click: send('flag') },
-      { label: 'Mark as Unread', accelerator: 'CmdOrCtrl+Shift+U', click: send('unread') }
+      { label: t('toggleFlag'), accelerator: 'CmdOrCtrl+Shift+L', click: send('flag') },
+      { label: t('markUnread'), accelerator: 'CmdOrCtrl+Shift+U', click: send('unread') }
     ] },
     { role: 'viewMenu' },
     { role: 'windowMenu' }
