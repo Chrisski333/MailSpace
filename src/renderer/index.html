@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- Strict CSP: only local scripts/styles; message bodies render inside a
+       separate sandboxed iframe with their own policy. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data:; connect-src 'none'">
+  <title>MailSpace</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <!-- Sidebar: accounts and mailboxes (like Apple Mail / Thunderbird) -->
+    <aside id="sidebar">
+      <div class="drag-region"></div>
+      <div class="sidebar-actions">
+        <button id="btn-compose" class="primary" title="New message (Ctrl/Cmd+N)">✎ New</button>
+        <button id="btn-refresh" title="Get new mail">⟳</button>
+      </div>
+      <nav id="accounts"></nav>
+      <div class="sidebar-footer">
+        <button id="btn-add-account">＋ Add account</button>
+        <button id="btn-settings" title="Settings">⚙</button>
+      </div>
+    </aside>
+
+    <!-- Message list -->
+    <section id="list-pane">
+      <div class="list-header">
+        <div>
+          <h2 id="folder-title">Welcome</h2>
+          <span id="folder-count" class="muted"></span>
+        </div>
+        <input id="search" type="search" placeholder="Search">
+      </div>
+      <ul id="message-list"></ul>
+      <div id="list-more" class="hidden"><button id="btn-more">Load more</button></div>
+    </section>
+
+    <!-- Reading pane -->
+    <main id="reader">
+      <div id="reader-empty" class="empty">No message selected</div>
+      <div id="reader-content" class="hidden">
+        <div class="toolbar">
+          <button data-act="reply" title="Reply">↩ Reply</button>
+          <button data-act="replyAll" title="Reply all">↩↩ All</button>
+          <button data-act="forward" title="Forward">↪ Forward</button>
+          <button data-act="flag" title="Flag">⚑</button>
+          <button data-act="unread" title="Mark unread">●</button>
+          <select id="move-target" title="Move to folder"></select>
+          <button data-act="delete" class="danger" title="Delete">🗑</button>
+        </div>
+        <header class="msg-header">
+          <h1 id="msg-subject"></h1>
+          <div id="msg-from"></div>
+          <div id="msg-to" class="muted"></div>
+          <div id="msg-date" class="muted"></div>
+        </header>
+        <div id="remote-banner" class="banner hidden">
+          Remote content was blocked to protect your privacy.
+          <button id="btn-load-remote">Load images</button>
+        </div>
+        <iframe id="msg-body" sandbox="allow-popups allow-popups-to-escape-sandbox" title="Message"></iframe>
+        <div id="msg-attachments"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Generic modal container used for compose, account and settings dialogs -->
+  <dialog id="modal"></dialog>
+  <div id="toast" class="hidden"></div>
+
+  <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

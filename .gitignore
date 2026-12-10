@@ -1,0 +1,12 @@
+# Dependencies and build output
+node_modules/
+dist/
+out/
+# Local/personal data must never be committed
+*.log
+.env
+.env.*
+accounts.json
+cache/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,33 @@
+{
+  "name": "mailspace",
+  "productName": "MailSpace",
+  "version": "1.0.0",
+  "description": "A cross-platform desktop mail client inspired by Apple Mail and Mozilla Thunderbird.",
+  "main": "src/main/main.js",
+  "author": "MailSpace Contributors",
+  "license": "MIT",
+  "homepage": "https://github.com/Chrisski333/MailSpace",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Chrisski333/MailSpace.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "lint": "node --check src/main/*.js src/preload/*.js src/renderer/*.js",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder",
+    "dist:linux": "electron-builder --linux",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.4",
+    "nodemailer": "^10.6.6"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

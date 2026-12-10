@@ -1,0 +1,45 @@
+# electron-builder configuration for all supported platforms.
+appId: io.github.mailspace.app
+productName: MailSpace
+copyright: Copyright © MailSpace Contributors
+directories:
+  output: dist
+  buildResources: build
+files:
+  - src/**/*
+  - package.json
+  - "!**/*.map"
+asar: true
+publish: null
+
+# Windows: NSIS installer + portable executable
+win:
+  target: [nsis, portable]
+  icon: build/icon.png
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+# macOS: DMG + ZIP for Intel and Apple Silicon
+mac:
+  target:
+    - target: dmg
+      arch: [x64, arm64]
+    - target: zip
+      arch: [x64, arm64]
+  category: public.app-category.productivity
+  icon: build/icon.png
+
+# Linux: AppImage (any distro), deb (Debian/Ubuntu), rpm (Fedora/openSUSE),
+# pacman (Arch/CachyOS)
+linux:
+  target: [AppImage, deb, rpm, pacman]
+  category: Network;Email
+  icon: build/icon.png
+  maintainer: MailSpace Contributors
+  synopsis: Cross-platform mail client
+  mimeTypes: [x-scheme-handler/mailto]
+deb:
+  depends: [libnss3, libgtk-3-0, libxss1, libasound2t64 | libasound2, libsecret-1-0]
+rpm:
+  fpm: ["--rpm-rpmbuild-define=_build_id_links none"]
