@@ -19,6 +19,7 @@ let opened = null;                      // URL the "browser" was asked to open
 let windowUrl = null;                   // URL loaded in the sign-in window
 let requestHook = null;                 // webRequest.onBeforeRequest listener
 let completedHook = null;               // webRequest.onCompleted listener
+let redirectHook = null;                // webRequest.onBeforeRedirect listener
 let lastWindow = null;
 /** Minimal stand-in for Electron's BrowserWindow and session. */
 class FakeWindow extends EventEmitter {
@@ -26,7 +27,11 @@ class FakeWindow extends EventEmitter {
     super();
     this.opts = opts;
     this.destroyed = false;
-    this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, getURL: () => '' });
+    this.webContents = Object.assign(new EventEmitter(), {
+      setWindowOpenHandler() {},
+      getURL: () => '',
+      executeJavaScript: async () => 'Bad Request'
+    });
     lastWindow = this;
   }
   loadURL(url) { windowUrl = url; return Promise.resolve(); }
@@ -39,7 +44,8 @@ const fakeElectron = {
   BrowserWindow: FakeWindow,
   session: { fromPartition: (name) => ({ name, webRequest: {
     onBeforeRequest: (fn) => { requestHook = fn; },
-    onCompleted: (fn) => { completedHook = fn; }
+    onCompleted: (fn) => { completedHook = fn; },
+    onBeforeRedirect: (fn) => { redirectHook = fn; }
   } }) }
 };
 const fakeStore = {
@@ -114,14 +120,26 @@ test('closing the Microsoft sign-in window cancels the sign-in', async () => {
   await assert.rejects(pending, (err) => err.code === 'SIGNIN_CANCELLED');
 });
 
-test('closing the window after an error page reports where it failed', async () => {
+test('an error page stops the sign-in with a trail free of personal data', async () => {
   windowUrl = null;
-  const pending = oauth.signIn('microsoft', '');
+  const pending = oauth.signIn('microsoft', 'someone@example.invalid');
   while (!windowUrl) await new Promise((r) => setTimeout(r, 10));
-  completedHook({ resourceType: 'mainFrame', statusCode: 400, url: 'https://login.live.com/ppsecure/post.srf?secret=1' });
-  lastWindow.destroy();
-  await assert.rejects(pending, (err) => err.code === 'SIGNIN_PAGE_ERROR'
-    && err.message === 'HTTP 400 – login.live.com/ppsecure/post.srf');
+  redirectHook({ resourceType: 'mainFrame', method: 'GET', statusCode: 302,
+    url: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?login_hint=someone%40example.invalid&state=S',
+    redirectURL: 'https://login.live.com/oauth20_authorize.srf?code=SECRET&error=server_error&error_description=Oops' });
+  completedHook({ resourceType: 'mainFrame', method: 'POST', statusCode: 400, url: 'https://login.live.com/ppsecure/post.srf?code=SECRET' });
+  lastWindow.webContents.emit('did-stop-loading');
+  await assert.rejects(pending, (err) => {
+    assert.strictEqual(err.code, 'SIGNIN_PAGE_ERROR');
+    assert.strictEqual(err.message, 'HTTP 400 – login.live.com/ppsecure/post.srf');
+    assert.match(err.detail, /Page text: Bad Request/);
+    assert.match(err.detail, /GET 302 login\.microsoftonline\.com\/common\/oauth2\/v2\.0\/authorize \?login_hint&state -> /);
+    assert.match(err.detail, /error=server_error&error_description=Oops/);
+    assert.match(err.detail, /POST 400 login\.live\.com\/ppsecure\/post\.srf \?code/);
+    assert.ok(!/someone|SECRET|=S\b/.test(err.detail), 'no parameter values except errors');
+    return true;
+  });
+  assert.ok(lastWindow.isDestroyed());
 });
 
 test('a redirect with an error or a wrong state is rejected', async () => {

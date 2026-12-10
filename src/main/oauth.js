@@ -295,19 +295,61 @@ function windowRedirect(authUrl, redirectUri, parent, title) {
       if (/^https:\/\//.test(url)) shell.openExternal(url);
       return { action: 'deny' };
     });
-    // Diagnostics: remember the last page that failed (HTTP status >= 400 or
-    // a network error), so closing the window after e.g. "Bad Request"
-    // reports where it happened instead of a plain "cancelled". Only host
-    // and path are kept; query strings may contain codes and are dropped.
-    let lastFailure = '';
+    // Diagnostics. Every page and redirect of the sign-in is recorded as
+    // "METHOD STATUS host/path ?parameter names". Parameter VALUES are
+    // dropped (they contain codes, the e-mail address of login_hint, ...),
+    // except Microsoft's error fields, which explain a failure. When a page
+    // fails (HTTP status >= 400 or a network error), the sign-in stops at
+    // once with an error that carries this trail and the page text, so the
+    // user can pass it on (see main.js, "accounts:oauth").
+    const trail = [];
+    const KEEP = new Set(['error', 'error_description', 'error_codes', 'error_subcode', 'suberror']);
     const where = (url) => { try { const u = new URL(url); return `${u.host}${u.pathname}`; } catch { return ''; } };
+    const describe = (url) => {
+      try {
+        const u = new URL(url);
+        const params = [...u.searchParams.keys()].map((k) => (KEEP.has(k) ? `${k}=${u.searchParams.get(k)}` : k));
+        return `${u.host}${u.pathname}${params.length ? ` ?${params.join('&')}` : ''}`;
+      } catch { return ''; }
+    };
+    const note = (line) => { trail.push(line); if (trail.length > 40) trail.shift(); };
+    let failure = null;
+    const fail = async (summary) => {
+      if (settled || failure) return;
+      failure = summary;
+      // Read the visible text of the error page (e.g. "Bad Request").
+      let text = '';
+      try {
+        text = String(await win.webContents.executeJavaScript('document.body ? document.body.innerText : ""', true));
+      } catch { /* page gone */ }
+      if (settled) return;
+      settled = true;
+      const err = new Error(summary);
+      err.code = 'SIGNIN_PAGE_ERROR';
+      err.detail = [`Page: ${summary}`, `Page text: ${text.replace(/\s+/g, ' ').trim().slice(0, 300) || '-'}`,
+        'Steps:', ...trail.map((l) => `  ${l}`)].join('\n');
+      reject(err);
+      if (!win.isDestroyed()) win.destroy();
+    };
+    ses.webRequest.onBeforeRedirect((details) => {
+      if (details.resourceType !== 'mainFrame') return;
+      note(`${details.method} ${details.statusCode} ${describe(details.url)} -> ${describe(details.redirectURL)}`);
+    });
     ses.webRequest.onCompleted((details) => {
       if (details.resourceType !== 'mainFrame') return;
-      lastFailure = details.statusCode >= 400 ? `HTTP ${details.statusCode} – ${where(details.url)}` : '';
+      note(`${details.method} ${details.statusCode} ${describe(details.url)}`);
+      if (details.statusCode >= 400) {
+        // Wait until the page is rendered, then read its text.
+        const summary = `HTTP ${details.statusCode} – ${where(details.url)}`;
+        win.webContents.once('did-stop-loading', () => fail(summary));
+        setTimeout(() => fail(summary), 3000); // in case loading never stops
+      }
     });
     win.webContents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
       // -3 (ERR_ABORTED) is the cancelled redirect itself.
-      if (isMainFrame && code !== -3) lastFailure = `${description} – ${where(url)}`;
+      if (!isMainFrame || code === -3) return;
+      note(`FAILED ${description} ${describe(url)}`);
+      fail(`${description} – ${where(url)}`);
     });
     // The title bar shows which server the page comes from, like the
     // address bar of a browser.
@@ -320,13 +362,7 @@ function windowRedirect(authUrl, redirectUri, parent, title) {
     win.on('closed', () => {
       if (settled) return;
       settled = true;
-      if (lastFailure) {
-        const err = new Error(lastFailure);
-        err.code = 'SIGNIN_PAGE_ERROR';
-        reject(err);
-      } else {
-        reject(cancelled('The sign-in window was closed.'));
-      }
+      reject(cancelled('The sign-in window was closed.'));
     });
     win.loadURL(authUrl).catch(() => { /* aborted by the redirect interception */ });
   });

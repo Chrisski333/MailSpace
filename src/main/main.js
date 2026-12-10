@@ -15,7 +15,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard } = require('electron');
 const store = require('./store');
 const mail = require('./mail');
 const oauth = require('./oauth');
@@ -118,6 +118,28 @@ function setDefaultMail() {
 }
 
 /** Wrap an IPC handler so that errors reach the renderer as plain messages. */
+/**
+ * Dialog with the diagnostics of a failed Microsoft sign-in and a button
+ * that copies them to the clipboard.
+ */
+async function showSignInDiagnostics(err, api) {
+  const t = translator();
+  const text = [
+    `MailSpace ${app.getVersion()} – ${process.platform} ${process.arch} – Electron ${process.versions.electron}`,
+    `Microsoft sign-in, connection: ${api === 'graph' ? 'Microsoft Graph API' : 'IMAP/SMTP'}`,
+    err.detail
+  ].join('\n');
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'error',
+    message: t('signInPageError', { detail: err.message }),
+    detail: text,
+    buttons: [t('copyDetails'), 'OK'],
+    defaultId: 0,
+    cancelId: 1
+  });
+  if (response === 0) clipboard.writeText(text);
+}
+
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_event, ...args) => {
     try {
@@ -216,10 +238,18 @@ function registerIpc() {
   // Browser sign-in. Returns the secret to store and the address of the
   // account that was actually chosen in the browser.
   handle('accounts:oauth', async (provider, email, api) => {
-    const tokens = await oauth.signIn(provider, email, api, {
-      parent: mainWindow,
-      title: 'Microsoft – MailSpace'
-    });
+    let tokens;
+    try {
+      tokens = await oauth.signIn(provider, email, api, {
+        parent: mainWindow,
+        title: 'Microsoft – MailSpace'
+      });
+    } catch (err) {
+      // A Microsoft page failed: show the recorded steps (no personal data,
+      // see oauth.js) so the user can copy them into a bug report.
+      if (err.code === 'SIGNIN_PAGE_ERROR' && err.detail) await showSignInDiagnostics(err, api);
+      throw err;
+    }
     return { secret: JSON.stringify({ refreshToken: tokens.refreshToken }), email: tokens.email };
   });
   handle('accounts:thunderbirdProfiles', () => impex.findThunderbirdProfiles());

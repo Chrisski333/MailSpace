@@ -109,8 +109,9 @@ browser, because Google blocks embedded sign-in windows). The window starts with
 and catches Microsoft's redirect to `http://localhost` itself; no local server and no port is
 involved, so old Microsoft login cookies of the browser, security software or a proxy cannot
 interfere. Closing the window cancels the sign-in. If a Microsoft page fails (e.g. a blank page
-reading only *"Bad Request"*), the title bar shows the server it came from, and after closing the window MailSpace reports the status and the server, e.g.
-*"HTTP 400 – login.live.com/…"*.
+reading only *"Bad Request"*), MailSpace stops the sign-in at once and shows every step of it
+(server, path, HTTP status, the names of the parameters and Microsoft's error fields; no codes,
+addresses or other values) with a button to copy them for a bug report.
 
 App registration for browser sign-in:
 
