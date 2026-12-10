@@ -161,6 +161,18 @@ function setAccountGroups(mapping) {
   save();
 }
 
+/**
+ * Store a new account order (as chosen by drag and drop in the sidebar).
+ * Ids that are missing from the list keep their relative position at the end.
+ * @param {string[]} ids account ids in the new order
+ */
+function reorderAccounts(ids) {
+  const data = load();
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  data.accounts.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
+  save();
+}
+
 /** Remove an account and its cached data. */
 function deleteAccount(id) {
   const data = load();
@@ -178,7 +190,7 @@ function saveSettings(settings) {
 }
 
 module.exports = {
-  listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups,
+  listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, encryptSecret, decryptSecret,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

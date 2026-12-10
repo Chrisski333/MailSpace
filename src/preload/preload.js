@@ -9,7 +9,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 /** Invoke an IPC channel and unwrap the {ok, data, error} envelope. */
 async function call(channel, ...args) {
   const res = await ipcRenderer.invoke(channel, ...args);
-  if (!res.ok) throw new Error(res.error);
+  if (!res.ok) {
+    const err = new Error(res.error);
+    err.code = res.code;
+    throw err;
+  }
   return res.data;
 }
 
@@ -27,6 +31,7 @@ contextBridge.exposeInMainWorld('mailspace', {
   deleteAccount: (id) => call('accounts:delete', id),
   testAccount: (id) => call('accounts:test', id),
   setAccountGroups: (mapping) => call('accounts:setGroups', mapping),
+  reorderAccounts: (ids) => call('accounts:reorder', ids),
   oauthSignIn: (provider, email) => call('accounts:oauth', provider, email),
 
   folders: (id) => call('mail:folders', id),

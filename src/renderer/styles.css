@@ -152,3 +152,11 @@ button.link:hover { background: transparent; }
 /* Wider label column for the account list in the groups dialog */
 #g-accounts label.field { grid-template-columns: minmax(180px, 1fr) 1fr; }
 #g-accounts label.field > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Drag and drop of accounts in the sidebar */
+.drag-handle { cursor: grab; }
+.drag-handle:active { cursor: grabbing; }
+.account-block { border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
+.account-block.dragging { opacity: .45; }
+.account-block.drop-before { border-top-color: var(--accent); }
+.account-block.drop-after { border-bottom-color: var(--accent); }

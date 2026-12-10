@@ -42,11 +42,27 @@ async function authFor(account) {
  */
 function explain(err, account) {
   const server = err.responseText || err.response || '';
-  if (err.code === 'NO_CLIENT_ID' || err.code === 'REAUTH') return err;
-  if (err.authenticationFailed || err.code === 'EAUTH' || /AUTHENTICATE failed|LOGIN failed|535/i.test(server + err.message)) {
+  if (err.explained || err.code === 'NO_CLIENT_ID' || err.code === 'REAUTH') return err;
+  const make = (message, code) => Object.assign(new Error(message), { code, explained: true });
+
+  // Outlook.com: the sign-in was accepted, but the mailbox refuses the IMAP
+  // session. Known causes: IMAP is switched off in the Outlook.com settings,
+  // Microsoft wants the new sign-in confirmed on account.live.com/activity,
+  // or the XOAUTH2 user name differs from the account chosen in the browser.
+  if (/authenticated but not connected/i.test(server + err.message)) {
+    return make(`Outlook.com accepted the sign-in for ${account.email} but refused the mailbox connection.`, 'NOT_CONNECTED');
+  }
+  const authFailed = err.authenticationFailed || err.code === 'EAUTH' || /AUTHENTICATE failed|LOGIN failed|535/i.test(server + err.message);
+  // Outlook.com with a password / app password: Microsoft rejects these for
+  // IMAP/SMTP since basic authentication was switched off (16 Sept 2024).
+  if (authFailed && account.provider === 'outlook' && account.authType !== 'oauth2') {
+    return make(`Outlook.com rejected the password for ${account.email}` + (server ? ` (${String(server).trim()})` : '') + '.', 'OUTLOOK_PASSWORD');
+  }
+  if (authFailed) {
     const e = new Error(`Authentication failed for ${account.email}` + (server ? ` (${String(server).trim()})` : '') +
       (account.authType === 'oauth2' ? ' – please sign in again.' : ' – please check user name and password.'));
     e.code = account.authType === 'oauth2' ? 'REAUTH' : 'AUTH';
+    e.explained = true;
     return e;
   }
   if (err.code === 'ENOTFOUND') return new Error(`Server not found: ${err.hostname || ''}`);
@@ -407,7 +423,9 @@ async function testAccount(accountId) {
     }
   } else {
     await disconnect(accountId);
-    await imap(accountId);
+    // Open the inbox as well: Outlook.com accepts the login and only fails
+    // on the first mailbox access ("User is authenticated but not connected").
+    await (await imap(accountId)).status('INBOX', { messages: true });
   }
   const auth = await authFor(account);
   const transport = nodemailer.createTransport({
@@ -435,7 +453,43 @@ function purgeLocal(accountId) {
   fs.rmSync(path.join(app.getPath('userData'), 'cache', accountId), { recursive: true, force: true });
 }
 
+/**
+ * Wrap a public function that takes the account id as first argument:
+ *  - "User is authenticated but not connected" from Outlook.com is often
+ *    temporary, so the connection is rebuilt and the call retried once
+ *    after a short pause;
+ *  - all other errors are converted into helpful messages (explain()).
+ */
+function robust(fn) {
+  return async (accountId, ...args) => {
+    try {
+      return await fn(accountId, ...args);
+    } catch (err) {
+      let account;
+      try { account = store.getAccount(accountId); } catch { throw err; }
+      const e = explain(err, account);
+      if (e.code !== 'NOT_CONNECTED') throw e;
+      await disconnect(accountId);
+      if (account.authType === 'oauth2') oauth.invalidate(accountId);
+      await new Promise((r) => setTimeout(r, 2000));
+      try {
+        return await fn(accountId, ...args);
+      } catch (err2) {
+        throw explain(err2, account);
+      }
+    }
+  };
+}
+
 module.exports = {
-  listFolders, listMessages, getMessage, getAttachment, setFlags, moveMessage,
-  deleteMessage, sendMail, testAccount, disconnect, purgeLocal, PAGE_SIZE
+  listFolders: robust(listFolders),
+  listMessages: robust(listMessages),
+  getMessage: robust(getMessage),
+  getAttachment: robust(getAttachment),
+  setFlags: robust(setFlags),
+  moveMessage: robust(moveMessage),
+  deleteMessage: robust(deleteMessage),
+  sendMail: robust(sendMail),
+  testAccount: robust(testAccount),
+  disconnect, purgeLocal, explain, PAGE_SIZE
 };

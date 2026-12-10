@@ -21,8 +21,14 @@
  *  - The `scope` parameter must be sent on every token request. Without it,
  *    a refresh returns a token for Microsoft Graph instead of Outlook, and the
  *    IMAP/SMTP servers reject it with "AUTHENTICATE failed".
- *  - The token must be requested for the outlook.office.com resource; Graph
- *    scopes such as "email" are not mixed in.
+ *  - The token must be requested for the outlook.office.com resource. Only the
+ *    OpenID Connect scopes "openid email" are added (allowed alongside one
+ *    resource); they return an ID token that names the account the user
+ *    actually chose in the browser.
+ *  - XOAUTH2 must use exactly that address as user name. If the user types
+ *    one address but picks another account in the browser, Outlook.com
+ *    answers "User is authenticated but not connected" - so the address from
+ *    the ID token is returned and stored as the account's user name.
  */
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -34,7 +40,7 @@ const ENDPOINTS = {
   google: {
     auth: 'https://accounts.google.com/o/oauth2/v2/auth',
     token: 'https://oauth2.googleapis.com/token',
-    scope: 'https://mail.google.com/',
+    scope: 'https://mail.google.com/ openid email',
     redirectHost: '127.0.0.1'
   },
   microsoft: {
@@ -42,7 +48,7 @@ const ENDPOINTS = {
     // Live) as well as work/school accounts (Microsoft 365 / Exchange Online).
     auth: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize',
     token: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
-    scope: 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access',
+    scope: 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send offline_access openid email',
     redirectHost: 'localhost'
   }
 };
@@ -85,6 +91,20 @@ async function tokenRequest(provider, params) {
 }
 
 /**
+ * Read the signed-in address from an OpenID Connect ID token. The token comes
+ * directly from the provider's token endpoint over HTTPS, so its payload is
+ * only decoded, not verified. Returns '' when no address is contained.
+ */
+function emailFromIdToken(idToken) {
+  try {
+    const payload = JSON.parse(Buffer.from(String(idToken).split('.')[1], 'base64url').toString('utf8'));
+    return String(payload.email || payload.preferred_username || '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Start a loopback HTTP server on IPv4 and, if available, IPv6 with the same
  * port. Browsers resolve "localhost" to ::1 or 127.0.0.1 depending on the OS.
  */
@@ -111,7 +131,8 @@ const resultPage = (ok, detail = '') => `<!DOCTYPE html><html><head><meta charse
  * Run the interactive browser sign-in.
  * @param {'google'|'microsoft'} provider
  * @param {string} [loginHint] e-mail address to pre-fill
- * @returns {Promise<{refreshToken:string, accessToken:string, expires:number}>}
+ * @returns {Promise<{refreshToken:string, accessToken:string, expires:number, email:string}>}
+ *          `email` is the address of the account chosen in the browser.
  */
 async function signIn(provider, loginHint) {
   const client = clientFor(provider);
@@ -152,7 +173,8 @@ async function signIn(provider, loginHint) {
       finish.resolve({
         refreshToken: tokens.refresh_token,
         accessToken: tokens.access_token,
-        expires: Date.now() + (tokens.expires_in - 60) * 1000
+        expires: Date.now() + (tokens.expires_in - 60) * 1000,
+        email: emailFromIdToken(tokens.id_token)
       });
     } catch (err) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(resultPage(false, err.message));
@@ -222,4 +244,4 @@ async function getAccessToken(account) {
   return tokens.access_token;
 }
 
-module.exports = { signIn, getAccessToken, invalidate, ENDPOINTS };
+module.exports = { signIn, getAccessToken, invalidate, emailFromIdToken, ENDPOINTS };

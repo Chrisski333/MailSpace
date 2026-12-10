@@ -9,7 +9,8 @@ inspired by Apple Mail and Mozilla Thunderbird.
   in the MailSpace brand colours, with a custom icon set
 - User interface in 12 languages: Danish, Dutch, English, French, German, Irish, Italian,
   Norwegian, Portuguese, Spanish, Swedish and Welsh (follows the OS language or can be chosen in the settings)
-- Own name per account (e.g. "Work", "Private") independent of the sender name
+- Own name per account (e.g. "Work", "Private") independent of the sender name;
+  the order of the accounts in the sidebar can be changed by drag and drop
 - Account groups (e.g. Private, Work, University); the switcher at the top of the sidebar shows
   one group or all accounts. A unified inbox appears as soon as a group (or the whole program)
   has at least two accounts
@@ -44,10 +45,17 @@ in *Settings → OAuth2 applications*, or via the environment variables
 
 ### Outlook.com, Hotmail, Live and Microsoft 365 / Exchange Online
 
-- **Outlook.com / Hotmail / Live:** Microsoft switched off password sign-in for Outlook.com on
-  16 September 2024 and recommends OAuth (browser sign-in). Whether app passwords still work is not
-  officially documented – users report that they stopped working. MailSpace therefore offers browser
-  sign-in (recommended) and, as a fallback, app passwords.
+- **Outlook.com / Hotmail / Live:** Microsoft switched off basic authentication for Outlook.com on
+  16 September 2024. App passwords can still be created in the Microsoft account, but according to
+  Microsoft's support staff they are no longer accepted for IMAP, POP and SMTP. Browser sign-in (OAuth2)
+  is therefore recommended; app passwords remain selectable in case they work for your account.
+- **IMAP must be switched on** in Outlook.com: *Settings → Mail → Forwarding and IMAP →
+  "Let devices and apps use IMAP"*.
+- If Outlook.com answers *"User is authenticated but not connected"*, the sign-in worked but the
+  mailbox refused the session. Check the IMAP switch above, confirm the sign-in at
+  [account.live.com/activity](https://account.live.com/activity) ("This was me") and make sure you
+  chose the same account in the browser as entered in MailSpace. MailSpace retries once automatically
+  and uses the address of the account actually chosen in the browser.
 - **Microsoft 365 / Exchange Online:** basic authentication for IMAP was switched off in 2022, so
   only browser sign-in is offered.
 

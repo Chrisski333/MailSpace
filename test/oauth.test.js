@@ -35,7 +35,9 @@ test('Microsoft sign-in uses exact loopback redirect and sends scopes', async (t
   global.fetch = async (url, init) => {
     if (String(url).startsWith('https://login.microsoftonline.com/')) {
       tokenRequests.push(Object.fromEntries(new URLSearchParams(init.body)));
-      return new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600 }), { status: 200 });
+      // ID token of the account "chosen in the browser" (differs from the hint)
+      const idToken = ['e30', Buffer.from(JSON.stringify({ preferred_username: 'Chosen@Example.invalid' })).toString('base64url'), 'sig'].join('.');
+      return new Response(JSON.stringify({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600, id_token: idToken }), { status: 200 });
     }
     return realFetch(url, init);
   };
@@ -54,6 +56,8 @@ test('Microsoft sign-in uses exact loopback redirect and sends scopes', async (t
   assert.strictEqual(page.status, 200);
   const result = await pending;
   assert.strictEqual(result.refreshToken, 'RT');
+  // The address of the account actually chosen is reported (lower-case).
+  assert.strictEqual(result.email, 'chosen@example.invalid');
 
   const exchange = tokenRequests[0];
   assert.strictEqual(exchange.grant_type, 'authorization_code');

@@ -81,9 +81,18 @@ function toast(msg, isError = false) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), isError ? 6000 : 3000);
 }
 
+/**
+ * Error codes from the main process that have a translated, more helpful
+ * explanation (see explain() in src/main/mail.js).
+ */
+const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword' };
+
+/** Text to show for an error: the translated explanation if there is one. */
+const errorText = (err) => (ERROR_TEXTS[err?.code] ? t(ERROR_TEXTS[err.code]) : err?.message || String(err));
+
 /** Run an async action and report errors as toast. */
 async function guard(fn) {
-  try { return await fn(); } catch (err) { toast(err.message, true); return undefined; }
+  try { return await fn(); } catch (err) { toast(errorText(err), true); return undefined; }
 }
 
 /** Generate a random id (used for unified inboxes). */
@@ -129,7 +138,7 @@ const ROLE_ORDER = ['inbox', 'drafts', 'sent', 'flagged', 'archive', 'junk', 'tr
 async function loadSidebar() {
   state.accounts = await api.listAccounts();
   await Promise.all(state.accounts.map(async (a) => {
-    state.folders[a.id] = await api.folders(a.id).catch((e) => { toast(`${accountLabel(a)}: ${e.message}`, true); return []; });
+    state.folders[a.id] = await api.folders(a.id).catch((e) => { toast(`${accountLabel(a)}: ${errorText(e)}`, true); return []; });
   }));
   renderGroupSwitch();
   renderSidebar();
@@ -257,13 +266,22 @@ function renderSidebar() {
     }));
   }
 
-  // The member accounts with their folders
+  // The member accounts with their folders. Each account is a block that can
+  // be moved by dragging its header (see enableAccountDrag()).
   for (const acc of members) {
-    nav.append(sectionHead(accountLabel(acc), 'edit', t('editAccount'), () => openAccountDialog(acc)));
+    const block = document.createElement('div');
+    block.className = 'account-block';
+    block.dataset.id = acc.id;
+    const head = sectionHead(accountLabel(acc), 'edit', t('editAccount'), () => openAccountDialog(acc));
+    head.classList.add('drag-handle');
+    head.draggable = true;
+    head.title = t('dragToReorder');
+    block.append(head);
+    nav.append(block);
     const folders = [...(state.folders[acc.id] || [])]
       .sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || a.path.localeCompare(b.path));
     for (const f of folders) {
-      nav.append(sidebarItem({
+      block.append(sidebarItem({
         iconName: ROLE_ICONS[f.role] || 'folder',
         text: folderName(f),
         badge: f.unseen,
@@ -273,6 +291,73 @@ function renderSidebar() {
       }));
     }
   }
+  enableAccountDrag(nav);
+}
+
+/* --- Drag and drop: account order ------------------------------------ */
+
+/**
+ * Let the user reorder accounts by dragging an account header onto another
+ * account block. The upper or lower half of the target decides whether the
+ * account is placed before or after it. The new order is stored, so it is
+ * the same in every group view and after a restart.
+ */
+function enableAccountDrag(nav) {
+  let dragId = null;
+  const clear = () => nav.querySelectorAll('.drop-before, .drop-after, .dragging')
+    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging'));
+
+  nav.querySelectorAll('.account-block').forEach((block) => {
+    const head = $('.drag-handle', block);
+    head.addEventListener('dragstart', (e) => {
+      dragId = block.dataset.id;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', dragId);
+      block.classList.add('dragging');
+    });
+    head.addEventListener('dragend', () => { dragId = null; clear(); });
+
+    block.addEventListener('dragover', (e) => {
+      if (!dragId || dragId === block.dataset.id) return;
+      e.preventDefault(); // allow dropping here
+      e.dataTransfer.dropEffect = 'move';
+      const r = block.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      nav.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+      block.classList.add(after ? 'drop-after' : 'drop-before');
+    });
+    block.addEventListener('dragleave', (e) => {
+      if (!block.contains(e.relatedTarget)) block.classList.remove('drop-before', 'drop-after');
+    });
+    block.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      const after = block.classList.contains('drop-after');
+      const moved = dragId;
+      clear();
+      if (!moved || moved === block.dataset.id) return;
+      await moveAccount(moved, block.dataset.id, after);
+    });
+  });
+}
+
+/**
+ * Move one account before or after another and store the order. In a group
+ * view only the group's accounts are visible; their new relative order is
+ * merged into the full list so that hidden accounts keep their places.
+ */
+async function moveAccount(movedId, targetId, after) {
+  const visible = [...$('#accounts').querySelectorAll('.account-block')].map((b) => b.dataset.id)
+    .filter((id) => id !== movedId);
+  visible.splice(visible.indexOf(targetId) + (after ? 1 : 0), 0, movedId);
+  const visibleSet = new Set(visible);
+  let next = 0;
+  const order = state.accounts.map((a) => (visibleSet.has(a.id) ? visible[next++] : a.id));
+
+  state.accounts.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  renderSidebar();
+  await guard(() => api.reorderAccounts(order));
+  // The unified inbox lists accounts in this order as well.
+  if (state.current?.type === 'unified') state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
 }
 
 /* ------------------------------------------------------------------ */
@@ -315,7 +400,7 @@ async function fetchPage(page) {
     const inbox = inboxOf(id);
     if (!inbox) return { total: 0, messages: [] };
     const res = await api.list(id, inbox.path, page, state.query)
-      .catch((e) => { toast(`${accountLabel(accountById(id))}: ${e.message}`, true); return { total: 0, messages: [] }; });
+      .catch((e) => { toast(`${accountLabel(accountById(id))}: ${errorText(e)}`, true); return { total: 0, messages: [] }; });
     res.messages.forEach((m) => { m.accountId = id; m.folder = inbox.path; });
     return res;
   }));
@@ -636,7 +721,7 @@ function openAccountDialog(existing) {
     // no longer work, so browser sign-in is recommended.
     let hint;
     if (key === 'exchange') hint = `${t('exchangeOAuthOnly')} ${t('oauthHint')}`;
-    else if (key === 'outlook') hint = oauthSel ? `${t('outlookPwHint')} ${t('oauthHint')}` : `${t('outlookPwHint')} ${t('appPwHint')}`;
+    else if (key === 'outlook') hint = (oauthSel ? t('oauthHint') : t('outlookPwHint')) + ' ' + t('outlookImapHint');
     else if (oauthSel) hint = t('oauthHint');
     else hint = key === 'icloud' || key === 'gmail' ? t('appPwHint') : (p.custom ? t('customHint') : '');
     $('#auth-hint', dlg).textContent = hint;
@@ -742,7 +827,16 @@ function openAccountDialog(existing) {
         // method or when the user explicitly asked to sign in again.
         if (!existing || existing.authType !== 'oauth2' || !existing.hasSecret || forceSignIn) {
           toast(t('completeSignIn'));
-          record.secret = await api.oauthSignIn(record.oauthProvider, record.email);
+          const signed = await api.oauthSignIn(record.oauthProvider, record.email);
+          record.secret = signed.secret;
+          // XOAUTH2 must use the address of the account actually chosen in
+          // the browser - it may differ from what was typed (aliases,
+          // another account picked on the Microsoft page).
+          if (signed.email && signed.email !== record.email.toLowerCase()) {
+            record.username = signed.email;
+            f('username').value = signed.email;
+            toast(t('signedInAs', { email: signed.email }));
+          }
         }
       } else if (f('password').value || !existing) {
         record.secret = f('password').value;

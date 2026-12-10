@@ -64,7 +64,8 @@ function handle(channel, fn) {
     try {
       return { ok: true, data: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
+      // `code` lets the renderer show a translated, more helpful message.
+      return { ok: false, error: err?.message || String(err), code: err?.code || '' };
     }
   });
 }
@@ -101,9 +102,12 @@ function registerIpc() {
   });
   handle('accounts:test', (id) => mail.testAccount(id));
   handle('accounts:setGroups', (mapping) => store.setAccountGroups(mapping));
+  handle('accounts:reorder', (ids) => store.reorderAccounts(ids));
+  // Browser sign-in. Returns the secret to store and the address of the
+  // account that was actually chosen in the browser.
   handle('accounts:oauth', async (provider, email) => {
     const tokens = await oauth.signIn(provider, email);
-    return JSON.stringify({ refreshToken: tokens.refreshToken });
+    return { secret: JSON.stringify({ refreshToken: tokens.refreshToken }), email: tokens.email };
   });
 
   handle('mail:folders', (id) => mail.listFolders(id));

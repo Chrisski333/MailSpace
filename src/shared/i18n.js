@@ -86,9 +86,14 @@
       signInAgain: "Sign in again",
       needClientId: "Sign-in via browser requires the client ID of your own app registration (saved in the settings):",
       setupGuide: "Setup guide",
-      outlookPwHint: "Microsoft has switched off password sign-in for Outlook.com; app passwords may no longer work either. Browser sign-in is recommended.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online no longer accepts passwords for IMAP – sign-in only works via the browser.",
-      reauthNeeded: "The sign-in for “{name}” has expired. Please sign in again."
+      reauthNeeded: "The sign-in for “{name}” has expired. Please sign in again.",
+      outlookPwHint: "Microsoft still lets you create app passwords, but according to Microsoft support, Outlook.com has not accepted them for IMAP and SMTP since 16 September 2024. Browser sign-in is recommended.",
+      outlookImapHint: "Important: IMAP must be switched on in Outlook.com: Settings → Mail → Forwarding and IMAP → “Let devices and apps use IMAP”.",
+      errNotConnected: "Outlook.com accepted the sign-in but refused access to the mailbox. Please check: 1) IMAP is switched on in Outlook.com (Settings → Mail → Forwarding and IMAP → “Let devices and apps use IMAP”); 2) confirm the sign-in at account.live.com/activity (“This was me”). Then try again.",
+      errOutlookPassword: "Outlook.com rejected the password. According to Microsoft, IMAP and SMTP no longer accept passwords or app passwords for Outlook.com – please use “Sign in with browser”.",
+      signedInAs: "Signed in as {email}.",
+      dragToReorder: "Drag to change the order"
     },
 
     de: {
@@ -153,9 +158,14 @@
       signInAgain: "Erneut anmelden",
       needClientId: "Die Anmeldung im Browser benötigt die Client-ID Ihrer eigenen App-Registrierung (wird in den Einstellungen gespeichert):",
       setupGuide: "Anleitung",
-      outlookPwHint: "Microsoft hat die Anmeldung mit Passwort für Outlook.com abgeschaltet; auch App-Passwörter funktionieren möglicherweise nicht mehr. Empfohlen wird die Anmeldung im Browser.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online akzeptiert für IMAP keine Passwörter mehr – die Anmeldung funktioniert nur im Browser.",
-      reauthNeeded: "Die Anmeldung für „{name}“ ist abgelaufen. Bitte melden Sie sich erneut an."
+      reauthNeeded: "Die Anmeldung für „{name}“ ist abgelaufen. Bitte melden Sie sich erneut an.",
+      outlookPwHint: "Microsoft lässt das Anlegen von App-Passwörtern weiterhin zu, laut Microsoft-Support akzeptiert Outlook.com sie für IMAP und SMTP aber seit dem 16. September 2024 nicht mehr. Empfohlen wird die Anmeldung im Browser.",
+      outlookImapHint: "Wichtig: IMAP muss in Outlook.com eingeschaltet sein: Einstellungen → E-Mail → Weiterleitung und IMAP → „Geräten und Apps die Verwendung von IMAP erlauben“.",
+      errNotConnected: "Outlook.com hat die Anmeldung angenommen, aber den Zugriff auf das Postfach verweigert. Bitte prüfen Sie: 1) IMAP ist in Outlook.com eingeschaltet (Einstellungen → E-Mail → Weiterleitung und IMAP → „Geräten und Apps die Verwendung von IMAP erlauben“); 2) bestätigen Sie die Anmeldung unter account.live.com/activity („Das war ich“). Versuchen Sie es dann erneut.",
+      errOutlookPassword: "Outlook.com hat das Passwort abgelehnt. Laut Microsoft akzeptieren IMAP und SMTP bei Outlook.com keine Passwörter oder App-Passwörter mehr – bitte verwenden Sie „Im Browser anmelden“.",
+      signedInAs: "Angemeldet als {email}.",
+      dragToReorder: "Ziehen, um die Reihenfolge zu ändern"
     },
 
     da: {
@@ -220,9 +230,14 @@
       signInAgain: "Log ind igen",
       needClientId: "Login via browser kræver klient-id’et fra din egen app-registrering (gemmes i indstillingerne):",
       setupGuide: "Vejledning",
-      outlookPwHint: "Microsoft har slået login med adgangskode fra for Outlook.com; app-adgangskoder virker muligvis heller ikke længere. Login via browseren anbefales.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online accepterer ikke længere adgangskoder til IMAP – login virker kun via browseren.",
-      reauthNeeded: "Login for “{name}” er udløbet. Log ind igen."
+      reauthNeeded: "Login for “{name}” er udløbet. Log ind igen.",
+      outlookPwHint: "Microsoft lader dig stadig oprette app-adgangskoder, men ifølge Microsofts support har Outlook.com ikke accepteret dem til IMAP og SMTP siden 16. september 2024. Login via browseren anbefales.",
+      outlookImapHint: "Vigtigt: IMAP skal være slået til i Outlook.com: Indstillinger → Mail → Videresendelse og IMAP → “Tillad enheder og apps at bruge IMAP”.",
+      errNotConnected: "Outlook.com godkendte login, men nægtede adgang til postkassen. Kontrollér: 1) IMAP er slået til i Outlook.com (Indstillinger → Mail → Videresendelse og IMAP → “Tillad enheder og apps at bruge IMAP”); 2) bekræft login på account.live.com/activity (“Det var mig”). Prøv derefter igen.",
+      errOutlookPassword: "Outlook.com afviste adgangskoden. Ifølge Microsoft accepterer IMAP og SMTP ikke længere adgangskoder eller app-adgangskoder til Outlook.com – brug “Log ind via browser”.",
+      signedInAs: "Logget ind som {email}.",
+      dragToReorder: "Træk for at ændre rækkefølgen"
     },
 
     fr: {
@@ -287,9 +302,14 @@
       signInAgain: "Se reconnecter",
       needClientId: "La connexion via navigateur nécessite l’ID client de votre propre enregistrement d’application (enregistré dans les réglages) :",
       setupGuide: "Guide de configuration",
-      outlookPwHint: "Microsoft a désactivé la connexion par mot de passe pour Outlook.com ; les mots de passe d’application ne fonctionnent peut-être plus non plus. La connexion via le navigateur est recommandée.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online n’accepte plus les mots de passe pour IMAP – la connexion ne fonctionne que via le navigateur.",
-      reauthNeeded: "La connexion pour « {name} » a expiré. Veuillez vous reconnecter."
+      reauthNeeded: "La connexion pour « {name} » a expiré. Veuillez vous reconnecter.",
+      outlookPwHint: "Microsoft permet toujours de créer des mots de passe d’application, mais selon le support Microsoft, Outlook.com ne les accepte plus pour IMAP et SMTP depuis le 16 septembre 2024. La connexion via le navigateur est recommandée.",
+      outlookImapHint: "Important : IMAP doit être activé dans Outlook.com : Paramètres → Courrier → Transfert et IMAP → « Autoriser les appareils et les applications à utiliser IMAP ».",
+      errNotConnected: "Outlook.com a accepté la connexion mais refusé l’accès à la boîte aux lettres. Vérifiez : 1) IMAP est activé dans Outlook.com (Paramètres → Courrier → Transfert et IMAP → « Autoriser les appareils et les applications à utiliser IMAP ») ; 2) confirmez la connexion sur account.live.com/activity (« C’était moi »). Réessayez ensuite.",
+      errOutlookPassword: "Outlook.com a refusé le mot de passe. Selon Microsoft, IMAP et SMTP n’acceptent plus les mots de passe ni les mots de passe d’application pour Outlook.com – utilisez « Se connecter via le navigateur ».",
+      signedInAs: "Connecté en tant que {email}.",
+      dragToReorder: "Faire glisser pour modifier l’ordre"
     },
 
     ga: {
@@ -354,9 +374,14 @@
       signInAgain: "Sínigh isteach arís",
       needClientId: "Teastaíonn aitheantas cliaint do chlárú feidhmchláir féin chun síniú isteach le brabhsálaí (sábháiltear sna socruithe é):",
       setupGuide: "Treoir shocraithe",
-      outlookPwHint: "Tá síniú isteach le pasfhocal múchta ag Microsoft do Outlook.com; b’fhéidir nach n-oibreoidh pasfhocail aipe ach oiread. Moltar síniú isteach tríd an mbrabhsálaí.",
       exchangeOAuthOnly: "Ní ghlacann Microsoft 365 / Exchange Online le pasfhocail do IMAP a thuilleadh – ní oibríonn síniú isteach ach tríd an mbrabhsálaí.",
-      reauthNeeded: "Tá an síniú isteach do “{name}” imithe in éag. Sínigh isteach arís."
+      reauthNeeded: "Tá an síniú isteach do “{name}” imithe in éag. Sínigh isteach arís.",
+      outlookPwHint: "Ligeann Microsoft duit pasfhocail aipe a chruthú fós, ach de réir thacaíocht Microsoft, níor ghlac Outlook.com leo do IMAP ná SMTP ó 16 Meán Fómhair 2024. Moltar síniú isteach tríd an mbrabhsálaí.",
+      outlookImapHint: "Tábhachtach: caithfidh IMAP a bheith ar siúl in Outlook.com: Socruithe → Ríomhphost → Cur ar aghaidh agus IMAP → “Lig do ghléasanna agus d’aipeanna IMAP a úsáid”.",
+      errNotConnected: "Ghlac Outlook.com leis an síniú isteach ach dhiúltaigh sé rochtain ar an mbosca poist. Seiceáil: 1) tá IMAP ar siúl in Outlook.com (Socruithe → Ríomhphost → Cur ar aghaidh agus IMAP → “Lig do ghléasanna agus d’aipeanna IMAP a úsáid”); 2) deimhnigh an síniú isteach ag account.live.com/activity (“Mise a bhí ann”). Ansin bain triail eile as.",
+      errOutlookPassword: "Dhiúltaigh Outlook.com don phasfhocal. De réir Microsoft, ní ghlacann IMAP ná SMTP le pasfhocail ná le pasfhocail aipe do Outlook.com a thuilleadh – úsáid “Sínigh isteach le brabhsálaí”.",
+      signedInAs: "Sínithe isteach mar {email}.",
+      dragToReorder: "Tarraing chun an t-ord a athrú"
     },
 
     it: {
@@ -421,9 +446,14 @@
       signInAgain: "Accedi di nuovo",
       needClientId: "L’accesso tramite browser richiede l’ID client della tua registrazione dell’applicazione (salvato nelle impostazioni):",
       setupGuide: "Guida alla configurazione",
-      outlookPwHint: "Microsoft ha disattivato l’accesso con password per Outlook.com; anche le password per app potrebbero non funzionare più. Si consiglia l’accesso tramite browser.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online non accetta più password per IMAP – l’accesso funziona solo tramite browser.",
-      reauthNeeded: "L’accesso per «{name}» è scaduto. Accedi di nuovo."
+      reauthNeeded: "L’accesso per «{name}» è scaduto. Accedi di nuovo.",
+      outlookPwHint: "Microsoft consente ancora di creare password per app, ma secondo il supporto Microsoft Outlook.com non le accetta più per IMAP e SMTP dal 16 settembre 2024. Si consiglia l’accesso tramite browser.",
+      outlookImapHint: "Importante: IMAP deve essere attivato in Outlook.com: Impostazioni → Posta → Inoltro e IMAP → «Consenti a dispositivi e app di usare IMAP».",
+      errNotConnected: "Outlook.com ha accettato l’accesso ma ha rifiutato l’accesso alla casella di posta. Verifica: 1) IMAP è attivato in Outlook.com (Impostazioni → Posta → Inoltro e IMAP → «Consenti a dispositivi e app di usare IMAP»); 2) conferma l’accesso su account.live.com/activity («Sono stato io»). Poi riprova.",
+      errOutlookPassword: "Outlook.com ha rifiutato la password. Secondo Microsoft, IMAP e SMTP non accettano più password né password per app per Outlook.com – usa «Accedi con il browser».",
+      signedInAs: "Accesso eseguito come {email}.",
+      dragToReorder: "Trascina per cambiare l’ordine"
     },
 
     nl: {
@@ -488,9 +518,14 @@
       signInAgain: "Opnieuw aanmelden",
       needClientId: "Aanmelden via browser vereist de client-ID van je eigen app-registratie (wordt opgeslagen in de instellingen):",
       setupGuide: "Handleiding",
-      outlookPwHint: "Microsoft heeft aanmelden met wachtwoord voor Outlook.com uitgeschakeld; app-wachtwoorden werken mogelijk ook niet meer. Aanmelden via de browser wordt aanbevolen.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online accepteert geen wachtwoorden meer voor IMAP – aanmelden werkt alleen via de browser.",
-      reauthNeeded: "De aanmelding voor ‘{name}’ is verlopen. Meld je opnieuw aan."
+      reauthNeeded: "De aanmelding voor ‘{name}’ is verlopen. Meld je opnieuw aan.",
+      outlookPwHint: "Microsoft laat je nog steeds app-wachtwoorden aanmaken, maar volgens Microsoft-support accepteert Outlook.com ze sinds 16 september 2024 niet meer voor IMAP en SMTP. Aanmelden via de browser wordt aanbevolen.",
+      outlookImapHint: "Belangrijk: IMAP moet in Outlook.com zijn ingeschakeld: Instellingen → E-mail → Doorsturen en IMAP → ‘Apparaten en apps toestaan IMAP te gebruiken’.",
+      errNotConnected: "Outlook.com heeft de aanmelding geaccepteerd maar de toegang tot het postvak geweigerd. Controleer: 1) IMAP is ingeschakeld in Outlook.com (Instellingen → E-mail → Doorsturen en IMAP → ‘Apparaten en apps toestaan IMAP te gebruiken’); 2) bevestig de aanmelding op account.live.com/activity (‘Dit was ik’). Probeer het daarna opnieuw.",
+      errOutlookPassword: "Outlook.com heeft het wachtwoord geweigerd. Volgens Microsoft accepteren IMAP en SMTP geen wachtwoorden of app-wachtwoorden meer voor Outlook.com – gebruik ‘Aanmelden via browser’.",
+      signedInAs: "Aangemeld als {email}.",
+      dragToReorder: "Sleep om de volgorde te wijzigen"
     },
 
     nb: {
@@ -555,9 +590,14 @@
       signInAgain: "Logg på igjen",
       needClientId: "Pålogging med nettleser krever klient-ID-en fra din egen app-registrering (lagres i innstillingene):",
       setupGuide: "Veiledning",
-      outlookPwHint: "Microsoft har slått av pålogging med passord for Outlook.com; app-passord fungerer kanskje heller ikke lenger. Pålogging via nettleseren anbefales.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online godtar ikke lenger passord for IMAP – pålogging fungerer bare via nettleseren.",
-      reauthNeeded: "Påloggingen for «{name}» er utløpt. Logg på igjen."
+      reauthNeeded: "Påloggingen for «{name}» er utløpt. Logg på igjen.",
+      outlookPwHint: "Microsoft lar deg fortsatt opprette app-passord, men ifølge Microsofts brukerstøtte har Outlook.com ikke godtatt dem for IMAP og SMTP siden 16. september 2024. Pålogging via nettleseren anbefales.",
+      outlookImapHint: "Viktig: IMAP må være slått på i Outlook.com: Innstillinger → E-post → Videresending og IMAP → «La enheter og apper bruke IMAP».",
+      errNotConnected: "Outlook.com godtok påloggingen, men nektet tilgang til postboksen. Kontroller: 1) IMAP er slått på i Outlook.com (Innstillinger → E-post → Videresending og IMAP → «La enheter og apper bruke IMAP»); 2) bekreft påloggingen på account.live.com/activity («Dette var meg»). Prøv deretter på nytt.",
+      errOutlookPassword: "Outlook.com avviste passordet. Ifølge Microsoft godtar IMAP og SMTP ikke lenger passord eller app-passord for Outlook.com – bruk «Logg på med nettleser».",
+      signedInAs: "Pålogget som {email}.",
+      dragToReorder: "Dra for å endre rekkefølgen"
     },
 
     pt: {
@@ -622,9 +662,14 @@
       signInAgain: "Iniciar sessão novamente",
       needClientId: "O início de sessão no navegador requer o ID de cliente do seu próprio registo de aplicação (guardado nas definições):",
       setupGuide: "Guia de configuração",
-      outlookPwHint: "A Microsoft desativou o início de sessão com palavra-passe no Outlook.com; as palavras-passe de aplicação também poderão já não funcionar. Recomenda-se o início de sessão no navegador.",
       exchangeOAuthOnly: "O Microsoft 365 / Exchange Online já não aceita palavras-passe para IMAP – o início de sessão só funciona no navegador.",
-      reauthNeeded: "A sessão de «{name}» expirou. Inicie sessão novamente."
+      reauthNeeded: "A sessão de «{name}» expirou. Inicie sessão novamente.",
+      outlookPwHint: "A Microsoft ainda permite criar palavras-passe de aplicação, mas segundo o suporte da Microsoft o Outlook.com deixou de as aceitar para IMAP e SMTP desde 16 de setembro de 2024. Recomenda-se o início de sessão no navegador.",
+      outlookImapHint: "Importante: o IMAP tem de estar ativado no Outlook.com: Definições → Correio → Reencaminhamento e IMAP → «Permitir que dispositivos e aplicações utilizem IMAP».",
+      errNotConnected: "O Outlook.com aceitou o início de sessão, mas recusou o acesso à caixa de correio. Verifique: 1) o IMAP está ativado no Outlook.com (Definições → Correio → Reencaminhamento e IMAP → «Permitir que dispositivos e aplicações utilizem IMAP»); 2) confirme o início de sessão em account.live.com/activity («Fui eu»). Depois tente novamente.",
+      errOutlookPassword: "O Outlook.com rejeitou a palavra-passe. Segundo a Microsoft, o IMAP e o SMTP já não aceitam palavras-passe nem palavras-passe de aplicação para o Outlook.com – utilize «Iniciar sessão no navegador».",
+      signedInAs: "Sessão iniciada como {email}.",
+      dragToReorder: "Arraste para alterar a ordem"
     },
 
     sv: {
@@ -689,9 +734,14 @@
       signInAgain: "Logga in igen",
       needClientId: "Inloggning via webbläsare kräver klient-ID:t från din egen appregistrering (sparas i inställningarna):",
       setupGuide: "Instruktioner",
-      outlookPwHint: "Microsoft har stängt av inloggning med lösenord för Outlook.com; applösenord kanske inte heller fungerar längre. Inloggning via webbläsaren rekommenderas.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online godtar inte längre lösenord för IMAP – inloggning fungerar bara via webbläsaren.",
-      reauthNeeded: "Inloggningen för ”{name}” har gått ut. Logga in igen."
+      reauthNeeded: "Inloggningen för ”{name}” har gått ut. Logga in igen.",
+      outlookPwHint: "Microsoft låter dig fortfarande skapa applösenord, men enligt Microsofts support har Outlook.com inte godtagit dem för IMAP och SMTP sedan 16 september 2024. Inloggning via webbläsaren rekommenderas.",
+      outlookImapHint: "Viktigt: IMAP måste vara aktiverat i Outlook.com: Inställningar → E-post → Vidarebefordran och IMAP → ”Låt enheter och appar använda IMAP”.",
+      errNotConnected: "Outlook.com godtog inloggningen men nekade åtkomst till brevlådan. Kontrollera: 1) IMAP är aktiverat i Outlook.com (Inställningar → E-post → Vidarebefordran och IMAP → ”Låt enheter och appar använda IMAP”); 2) bekräfta inloggningen på account.live.com/activity (”Det var jag”). Försök sedan igen.",
+      errOutlookPassword: "Outlook.com avvisade lösenordet. Enligt Microsoft godtar IMAP och SMTP inte längre lösenord eller applösenord för Outlook.com – använd ”Logga in via webbläsare”.",
+      signedInAs: "Inloggad som {email}.",
+      dragToReorder: "Dra för att ändra ordningen"
     },
 
     es: {
@@ -756,9 +806,14 @@
       signInAgain: "Volver a iniciar sesión",
       needClientId: "El inicio de sesión en el navegador requiere el ID de cliente de tu propio registro de aplicación (se guarda en los ajustes):",
       setupGuide: "Guía de configuración",
-      outlookPwHint: "Microsoft ha desactivado el inicio de sesión con contraseña en Outlook.com; es posible que las contraseñas de aplicación tampoco funcionen ya. Se recomienda iniciar sesión en el navegador.",
       exchangeOAuthOnly: "Microsoft 365 / Exchange Online ya no acepta contraseñas para IMAP: el inicio de sesión solo funciona en el navegador.",
-      reauthNeeded: "La sesión de «{name}» ha caducado. Vuelve a iniciar sesión."
+      reauthNeeded: "La sesión de «{name}» ha caducado. Vuelve a iniciar sesión.",
+      outlookPwHint: "Microsoft todavía permite crear contraseñas de aplicación, pero según el soporte de Microsoft, Outlook.com no las acepta para IMAP y SMTP desde el 16 de septiembre de 2024. Se recomienda iniciar sesión en el navegador.",
+      outlookImapHint: "Importante: IMAP debe estar activado en Outlook.com: Configuración → Correo → Reenvío e IMAP → «Permitir que los dispositivos y las aplicaciones usen IMAP».",
+      errNotConnected: "Outlook.com aceptó el inicio de sesión, pero denegó el acceso al buzón. Comprueba: 1) IMAP está activado en Outlook.com (Configuración → Correo → Reenvío e IMAP → «Permitir que los dispositivos y las aplicaciones usen IMAP»); 2) confirma el inicio de sesión en account.live.com/activity («He sido yo»). Después vuelve a intentarlo.",
+      errOutlookPassword: "Outlook.com ha rechazado la contraseña. Según Microsoft, IMAP y SMTP ya no aceptan contraseñas ni contraseñas de aplicación para Outlook.com: usa «Iniciar sesión en el navegador».",
+      signedInAs: "Sesión iniciada como {email}.",
+      dragToReorder: "Arrastra para cambiar el orden"
     },
 
     cy: {
@@ -823,9 +878,14 @@
       signInAgain: "Mewngofnodi eto",
       needClientId: "Mae mewngofnodi drwy’r porwr angen ID cleient eich cofrestriad rhaglen eich hun (caiff ei gadw yn y gosodiadau):",
       setupGuide: "Canllaw gosod",
-      outlookPwHint: "Mae Microsoft wedi diffodd mewngofnodi â chyfrinair ar gyfer Outlook.com; efallai na fydd cyfrineiriau ap yn gweithio chwaith. Argymhellir mewngofnodi drwy’r porwr.",
       exchangeOAuthOnly: "Nid yw Microsoft 365 / Exchange Online bellach yn derbyn cyfrineiriau ar gyfer IMAP – dim ond drwy’r porwr y mae mewngofnodi’n gweithio.",
-      reauthNeeded: "Mae’r mewngofnodi ar gyfer “{name}” wedi dod i ben. Mewngofnodwch eto."
+      reauthNeeded: "Mae’r mewngofnodi ar gyfer “{name}” wedi dod i ben. Mewngofnodwch eto.",
+      outlookPwHint: "Mae Microsoft yn dal i adael i chi greu cyfrineiriau ap, ond yn ôl cymorth Microsoft nid yw Outlook.com wedi’u derbyn ar gyfer IMAP a SMTP ers 16 Medi 2024. Argymhellir mewngofnodi drwy’r porwr.",
+      outlookImapHint: "Pwysig: rhaid troi IMAP ymlaen yn Outlook.com: Gosodiadau → Post → Anfon ymlaen ac IMAP → “Caniatáu i ddyfeisiau ac apiau ddefnyddio IMAP”.",
+      errNotConnected: "Derbyniodd Outlook.com y mewngofnodi ond gwrthododd fynediad i’r blwch post. Gwiriwch: 1) mae IMAP ymlaen yn Outlook.com (Gosodiadau → Post → Anfon ymlaen ac IMAP → “Caniatáu i ddyfeisiau ac apiau ddefnyddio IMAP”); 2) cadarnhewch y mewngofnodi yn account.live.com/activity (“Fi oedd hwn”). Yna rhowch gynnig arall arni.",
+      errOutlookPassword: "Gwrthododd Outlook.com y cyfrinair. Yn ôl Microsoft, nid yw IMAP a SMTP bellach yn derbyn cyfrineiriau na chyfrineiriau ap ar gyfer Outlook.com – defnyddiwch “Mewngofnodi drwy’r porwr”.",
+      signedInAs: "Wedi mewngofnodi fel {email}.",
+      dragToReorder: "Llusgwch i newid y drefn"
     }
   };
 
