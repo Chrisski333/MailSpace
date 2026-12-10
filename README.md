@@ -77,9 +77,13 @@ How the built-in IDs are handled securely:
 
 | Name | Kind | Value |
 |---|---|---|
-| `MAILSPACE_MS_CLIENT_ID` | Variable | Application (client) ID from Microsoft Entra |
-| `MAILSPACE_GOOGLE_CLIENT_ID` | Variable | Google OAuth client ID (Desktop app) |
+| `MAILSPACE_MS_CLIENT_ID` | Variable (or secret) | Application (client) ID from Microsoft Entra |
+| `MAILSPACE_GOOGLE_CLIENT_ID` | Variable (or secret) | Google OAuth client ID (Desktop app) |
 | `MAILSPACE_GOOGLE_CLIENT_SECRET` | Secret | Google client secret of that client |
+
+Variables and secrets must be created under *Repository* (not under an *Environment*), otherwise
+the workflow does not see them. A missing value is shown as a warning in the summary of the
+*Build & Release* run ("MAILSPACE_MS_CLIENT_ID is not set").
 
 All three are optional; without them users can still enter their own IDs. Applications whose
 publisher is not verified may be blocked by the administrators of some work and school accounts.
@@ -103,9 +107,10 @@ publisher is not verified may be blocked by the administrators of some work and 
 Since 2.0.1 the Microsoft sign-in opens in its own MailSpace window (Google keeps using the default
 browser, because Google blocks embedded sign-in windows). The window starts with an empty session
 and catches Microsoft's redirect to `http://localhost` itself; no local server and no port is
-involved. This fixes a blank page reading only *"Bad Request"* at the end of the sign-in in the
-default browser, caused outside MailSpace (e.g. by too many old Microsoft login cookies, or by
-security software or a proxy intercepting `localhost`). Closing the window cancels the sign-in.
+involved, so old Microsoft login cookies of the browser, security software or a proxy cannot
+interfere. Closing the window cancels the sign-in. If a Microsoft page fails (e.g. a blank page
+reading only *"Bad Request"*), the title bar shows the server it came from, and after closing the window MailSpace reports the status and the server, e.g.
+*"HTTP 400 – login.live.com/…"*.
 
 App registration for browser sign-in:
 

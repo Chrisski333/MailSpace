@@ -4,8 +4,8 @@
  * GitHub workflow). The OAuth client ids come from the repository's
  * Actions variables/secrets - they are never stored in the repository:
  *
- *   MAILSPACE_MS_CLIENT_ID          (variable) Microsoft Entra application id
- *   MAILSPACE_GOOGLE_CLIENT_ID      (variable) Google OAuth client id
+ *   MAILSPACE_MS_CLIENT_ID          (variable or secret) Microsoft Entra application id
+ *   MAILSPACE_GOOGLE_CLIENT_ID      (variable or secret) Google OAuth client id
  *   MAILSPACE_GOOGLE_CLIENT_SECRET  (secret)   Google "secret" of the desktop client
  *
  * Values with a wrong format are rejected, so a typo cannot end up in a
@@ -26,10 +26,17 @@ const SOURCES = {
 };
 
 const config = {};
+// A Google secret without its client id cannot be used.
+if (!String(process.env.MAILSPACE_GOOGLE_CLIENT_ID || '').trim()) delete process.env.MAILSPACE_GOOGLE_CLIENT_SECRET;
 let failed = false;
 for (const [key, env] of Object.entries(SOURCES)) {
   const value = String(process.env[env] || '').trim();
-  if (!value) { console.log(`${env}: not set`); continue; }
+  if (!value) {
+    // "::warning::" shows up in the summary of the workflow run, so a
+    // release without built-in sign-in does not go unnoticed.
+    console.log(`::warning::${env} is not set - this build has no built-in value for it.`);
+    continue;
+  }
   if (!FORMATS[key].test(value)) { console.error(`${env}: invalid format`); failed = true; continue; }
   config[key] = value;
   console.log(`${env}: set`);

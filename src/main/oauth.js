@@ -295,9 +295,38 @@ function windowRedirect(authUrl, redirectUri, parent, title) {
       if (/^https:\/\//.test(url)) shell.openExternal(url);
       return { action: 'deny' };
     });
+    // Diagnostics: remember the last page that failed (HTTP status >= 400 or
+    // a network error), so closing the window after e.g. "Bad Request"
+    // reports where it happened instead of a plain "cancelled". Only host
+    // and path are kept; query strings may contain codes and are dropped.
+    let lastFailure = '';
+    const where = (url) => { try { const u = new URL(url); return `${u.host}${u.pathname}`; } catch { return ''; } };
+    ses.webRequest.onCompleted((details) => {
+      if (details.resourceType !== 'mainFrame') return;
+      lastFailure = details.statusCode >= 400 ? `HTTP ${details.statusCode} – ${where(details.url)}` : '';
+    });
+    win.webContents.on('did-fail-load', (_e, code, description, url, isMainFrame) => {
+      // -3 (ERR_ABORTED) is the cancelled redirect itself.
+      if (isMainFrame && code !== -3) lastFailure = `${description} – ${where(url)}`;
+    });
+    // The title bar shows which server the page comes from, like the
+    // address bar of a browser.
+    win.webContents.on('page-title-updated', (event, pageTitle) => {
+      event.preventDefault();
+      const host = where(win.webContents.getURL()).split('/')[0];
+      win.setTitle(`${pageTitle || title}${host ? ` – ${host}` : ''}`);
+    });
     win.once('ready-to-show', () => win.show());
     win.on('closed', () => {
-      if (!settled) { settled = true; reject(cancelled('The sign-in window was closed.')); }
+      if (settled) return;
+      settled = true;
+      if (lastFailure) {
+        const err = new Error(lastFailure);
+        err.code = 'SIGNIN_PAGE_ERROR';
+        reject(err);
+      } else {
+        reject(cancelled('The sign-in window was closed.'));
+      }
     });
     win.loadURL(authUrl).catch(() => { /* aborted by the redirect interception */ });
   });

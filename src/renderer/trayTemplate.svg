@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  macOS menu bar ("tray") icon: the foreground of icon.svg (envelope and
+  "M") without the coloured background, in black on transparent. macOS uses
+  it as a template image and tints it itself (white or black, translucent
+  in the Liquid Glass menu bar, highlighted while the menu is open).
+  The PNGs trayTemplate.png / trayTemplate@2x.png are rendered from this
+  file by scripts/render-tray-icon.js.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18" viewBox="0 131250 600000 337500">
+  <g fill="#000">
+    <polygon points="349941.3,175058.7 399941.3,175058.7 424941.3,225058.6 449941.3,275058.7 474941.3,225058.6 499941.3,175058.7 549941.3,175058.7 549941.3,425058.7 499941.3,425058.7 499941.3,275058.6 449941.3,375058.7 399941.3,275058.6 399941.3,425058.7 349941.3,425058.7"/>
+    <path fill-rule="evenodd" d="M49941.3 175058.6l250000 0 0 250000 -250000 0 0 -250000zm125000 150000.1l37500 -25000.1 37500 -24999.9 0 99999.9 -150000 0 0 -99999.9 37500 24999.9 37500 25000.1zm75000 -100000l-37500 25000 -37500 25000 -37500 -25000 -37500 -25000 0 -0.1 150000 0 0 0.1z"/>
+  </g>
+</svg>

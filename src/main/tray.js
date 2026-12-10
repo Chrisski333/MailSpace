@@ -16,6 +16,25 @@ let unread = 0;
 let ctx = { window: () => null, t: (k) => k, send: () => {} };
 
 const iconPath = path.join(__dirname, '..', 'renderer', 'icon.png');
+// macOS: monochrome template image (see trayTemplate.svg). Electron loads
+// trayTemplate@2x.png automatically on Retina displays.
+const templatePath = path.join(__dirname, '..', 'renderer', 'trayTemplate.png');
+
+/**
+ * Icon for the tray. On macOS the coloured app icon looks out of place in
+ * the menu bar (especially the translucent Liquid Glass bar of macOS 26),
+ * so a template image is used that the system tints like its own icons.
+ * Windows and Linux keep the coloured icon, as is usual there.
+ */
+function trayImage() {
+  if (process.platform === 'darwin') {
+    const img = nativeImage.createFromPath(templatePath);
+    img.setTemplateImage(true);
+    return img;
+  }
+  const size = process.platform === 'win32' ? 16 : 22;
+  return nativeImage.createFromPath(iconPath).resize({ width: size, height: size });
+}
 
 /** Show and focus the main window. */
 function showWindow() {
@@ -49,8 +68,7 @@ function update(enabled) {
     return;
   }
   if (!tray) {
-    const size = process.platform === 'darwin' ? 18 : process.platform === 'win32' ? 16 : 22;
-    tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: size, height: size }));
+    tray = new Tray(trayImage());
     tray.on('click', showWindow);
   }
   tray.setToolTip(tooltip());

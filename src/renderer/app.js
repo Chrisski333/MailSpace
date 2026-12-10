@@ -93,7 +93,11 @@ function toast(msg, isError = false) {
 const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled' };
 
 /** Text to show for an error: the translated explanation if there is one. */
-const errorText = (err) => (ERROR_TEXTS[err?.code] ? t(ERROR_TEXTS[err.code]) : err?.message || String(err));
+const errorText = (err) => {
+  // The Microsoft sign-in page failed: name the server and status.
+  if (err?.code === 'SIGNIN_PAGE_ERROR') return t('signInPageError', { detail: err.message });
+  return ERROR_TEXTS[err?.code] ? t(ERROR_TEXTS[err.code]) : err?.message || String(err);
+};
 
 /** Run an async action and report errors as toast. */
 async function guard(fn) {
