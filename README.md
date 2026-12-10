@@ -10,8 +10,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - User interface in 12 languages: Danish, Dutch, English, French, German, Irish, Italian,
   Norwegian, Portuguese, Spanish, Swedish and Welsh (follows the OS language or can be chosen in the settings)
 - Own name per account (e.g. "Work", "Private") independent of the sender name
-- Account groups (e.g. Private, Work, University), each with its own unified inbox;
-  the switcher at the top of the sidebar shows one group or all accounts
+- Account groups (e.g. Private, Work, University); the switcher at the top of the sidebar shows
+  one group or all accounts. A unified inbox appears as soon as a group (or the whole program)
+  has at least two accounts
 - Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
@@ -43,8 +44,14 @@ in *Settings → OAuth2 applications*, or via the environment variables
 
 ### Outlook.com, Hotmail, Live and Microsoft 365 / Exchange Online
 
-Microsoft has switched off password sign-in (including app passwords) for IMAP and SMTP,
-so these accounts **only work with browser sign-in**.
+- **Outlook.com / Hotmail / Live:** Microsoft switched off password sign-in for Outlook.com on
+  16 September 2024 and recommends OAuth (browser sign-in). Whether app passwords still work is not
+  officially documented – users report that they stopped working. MailSpace therefore offers browser
+  sign-in (recommended) and, as a fallback, app passwords.
+- **Microsoft 365 / Exchange Online:** basic authentication for IMAP was switched off in 2022, so
+  only browser sign-in is offered.
+
+App registration for browser sign-in:
 
 1. Open the [Microsoft Entra admin center](https://entra.microsoft.com) → *App registrations* → *New registration*.
 2. *Supported account types*: **Accounts in any organizational directory and personal Microsoft accounts**.

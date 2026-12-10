@@ -160,11 +160,40 @@ function renderGroupSwitch() {
   sel.value = activeGroup();
 }
 
-/** Switch the sidebar to another group and open its unified inbox. */
+/**
+ * A unified inbox only makes sense when it combines at least two accounts:
+ * for a group with a single account it would just repeat that account's
+ * inbox, so it is not offered then (the same applies to "All accounts").
+ */
+const hasUnified = (groupId) => accountsOf(groupId).length >= 2;
+
+/** Switch the sidebar to another group and show its start mailbox. */
 async function switchGroup(groupId) {
   state.settings = await guard(() => api.saveSettings({ activeGroup: groupId })) || state.settings;
   renderGroupSwitch();
-  await openUnified(activeGroup());
+  await openGroupStart(activeGroup());
+}
+
+/**
+ * Show the start mailbox of a group: its unified inbox if it has two or more
+ * accounts, otherwise the inbox of its only account, or nothing for an empty
+ * group.
+ */
+async function openGroupStart(groupId) {
+  const members = accountsOf(groupId);
+  if (hasUnified(groupId)) return openUnified(groupId);
+  const inbox = members[0] && inboxOf(members[0].id);
+  if (inbox) return openFolder(members[0].id, inbox);
+  // Empty group (or an account whose folders could not be loaded)
+  state.current = null;
+  state.messages = [];
+  state.total = 0;
+  state.selected = null;
+  $('#folder-title').textContent = groupId === 'all' ? t('welcome') : groupById(groupId)?.name || t('welcome');
+  renderSidebar();
+  renderList();
+  renderMessage();
+  return undefined;
 }
 
 /* --- Sidebar rendering ----------------------------------------------- */
@@ -208,8 +237,6 @@ function renderSidebar() {
   const groupId = activeGroup();
   const members = accountsOf(groupId);
 
-  // The unified inbox of the selected group (or of all accounts).
-  nav.append(sectionHead(t('mailboxes')));
   if (!members.length) {
     const p = document.createElement('p');
     p.className = 'hint sidebar-hint';
@@ -217,13 +244,18 @@ function renderSidebar() {
     nav.append(p);
     return;
   }
-  nav.append(sidebarItem({
-    iconName: 'unified',
-    text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
-    badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
-    active: state.current?.type === 'unified' && state.current.groupId === groupId,
-    onClick: () => openUnified(groupId)
-  }));
+  // The unified inbox of the selected group (or of all accounts) - only
+  // when it combines at least two accounts.
+  if (hasUnified(groupId)) {
+    nav.append(sectionHead(t('mailboxes')));
+    nav.append(sidebarItem({
+      iconName: 'unified',
+      text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
+      badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
+      active: state.current?.type === 'unified' && state.current.groupId === groupId,
+      onClick: () => openUnified(groupId)
+    }));
+  }
 
   // The member accounts with their folders
   for (const acc of members) {
@@ -599,11 +631,15 @@ function openAccountDialog(existing) {
     const p = P[key];
     const oauthSel = f('authType').value === 'oauth2';
     $('#pw-row', dlg).classList.toggle('hidden', oauthSel);
-    // Outlook.com / Microsoft 365 only allow browser sign-in - say so clearly.
-    const msOnly = p.oauthProvider === 'microsoft' && !p.auth.includes('password');
-    $('#auth-hint', dlg).textContent = oauthSel
-      ? (msOnly ? `${t('outlookOAuthOnly')} ${t('oauthHint')}` : t('oauthHint'))
-      : (key === 'icloud' || key === 'gmail' ? t('appPwHint') : (p.custom ? t('customHint') : ''));
+    // Microsoft hints: Exchange Online accepts only browser sign-in; for
+    // Outlook.com password sign-in is switched off and app passwords may
+    // no longer work, so browser sign-in is recommended.
+    let hint;
+    if (key === 'exchange') hint = `${t('exchangeOAuthOnly')} ${t('oauthHint')}`;
+    else if (key === 'outlook') hint = oauthSel ? `${t('outlookPwHint')} ${t('oauthHint')}` : `${t('outlookPwHint')} ${t('appPwHint')}`;
+    else if (oauthSel) hint = t('oauthHint');
+    else hint = key === 'icloud' || key === 'gmail' ? t('appPwHint') : (p.custom ? t('customHint') : '');
+    $('#auth-hint', dlg).textContent = hint;
     // Ask for the client ID right here instead of failing later.
     const needId = oauthSel && !clientIdOf(p.oauthProvider);
     $('#client-id-box', dlg).classList.toggle('hidden', !needId);
@@ -668,9 +704,11 @@ function openAccountDialog(existing) {
       if (!confirm(t('confirmRemove', { name: accountLabel(acc) }))) return;
       await guard(() => api.deleteAccount(acc.id));
       const shown = state.current?.accountId === acc.id || state.current?.accountIds?.includes(acc.id);
-      if (shown) { state.current = null; state.messages = []; state.selected = null; renderList(); renderMessage(); }
       dlg.close();
-      loadSidebar();
+      await loadSidebar();
+      // Leave a mailbox of the removed account, and a unified inbox that now
+      // has fewer than two accounts.
+      if (shown || (state.current?.type === 'unified' && !hasUnified(state.current.groupId))) await openGroupStart(activeGroup());
     };
   }
   $('#a-save', dlg).onclick = async () => {
@@ -720,8 +758,9 @@ function openAccountDialog(existing) {
       dlg.close();
       toast(t('accountReady'));
       await loadSidebar();
-      // The account may have joined or left the group that is shown.
-      if (state.current?.type === 'unified') await openUnified(state.current.groupId);
+      // The account may have joined or left the group that is shown, so the
+      // unified inbox may have appeared or disappeared.
+      if (!state.current || state.current.type === 'unified' || !hasUnified(activeGroup())) await openGroupStart(activeGroup());
     }
     else if (record.id && !existing) {
       // Keep the account so the user can fix the settings, but tell them.
@@ -809,7 +848,8 @@ function openGroupsDialog() {
     if (!ok) return;
     dlg.close();
     await loadSidebar();
-    if (state.current?.type === 'unified' || activeGroup() !== state.settings.activeGroup) await switchGroup(activeGroup());
+    // Group membership may have changed: show the start mailbox again.
+    await switchGroup(activeGroup());
   };
   render();
   dlg.showModal();
@@ -898,7 +938,10 @@ async function refreshAll() {
   await loadSidebar();
   if (state.current) {
     // Accounts may have been added to or removed from the shown group.
-    if (state.current.type === 'unified') state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
+    if (state.current.type === 'unified') {
+      if (!hasUnified(state.current.groupId)) { await openGroupStart(state.current.groupId); return; }
+      state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
+    }
     await loadMessages();
   }
   const after = totalUnread();
@@ -1007,7 +1050,7 @@ async function init() {
 
   await loadSidebar();
   // Start with the unified inbox of the last selected group.
-  if (state.accounts.length) openUnified(activeGroup());
+  if (state.accounts.length) openGroupStart(activeGroup());
   else openAccountDialog();
   scheduleChecks();
 }

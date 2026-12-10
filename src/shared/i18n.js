@@ -86,7 +86,8 @@
       signInAgain: "Sign in again",
       needClientId: "Sign-in via browser requires the client ID of your own app registration (saved in the settings):",
       setupGuide: "Setup guide",
-      outlookOAuthOnly: "Microsoft no longer accepts passwords or app passwords for Outlook.com and Microsoft 365 – sign-in only works via the browser.",
+      outlookPwHint: "Microsoft has switched off password sign-in for Outlook.com; app passwords may no longer work either. Browser sign-in is recommended.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online no longer accepts passwords for IMAP – sign-in only works via the browser.",
       reauthNeeded: "The sign-in for “{name}” has expired. Please sign in again."
     },
 
@@ -152,7 +153,8 @@
       signInAgain: "Erneut anmelden",
       needClientId: "Die Anmeldung im Browser benötigt die Client-ID Ihrer eigenen App-Registrierung (wird in den Einstellungen gespeichert):",
       setupGuide: "Anleitung",
-      outlookOAuthOnly: "Microsoft akzeptiert für Outlook.com und Microsoft 365 keine Passwörter oder App-Passwörter mehr – die Anmeldung funktioniert nur im Browser.",
+      outlookPwHint: "Microsoft hat die Anmeldung mit Passwort für Outlook.com abgeschaltet; auch App-Passwörter funktionieren möglicherweise nicht mehr. Empfohlen wird die Anmeldung im Browser.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online akzeptiert für IMAP keine Passwörter mehr – die Anmeldung funktioniert nur im Browser.",
       reauthNeeded: "Die Anmeldung für „{name}“ ist abgelaufen. Bitte melden Sie sich erneut an."
     },
 
@@ -218,7 +220,8 @@
       signInAgain: "Log ind igen",
       needClientId: "Login via browser kræver klient-id’et fra din egen app-registrering (gemmes i indstillingerne):",
       setupGuide: "Vejledning",
-      outlookOAuthOnly: "Microsoft accepterer ikke længere adgangskoder eller app-adgangskoder til Outlook.com og Microsoft 365 – login virker kun via browseren.",
+      outlookPwHint: "Microsoft har slået login med adgangskode fra for Outlook.com; app-adgangskoder virker muligvis heller ikke længere. Login via browseren anbefales.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online accepterer ikke længere adgangskoder til IMAP – login virker kun via browseren.",
       reauthNeeded: "Login for “{name}” er udløbet. Log ind igen."
     },
 
@@ -284,7 +287,8 @@
       signInAgain: "Se reconnecter",
       needClientId: "La connexion via navigateur nécessite l’ID client de votre propre enregistrement d’application (enregistré dans les réglages) :",
       setupGuide: "Guide de configuration",
-      outlookOAuthOnly: "Microsoft n’accepte plus les mots de passe ni les mots de passe d’application pour Outlook.com et Microsoft 365 – la connexion ne fonctionne que via le navigateur.",
+      outlookPwHint: "Microsoft a désactivé la connexion par mot de passe pour Outlook.com ; les mots de passe d’application ne fonctionnent peut-être plus non plus. La connexion via le navigateur est recommandée.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online n’accepte plus les mots de passe pour IMAP – la connexion ne fonctionne que via le navigateur.",
       reauthNeeded: "La connexion pour « {name} » a expiré. Veuillez vous reconnecter."
     },
 
@@ -350,7 +354,8 @@
       signInAgain: "Sínigh isteach arís",
       needClientId: "Teastaíonn aitheantas cliaint do chlárú feidhmchláir féin chun síniú isteach le brabhsálaí (sábháiltear sna socruithe é):",
       setupGuide: "Treoir shocraithe",
-      outlookOAuthOnly: "Ní ghlacann Microsoft le pasfhocail ná le pasfhocail aipe a thuilleadh do Outlook.com agus Microsoft 365 – ní oibríonn síniú isteach ach tríd an mbrabhsálaí.",
+      outlookPwHint: "Tá síniú isteach le pasfhocal múchta ag Microsoft do Outlook.com; b’fhéidir nach n-oibreoidh pasfhocail aipe ach oiread. Moltar síniú isteach tríd an mbrabhsálaí.",
+      exchangeOAuthOnly: "Ní ghlacann Microsoft 365 / Exchange Online le pasfhocail do IMAP a thuilleadh – ní oibríonn síniú isteach ach tríd an mbrabhsálaí.",
       reauthNeeded: "Tá an síniú isteach do “{name}” imithe in éag. Sínigh isteach arís."
     },
 
@@ -416,7 +421,8 @@
       signInAgain: "Accedi di nuovo",
       needClientId: "L’accesso tramite browser richiede l’ID client della tua registrazione dell’applicazione (salvato nelle impostazioni):",
       setupGuide: "Guida alla configurazione",
-      outlookOAuthOnly: "Microsoft non accetta più password o password per app per Outlook.com e Microsoft 365 – l’accesso funziona solo tramite browser.",
+      outlookPwHint: "Microsoft ha disattivato l’accesso con password per Outlook.com; anche le password per app potrebbero non funzionare più. Si consiglia l’accesso tramite browser.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online non accetta più password per IMAP – l’accesso funziona solo tramite browser.",
       reauthNeeded: "L’accesso per «{name}» è scaduto. Accedi di nuovo."
     },
 
@@ -482,7 +488,8 @@
       signInAgain: "Opnieuw aanmelden",
       needClientId: "Aanmelden via browser vereist de client-ID van je eigen app-registratie (wordt opgeslagen in de instellingen):",
       setupGuide: "Handleiding",
-      outlookOAuthOnly: "Microsoft accepteert geen wachtwoorden of app-wachtwoorden meer voor Outlook.com en Microsoft 365 – aanmelden werkt alleen via de browser.",
+      outlookPwHint: "Microsoft heeft aanmelden met wachtwoord voor Outlook.com uitgeschakeld; app-wachtwoorden werken mogelijk ook niet meer. Aanmelden via de browser wordt aanbevolen.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online accepteert geen wachtwoorden meer voor IMAP – aanmelden werkt alleen via de browser.",
       reauthNeeded: "De aanmelding voor ‘{name}’ is verlopen. Meld je opnieuw aan."
     },
 
@@ -548,7 +555,8 @@
       signInAgain: "Logg på igjen",
       needClientId: "Pålogging med nettleser krever klient-ID-en fra din egen app-registrering (lagres i innstillingene):",
       setupGuide: "Veiledning",
-      outlookOAuthOnly: "Microsoft godtar ikke lenger passord eller app-passord for Outlook.com og Microsoft 365 – pålogging fungerer bare via nettleseren.",
+      outlookPwHint: "Microsoft har slått av pålogging med passord for Outlook.com; app-passord fungerer kanskje heller ikke lenger. Pålogging via nettleseren anbefales.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online godtar ikke lenger passord for IMAP – pålogging fungerer bare via nettleseren.",
       reauthNeeded: "Påloggingen for «{name}» er utløpt. Logg på igjen."
     },
 
@@ -614,7 +622,8 @@
       signInAgain: "Iniciar sessão novamente",
       needClientId: "O início de sessão no navegador requer o ID de cliente do seu próprio registo de aplicação (guardado nas definições):",
       setupGuide: "Guia de configuração",
-      outlookOAuthOnly: "A Microsoft já não aceita palavras-passe nem palavras-passe de aplicação para Outlook.com e Microsoft 365 – o início de sessão só funciona no navegador.",
+      outlookPwHint: "A Microsoft desativou o início de sessão com palavra-passe no Outlook.com; as palavras-passe de aplicação também poderão já não funcionar. Recomenda-se o início de sessão no navegador.",
+      exchangeOAuthOnly: "O Microsoft 365 / Exchange Online já não aceita palavras-passe para IMAP – o início de sessão só funciona no navegador.",
       reauthNeeded: "A sessão de «{name}» expirou. Inicie sessão novamente."
     },
 
@@ -680,7 +689,8 @@
       signInAgain: "Logga in igen",
       needClientId: "Inloggning via webbläsare kräver klient-ID:t från din egen appregistrering (sparas i inställningarna):",
       setupGuide: "Instruktioner",
-      outlookOAuthOnly: "Microsoft godtar inte längre lösenord eller applösenord för Outlook.com och Microsoft 365 – inloggning fungerar bara via webbläsaren.",
+      outlookPwHint: "Microsoft har stängt av inloggning med lösenord för Outlook.com; applösenord kanske inte heller fungerar längre. Inloggning via webbläsaren rekommenderas.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online godtar inte längre lösenord för IMAP – inloggning fungerar bara via webbläsaren.",
       reauthNeeded: "Inloggningen för ”{name}” har gått ut. Logga in igen."
     },
 
@@ -746,7 +756,8 @@
       signInAgain: "Volver a iniciar sesión",
       needClientId: "El inicio de sesión en el navegador requiere el ID de cliente de tu propio registro de aplicación (se guarda en los ajustes):",
       setupGuide: "Guía de configuración",
-      outlookOAuthOnly: "Microsoft ya no acepta contraseñas ni contraseñas de aplicación para Outlook.com y Microsoft 365: el inicio de sesión solo funciona en el navegador.",
+      outlookPwHint: "Microsoft ha desactivado el inicio de sesión con contraseña en Outlook.com; es posible que las contraseñas de aplicación tampoco funcionen ya. Se recomienda iniciar sesión en el navegador.",
+      exchangeOAuthOnly: "Microsoft 365 / Exchange Online ya no acepta contraseñas para IMAP: el inicio de sesión solo funciona en el navegador.",
       reauthNeeded: "La sesión de «{name}» ha caducado. Vuelve a iniciar sesión."
     },
 
@@ -812,7 +823,8 @@
       signInAgain: "Mewngofnodi eto",
       needClientId: "Mae mewngofnodi drwy’r porwr angen ID cleient eich cofrestriad rhaglen eich hun (caiff ei gadw yn y gosodiadau):",
       setupGuide: "Canllaw gosod",
-      outlookOAuthOnly: "Nid yw Microsoft bellach yn derbyn cyfrineiriau na chyfrineiriau ap ar gyfer Outlook.com a Microsoft 365 – dim ond drwy’r porwr y mae mewngofnodi’n gweithio.",
+      outlookPwHint: "Mae Microsoft wedi diffodd mewngofnodi â chyfrinair ar gyfer Outlook.com; efallai na fydd cyfrineiriau ap yn gweithio chwaith. Argymhellir mewngofnodi drwy’r porwr.",
+      exchangeOAuthOnly: "Nid yw Microsoft 365 / Exchange Online bellach yn derbyn cyfrineiriau ar gyfer IMAP – dim ond drwy’r porwr y mae mewngofnodi’n gweithio.",
       reauthNeeded: "Mae’r mewngofnodi ar gyfer “{name}” wedi dod i ben. Mewngofnodwch eto."
     }
   };
