@@ -31,6 +31,9 @@ const DEFAULTS = {
     groups: [],
     activeGroup: 'all',       // group shown in the sidebar ('all' = all accounts)
     loadRemoteImages: false,  // privacy: block tracking pixels by default
+    // Remove tracking pixels and tracking parameters of links even when
+    // remote images are loaded (see renderer/render.js).
+    trackingProtection: true,
     checkInterval: 5,         // minutes between automatic mail checks
     // Own OAuth2 client registrations (optional). Release builds contain
     // built-in ids (see oauth.js); ids entered here take precedence.
@@ -184,7 +187,78 @@ function saveSettings(settings) {
   return data.settings;
 }
 
+/* ------------------------------------------------------------------ */
+/* Backup and restore                                                  */
+/* ------------------------------------------------------------------ */
+
+/** Identifies MailSpace backup files. */
+const BACKUP_FORMAT = 'mailspace-backup';
+
+/**
+ * Settings and accounts as a portable object, e.g. for a new computer.
+ * Contains NO passwords, tokens or other secrets: `secret` is dropped from
+ * every account and the Google client "secret" from the settings. After a
+ * restore, each account needs its password or a new sign-in once.
+ * @param {string} version program version written into the file
+ */
+function exportBackup(version) {
+  const data = load();
+  const settings = structuredClone(data.settings);
+  if (settings.oauth) settings.oauth.googleClientSecret = '';
+  return {
+    format: BACKUP_FORMAT,
+    version: 1,
+    app: version,
+    created: new Date().toISOString(),
+    settings,
+    accounts: data.accounts.map(({ secret, hasSecret, ...rest }) => structuredClone(rest))
+  };
+}
+
+/**
+ * Restore a backup created by {@link exportBackup}.
+ *  - Settings are taken over; the own Google client secret stays as it is.
+ *  - Accounts are added unless an account with the same id or the same
+ *    address and incoming server exists already. They keep their ids, so
+ *    group memberships stay intact. Secrets are never part of a backup.
+ * @returns {{accounts:number, skipped:number}}
+ */
+function importBackup(backup) {
+  if (!backup || backup.format !== BACKUP_FORMAT || !Array.isArray(backup.accounts) || typeof backup.settings !== 'object') {
+    throw Object.assign(new Error('This file is not a MailSpace backup.'), { code: 'NO_BACKUP' });
+  }
+  const data = load();
+  const keep = data.settings.oauth?.googleClientSecret || '';
+  data.settings = {
+    ...structuredClone(DEFAULTS.settings),
+    ...data.settings,
+    ...backup.settings,
+    oauth: { ...DEFAULTS.settings.oauth, ...data.settings.oauth, ...(backup.settings.oauth || {}) }
+  };
+  if (!backup.settings.oauth?.googleClientSecret) data.settings.oauth.googleClientSecret = keep;
+  const key = (a) => `${a.email}|${a.incoming?.host || ''}|${a.api || ''}`.toLowerCase();
+  const ids = new Set(data.accounts.map((a) => a.id));
+  const known = new Set(data.accounts.map(key));
+  let accounts = 0;
+  let skipped = 0;
+  for (const raw of backup.accounts) {
+    if (!raw || typeof raw !== 'object' || !raw.email) { skipped++; continue; }
+    const { secret, hasSecret, ...acc } = raw;
+    if (!acc.id || ids.has(acc.id) || known.has(key(acc))) { skipped++; continue; }
+    data.accounts.push({ ...acc, secret: '', restored: true });
+    ids.add(acc.id);
+    known.add(key(acc));
+    accounts++;
+  }
+  // Groups that no longer exist are removed from the accounts.
+  const groups = new Set((data.settings.groups || []).map((g) => g.id));
+  for (const a of data.accounts) if (a.groupId && !groups.has(a.groupId)) a.groupId = null;
+  save();
+  return { accounts, skipped };
+}
+
 module.exports = {
+  exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, encryptSecret, decryptSecret,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()

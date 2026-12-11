@@ -68,8 +68,7 @@ function createWindow() {
 
   // Never navigate the app window away; open web links in the browser.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url);
-    else if (/^mailto:/i.test(url)) openMailto(url);
+    openLink(url, mainWindow);
     return { action: 'deny' };
   });
   mainWindow.webContents.on('will-navigate', (e, url) => {
@@ -140,16 +139,131 @@ async function showSignInDiagnostics(err, api) {
   if (response === 0) clipboard.writeText(text);
 }
 
-function handle(channel, fn) {
-  ipcMain.handle(channel, async (_event, ...args) => {
+function handle(channel, fn, withEvent = false) {
+  ipcMain.handle(channel, async (event, ...args) => {
     try {
-      return { ok: true, data: await fn(...args) };
+      // withEvent: the handler gets the IPC event first (to find the window).
+      return { ok: true, data: await (withEvent ? fn(event, ...args) : fn(...args)) };
     } catch (err) {
       // `code` lets the renderer show a translated, more helpful message.
       return { ok: false, error: err?.message || String(err), code: err?.code || '' };
     }
   });
 }
+
+/* ------------------------------------------------------------------ */
+/* Links, printing and message windows                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Open a link clicked in a message: web links in the browser, mailto: in
+ * the composer. Links that render.js found suspicious arrive as
+ * "mailspace-warn:?reason=…&shown=…&url=…" and are only opened after the
+ * user confirmed a warning that names the real destination.
+ */
+async function openLink(url, parent) {
+  if (/^mailto:/i.test(url)) return openMailto(url);
+  if (/^https?:/i.test(url)) return shell.openExternal(url);
+  if (!/^mailspace-warn:/i.test(url)) return undefined;
+  const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+  const target = q.get('url') || '';
+  let host = '';
+  try { host = new URL(target).hostname; } catch { return undefined; }
+  if (!/^https?:/i.test(target)) return undefined;
+  const t = translator();
+  const reason = q.get('reason');
+  const text = reason === 'mismatch' ? t('linkWarnMismatch', { shown: q.get('shown') || '', host })
+    : reason === 'punycode' ? t('linkWarnPunycode', { host }) : t('linkWarnIp', { host });
+  const { response } = await dialog.showMessageBox(parent, {
+    type: 'warning',
+    message: t('linkWarnTitle'),
+    detail: `${text}\n\n${target}`,
+    buttons: [t('cancel'), t('openLink')],
+    defaultId: 0,
+    cancelId: 0
+  });
+  if (response === 1) shell.openExternal(target);
+  return undefined;
+}
+
+/** Countries that print on US Letter instead of A4. */
+const LETTER_COUNTRIES = new Set(['US', 'CA', 'MX', 'PH', 'CO', 'CL', 'VE', 'GT', 'PR']);
+
+/**
+ * Print a message page built by the renderer (render.js → printDocument)
+ * or save it as PDF. The page is rendered in a hidden window without
+ * JavaScript; its own Content-Security-Policy blocks remote content unless
+ * the user loaded remote images for this message.
+ * @param {'print'|'pdf'} mode
+ * @returns {Promise<boolean>} false when the user cancelled
+ */
+async function printPage(html, mode, title, parent) {
+  const dir = freshTempDir();
+  const file = path.join(dir, 'message.html');
+  fs.writeFileSync(file, String(html), { mode: 0o600 });
+  const win = new BrowserWindow({
+    show: false,
+    webPreferences: { sandbox: true, javascript: false, contextIsolation: true, nodeIntegration: false }
+  });
+  try {
+    await win.loadFile(file);
+    if (mode === 'pdf') {
+      const name = String(title || 'message').replace(/[\\/:*?"<>|\r\n]+/g, '_').slice(0, 100).trim() || 'message';
+      const { canceled, filePath } = await dialog.showSaveDialog(parent, {
+        defaultPath: path.join(app.getPath('documents'), `${name}.pdf`),
+        filters: [{ name: 'PDF', extensions: ['pdf'] }]
+      });
+      if (canceled || !filePath) return false;
+      const data = await win.webContents.printToPDF({
+        pageSize: LETTER_COUNTRIES.has(app.getLocaleCountryCode()) ? 'Letter' : 'A4',
+        printBackground: true
+      });
+      fs.writeFileSync(filePath, data);
+      return true;
+    }
+    // The system's print dialog; it also offers saving as PDF on macOS.
+    return await new Promise((resolve) => {
+      win.webContents.print({ printBackground: true }, (ok) => resolve(ok));
+    });
+  } finally {
+    win.destroy();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Windows that show a single message (see message.html). */
+const messageWindows = new Set();
+
+/** Open a message in a window of its own. */
+function openMessageWindow(accountId, folder, uid) {
+  const win = new BrowserWindow({
+    width: 900,
+    height: 820,
+    minWidth: 480,
+    minHeight: 360,
+    title: 'MailSpace',
+    icon: path.join(__dirname, '..', 'renderer', 'icon.png'),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  messageWindows.add(win);
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'message.html'), {
+    // uid as JSON: IMAP/POP3 use numbers, Graph/Gmail strings.
+    query: { account: String(accountId), folder: String(folder), uid: JSON.stringify(uid) }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => { openLink(url, win); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); openLink(url, win); } });
+  // The message may have been read, deleted or answered: refresh the list.
+  win.on('closed', () => { messageWindows.delete(win); toWindow('mail:changed', { accountId }); });
+}
+
+/** Window that sent an IPC request (for dialogs), else the main window. */
+const senderWindow = (event) => BrowserWindow.fromWebContents(event.sender) || mainWindow;
 
 /** Show a PDF in its own window with Chromium's built-in PDF viewer. */
 function showPdf(file, title) {
@@ -280,6 +394,43 @@ function registerIpc() {
   handle('mail:renameFolder', (id, folder, name) => mail.renameFolder(id, folder, name));
   handle('mail:deleteFolder', (id, folder) => mail.deleteFolder(id, folder));
 
+  // Print / PDF, separate message windows
+  handle('mail:print', (event, html, mode, title) => printPage(html, mode === 'pdf' ? 'pdf' : 'print', title, senderWindow(event)), true);
+  handle('window:openMessage', (id, folder, uid) => openMessageWindow(id, folder, uid));
+  // Reply/forward from a message window: the composer is in the main window.
+  handle('window:compose', (kind, id, folder, uid) => {
+    tray.showWindow();
+    toWindow('composeFor', { kind, accountId: id, folder, uid });
+  });
+
+  // Backup and restore of settings and accounts (never passwords).
+  handle('backup:export', async (event) => {
+    const day = new Date().toISOString().slice(0, 10);
+    const { canceled, filePath } = await dialog.showSaveDialog(senderWindow(event), {
+      defaultPath: path.join(app.getPath('documents'), `MailSpace-${day}.mailspace.json`),
+      filters: [{ name: 'MailSpace', extensions: ['json'] }]
+    });
+    if (canceled || !filePath) return false;
+    fs.writeFileSync(filePath, JSON.stringify(store.exportBackup(app.getVersion()), null, 2), { mode: 0o600 });
+    return true;
+  }, true);
+  handle('backup:import', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow(event), {
+      properties: ['openFile'],
+      filters: [{ name: 'MailSpace', extensions: ['json'] }]
+    });
+    if (canceled || !filePaths[0]) return null;
+    let backup;
+    try { backup = JSON.parse(fs.readFileSync(filePaths[0], 'utf8')); } catch { backup = null; }
+    const result = store.importBackup(backup);
+    const settings = store.getSettings();
+    nativeTheme.themeSource = settings.theme;
+    buildMenu();
+    tray.refresh(settings.showTray !== false, translator());
+    watcher.sync();
+    return result;
+  }, true);
+
   // Send later / snooze
   handle('schedule:send', (id, message, at) => scheduler.scheduleSend(id, message, at));
   handle('schedule:snooze', (id, folder, uid, at, info) => scheduler.snooze(id, folder, uid, at, info));
@@ -358,7 +509,12 @@ function registerIpc() {
 
 /** Native application menu with the usual mail shortcuts (Thunderbird-like). */
 function buildMenu() {
-  const send = (cmd) => () => toWindow('menu', cmd);
+  // Commands go to the focused message window if there is one (it handles
+  // print, reply, ...), otherwise to the main window.
+  const send = (cmd) => (_item, win) => {
+    if (win && messageWindows.has(win)) win.webContents.send('menu', cmd);
+    else toWindow('menu', cmd);
+  };
   const isMac = process.platform === 'darwin';
   const t = translator();
   const template = [
@@ -371,9 +527,15 @@ function buildMenu() {
       { label: t('importExport'), submenu: [
         { label: t('importThunderbird') + '…', click: send('importThunderbird') },
         { label: t('importMessages') + '…', click: send('importMessages') },
-        { label: t('exportFolder') + '…', click: send('exportFolder') }
+        { label: t('exportFolder') + '…', click: send('exportFolder') },
+        { type: 'separator' },
+        { label: t('backup') + '…', click: send('backup') },
+        { label: t('restore') + '…', click: send('restore') }
       ] },
       { label: t('scheduled') + '…', click: send('scheduled') },
+      { type: 'separator' },
+      { label: t('print'), accelerator: 'CmdOrCtrl+P', click: send('print') },
+      { label: t('savePdf'), accelerator: 'CmdOrCtrl+Shift+P', click: send('savePdf') },
       { type: 'separator' },
       { label: t('settings') + '…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { type: 'separator' },
@@ -385,6 +547,7 @@ function buildMenu() {
       { label: t('reply'), accelerator: 'CmdOrCtrl+R', click: send('reply') },
       { label: t('replyAll'), accelerator: 'CmdOrCtrl+Shift+R', click: send('replyAll') },
       { label: t('forward'), accelerator: 'CmdOrCtrl+L', click: send('forward') },
+      { label: t('openInWindow'), click: send('openWindow') },
       { type: 'separator' },
       { label: t('toggleFlag'), click: send('flag') },
       { label: t('markUnread'), click: send('unread') },
@@ -429,7 +592,44 @@ if (!app.requestSingleInstanceLock()) {
 
     // Push: IMAP IDLE tells the window about new messages immediately.
     watcher.init((event) => toWindow('mail:changed', event));
-    // Send later / snooze.
+    // Print / PDF, separate message windows
+  handle('mail:print', (event, html, mode, title) => printPage(html, mode === 'pdf' ? 'pdf' : 'print', title, senderWindow(event)), true);
+  handle('window:openMessage', (id, folder, uid) => openMessageWindow(id, folder, uid));
+  // Reply/forward from a message window: the composer is in the main window.
+  handle('window:compose', (kind, id, folder, uid) => {
+    tray.showWindow();
+    toWindow('composeFor', { kind, accountId: id, folder, uid });
+  });
+
+  // Backup and restore of settings and accounts (never passwords).
+  handle('backup:export', async (event) => {
+    const day = new Date().toISOString().slice(0, 10);
+    const { canceled, filePath } = await dialog.showSaveDialog(senderWindow(event), {
+      defaultPath: path.join(app.getPath('documents'), `MailSpace-${day}.mailspace.json`),
+      filters: [{ name: 'MailSpace', extensions: ['json'] }]
+    });
+    if (canceled || !filePath) return false;
+    fs.writeFileSync(filePath, JSON.stringify(store.exportBackup(app.getVersion()), null, 2), { mode: 0o600 });
+    return true;
+  });
+  handle('backup:import', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow(event), {
+      properties: ['openFile'],
+      filters: [{ name: 'MailSpace', extensions: ['json'] }]
+    });
+    if (canceled || !filePaths[0]) return null;
+    let backup;
+    try { backup = JSON.parse(fs.readFileSync(filePaths[0], 'utf8')); } catch { backup = null; }
+    const result = store.importBackup(backup);
+    const settings = store.getSettings();
+    nativeTheme.themeSource = settings.theme;
+    buildMenu();
+    tray.refresh(settings.showTray !== false, translator());
+    watcher.sync();
+    return result;
+  });
+
+  // Send later / snooze.
     scheduler.init((event) => {
       toWindow('scheduled', event);
       if (event.type === 'returned' || event.type === 'sent') toWindow('mail:changed', { accountId: event.accountId });

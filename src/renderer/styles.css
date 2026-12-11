@@ -222,3 +222,24 @@ dialog.compose .modal-body { max-height: 78vh; }
 table.keys { border-collapse: collapse; width: 100%; }
 table.keys td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
 kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 1px 6px; background: var(--bg-list); }
+
+/* 2.1.0: sender verification, tracking protection, print buttons */
+.from-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.sender-check { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; padding: 1px 8px 1px 5px; border-radius: 10px; cursor: default; }
+.sender-check .icon { width: 14px; height: 14px; }
+.sender-check.pass { background: #e3f4e8; color: #11632e; }
+.sender-check.fail { background: #fde7e9; color: #9b1020; }
+.sender-spoof { margin-top: 6px; font-size: 13px; color: #9b1020; display: flex; gap: 6px; align-items: center; }
+.sender-spoof .icon { width: 16px; height: 16px; flex: none; }
+.privacy-note { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted, #667); padding: 4px 18px; border-bottom: 1px solid var(--border); }
+.privacy-note .icon { width: 14px; height: 14px; flex: none; }
+.privacy-note.warn { color: #9b1020; }
+@media (prefers-color-scheme: dark) {
+  .sender-check.pass { background: #173d25; color: #9be3b1; }
+  .sender-check.fail { background: #4a1820; color: #ffb3bd; }
+  .sender-spoof, .privacy-note.warn { color: #ff9aa8; }
+}
+.toolbar .spacer { flex: 1; }
+/* Separate message window (message.html) */
+body.message-window #reader { height: 100vh; }
+body.darwin.message-window .toolbar { padding-top: 8px; -webkit-app-region: no-drag; }

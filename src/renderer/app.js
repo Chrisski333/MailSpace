@@ -90,7 +90,7 @@ function toast(msg, isError = false) {
  * Error codes from the main process that have a translated, more helpful
  * explanation (see explain() in src/main/mail.js).
  */
-const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled' };
+const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled', NO_BACKUP: 'noBackup' };
 
 /** Text to show for an error: the translated explanation if there is one. */
 const errorText = (err) => {
@@ -161,11 +161,16 @@ function sortedFolders(accountId) {
 async function loadSidebar() {
   state.accounts = await api.listAccounts();
   await Promise.all(state.accounts.map(async (a) => {
+    // Accounts restored from a backup have no password/sign-in yet.
+    if (needsSecret(a)) { state.folders[a.id] = []; return; }
     state.folders[a.id] = await api.folders(a.id).catch((e) => { toast(`${accountLabel(a)}: ${errorText(e)}`, true); return []; });
   }));
   renderGroupSwitch();
   renderSidebar();
 }
+
+/** Restored from a backup, still without password or sign-in. */
+const needsSecret = (a) => !!a.restored && !a.hasSecret;
 
 /* --- Groups ----------------------------------------------------------- */
 
@@ -328,6 +333,9 @@ function renderSidebar() {
     head.addEventListener('contextmenu', (e) => accountMenu(e, acc));
     block.append(head);
     nav.append(block);
+    if (needsSecret(acc)) {
+      block.append(sidebarItem({ iconName: 'key', text: t('completeAccount'), onClick: () => openAccountDialog(acc) }));
+    }
     for (const f of sortedFolders(acc.id)) {
       const item = sidebarItem({
         iconName: ROLE_ICONS[f.role] || 'folder',
@@ -542,6 +550,7 @@ function renderList() {
       <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${row.flagged ? icon('flag', 'flag-mark') : ''}</div>
       ${showAccount ? `<div class="account-tag">${esc(accountLabel(accountById(m.accountId)))}</div>` : ''}`;
     li.onclick = (e) => clickRow(row, index, e);
+    li.ondblclick = () => openMessageWindow(row.latest);
     // Drag messages onto a folder in the sidebar.
     li.draggable = true;
     li.addEventListener('dragstart', (e) => {
@@ -692,23 +701,15 @@ function renderMessage() {
   fillMoveSelect($('#move-target'), accountId, folder);
   renderThreadPanel(m);
 
-  // Body: sanitised HTML or plain text, inside the sandboxed iframe.
-  let html;
-  let hasRemote = false;
-  if (m.html) {
-    html = DOMPurify.sanitize(m.html, { WHOLE_DOCUMENT: true, FORBID_TAGS: ['form', 'input', 'button'] });
-    hasRemote = /(src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?https?:/i.test(html);
-  } else {
-    html = `<pre style="white-space:pre-wrap;font-family:inherit">${esc(m.text)}</pre>`;
-  }
-  const imgSrc = state.remoteAllowed ? 'data: https: http:' : 'data:';
-  const csp = `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline' ${state.remoteAllowed ? 'https:' : ''}; font-src data:`;
-  $('#msg-body').srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">
-    <meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">
-    <style>body{font-family:system-ui,sans-serif;font-size:14px;color:#111;margin:16px;word-wrap:break-word}img{max-width:100%;height:auto}a{color:#0066cc}
-    blockquote{margin:0 0 0 4px;padding-left:10px;border-left:3px solid #9bb7e0;color:#334}</style>
-    </head><body>${html}</body></html>`;
-  $('#remote-banner').classList.toggle('hidden', !hasRemote || state.remoteAllowed);
+  renderSenderCheck(m);
+
+  // Body: sanitised HTML or plain text, inside the sandboxed iframe, with
+  // tracking pixels and link trackers removed and suspicious links marked
+  // (render.js).
+  const body = MailRender.body(m, { remoteAllowed: state.remoteAllowed, protect: protectOn() });
+  $('#msg-body').srcdoc = body.html;
+  $('#remote-banner').classList.toggle('hidden', !body.hasRemote || state.remoteAllowed);
+  renderPrivacyNote(body);
 
   // Attachments: images and PDFs can be previewed, everything can be saved.
   const box = $('#msg-attachments');
@@ -725,6 +726,37 @@ function renderMessage() {
     box.append(chip);
   }
   return undefined;
+}
+
+/** Is tracking protection switched on (default: yes)? */
+const protectOn = () => state.settings.trackingProtection !== false;
+
+/**
+ * Sender verification next to the sender (SPF/DKIM/DMARC as found by the
+ * user's provider) and a warning when the display name contains another
+ * address than the real sender.
+ */
+function renderSenderCheck(m) {
+  const info = MailRender.senderInfo(m, t);
+  const badge = $('#msg-check');
+  badge.className = `sender-check ${info.badge}` + (info.badge ? '' : ' hidden');
+  badge.innerHTML = info.badge ? `${icon(info.badge === 'pass' ? 'verified' : 'warning')}<span>${esc(info.badgeText)}</span>` : '';
+  badge.title = info.badgeTitle;
+  const spoof = $('#msg-spoof');
+  spoof.classList.toggle('hidden', !info.spoof);
+  spoof.innerHTML = info.spoof ? `${icon('warning')}<span>${esc(t('senderSpoof'))}</span>` : '';
+}
+
+/** One line about removed trackers, cleaned and suspicious links. */
+function renderPrivacyNote(body) {
+  const parts = [];
+  if (body.warnings) parts.push(t('suspiciousLinks', { n: body.warnings }));
+  if (body.trackers) parts.push(t('trackersBlocked', { n: body.trackers }));
+  if (body.cleaned) parts.push(t('linksCleaned', { n: body.cleaned }));
+  const note = $('#msg-privacy');
+  note.classList.toggle('hidden', !parts.length);
+  note.classList.toggle('warn', !!body.warnings);
+  note.innerHTML = parts.length ? `${icon(body.warnings ? 'warning' : 'shield')}<span>${esc(parts.join(' · '))}</span>` : '';
 }
 
 /** Fill a "Move to …" selector with the folders of an account. */
@@ -808,6 +840,8 @@ async function messageAction(act) {
     case 'importThunderbird': return importThunderbird();
     case 'importMessages': return state.current?.type === 'folder' ? importMessagesInto(state.current.accountId, state.current.folder) : toast(t('chooseFolderFirst'), true);
     case 'exportFolder': return state.current?.type === 'folder' ? exportFolder(state.current.accountId, state.current.folder, state.current.name) : toast(t('chooseFolderFirst'), true);
+    case 'backup': return backupSettings();
+    case 'restore': return restoreSettings();
     case 'toggleThreads':
       state.settings = await guard(() => api.saveSettings({ conversationView: !threadsOn() })) || state.settings;
       toast(threadsOn() ? t('conversationOn') : t('conversationOff'));
@@ -822,6 +856,9 @@ async function messageAction(act) {
     case 'replyAll': return m && openCompose(replyDraft(m, true));
     case 'forward': return m && openCompose(forwardDraft(m));
     case 'editDraft': return m && editDraft(m);
+    case 'print': return m && printMessage(m, 'print');
+    case 'savePdf': return m && printMessage(m, 'pdf');
+    case 'openWindow': return m && openMessageWindow(m.summary);
     case 'flag': {
       const value = !list.every((x) => x.flagged);
       for (const x of list) { x.flagged = value; await guard(() => api.setFlags(x.accountId, x.folder, x.uid, { flagged: value })); }
@@ -861,6 +898,64 @@ async function messageAction(act) {
     case 'snooze': return snoozeMessages(list);
     default: return undefined;
   }
+}
+
+/**
+ * Print a message or save it as PDF. The page is built here (header and
+ * sanitised body, see render.js) and rendered by the main process.
+ * @param {'print'|'pdf'} mode
+ */
+async function printMessage(m, mode) {
+  const html = MailRender.printDocument(m, {
+    remoteAllowed: state.remoteAllowed, protect: protectOn(), t, fmtAddrs, fmtDate: fmtLong, lang: document.documentElement.lang
+  });
+  const done = await guard(() => api.printMessage(html, mode, m.subject || t('noSubject')));
+  if (done && mode === 'pdf') toast(t('pdfSaved'));
+}
+
+/** "More" button of the reading pane: print, PDF, own window. */
+function moreMenu(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  contextMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom + 4 }, [
+    { icon: 'print', label: t('print'), action: () => messageAction('print') },
+    { icon: 'pdf', label: t('savePdf'), action: () => messageAction('savePdf') },
+    '-',
+    { icon: 'window', label: t('openInWindow'), action: () => messageAction('openWindow') }
+  ]);
+}
+
+/** Open a message in a window of its own (double-click, Enter). */
+function openMessageWindow(summary) {
+  guard(() => api.openMessageWindow(summary.accountId, summary.folder, summary.uid));
+}
+
+/**
+ * Reply/forward requested by a message window: the composer lives in this
+ * window, so the message is fetched again here.
+ */
+async function composeFor({ kind, accountId, folder, uid }) {
+  const msg = await guard(() => api.get(accountId, folder, uid, { markSeen: false }));
+  if (!msg) return;
+  const m = { ...msg, summary: { accountId, folder, uid } };
+  if (kind === 'forward') openCompose(forwardDraft(m));
+  else openCompose(replyDraft(m, kind === 'replyAll'));
+}
+
+/** Save settings, accounts and groups to a file (no passwords). */
+async function backupSettings() {
+  if (await guard(() => api.backup())) toast(t('backupSaved'));
+}
+
+/** Restore a backup; restored accounts need their password / sign-in. */
+async function restoreSettings() {
+  const res = await guard(() => api.restore());
+  if (!res) return;
+  state.settings = await api.getSettings();
+  applyLanguage();
+  await loadSidebar();
+  renderGroupSwitch();
+  toast(t('backupRestored', { n: res.accounts }));
+  if (state.accounts.length && !state.current) await openGroupStart(activeGroup());
 }
 
 /** Remove messages from the list and open the next one. */
@@ -1118,10 +1213,11 @@ function openAccountDialog(existing) {
       // unified inbox may have appeared or disappeared.
       if (!state.current || state.current.type === 'unified' || !hasUnified(activeGroup())) await openGroupStart(activeGroup());
     }
-    else if (record.id && !existing) {
-      // Keep the account so the user can fix the settings, but tell them.
-      acc.id = record.id;
-      toast(t('testFailed'), true);
+    else if (record.id) {
+      // Keep the account so the user can fix the settings, but tell them
+      // (for existing accounts the error itself was shown already). The
+      // sidebar is reloaded either way: the password may have been saved.
+      if (!existing) { acc.id = record.id; toast(t('testFailed'), true); }
       await loadSidebar();
     }
   };
@@ -1413,7 +1509,7 @@ function openShortcuts() {
     [`${k}Enter`, t('send')], ['F5', t('getMail')], [`${k}K`, t('search')],
     ['↑ ↓ / F B', t('kbNextPrev')], ['Shift+↑ ↓', t('kbExtend')], [`${k}A`, t('kbSelectAll')], ['N', t('kbNextUnread')],
     ['M', t('kbToggleRead')], ['S', t('toggleFlag')], ['A', t('archive')], ['J', t('kbJunk')],
-    ['Z', t('snooze')], ['Del', t('delete')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
+    ['Z', t('snooze')], ['Del', t('delete')], ['Enter', t('openInWindow')], [`${k}P`, t('print')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
   ];
   const dlg = $('#modal');
   dlg.innerHTML = `<div class="modal-head">${esc(t('shortcuts'))}</div>
@@ -1457,6 +1553,7 @@ function onKey(e) {
     },
     Home: () => selectRowAt(0),
     End: () => selectRowAt(state.rows.length - 1),
+    Enter: () => state.selected && openMessageWindow(state.selected.summary),
     Delete: () => messageAction('delete'),
     Backspace: () => messageAction('delete'),
     m: () => messageAction('toggleRead'),
@@ -1518,12 +1615,16 @@ function openSettings() {
       <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
+      <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
       <label class="check"><input type="checkbox" name="showTray"> ${esc(t('showTray'))}</label>
       <label class="check"><input type="checkbox" name="closeToTray"> ${esc(t('closeToTray'))}</label>
       <div class="row"><span id="s-default-state" class="hint"></span><span class="spacer"></span>
         <button id="s-default">${icon('inbox')}<span>${esc(t('makeDefault'))}</span></button></div>
       <div class="row"><span class="hint">${esc(t('importExport'))}</span><span class="spacer"></span>
         <button id="s-import-tb">${icon('import')}<span>${esc(t('importThunderbird'))}</span></button></div>
+      <div class="row"><span class="hint">${esc(t('backupHint'))}</span><span class="spacer"></span>
+        <button id="s-backup">${icon('backup')}<span>${esc(t('backupShort'))}</span></button>
+        <button id="s-restore">${icon('import')}<span>${esc(t('restoreShort'))}</span></button></div>
       <div class="row"><label class="check"><input type="checkbox" name="autoUpdate"> ${esc(t('autoUpdate'))}</label>
         <span class="spacer"></span><button id="s-update">${icon('update')}<span>${esc(t('checkUpdates'))}</span></button></div>
       <fieldset><legend>${esc(t('oauthApps'))}</legend>
@@ -1541,6 +1642,9 @@ function openSettings() {
   f('theme').value = s.theme;
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
+  f('trackingProtection').checked = s.trackingProtection !== false;
+  $('#s-backup', dlg).onclick = () => backupSettings();
+  $('#s-restore', dlg).onclick = () => { dlg.close(); restoreSettings(); };
   f('push').checked = s.push !== false;
   f('conversationView').checked = s.conversationView !== false;
   f('showTray').checked = s.showTray !== false;
@@ -1566,6 +1670,7 @@ function openSettings() {
       theme: f('theme').value,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
+      trackingProtection: f('trackingProtection').checked,
       push: f('push').checked,
       conversationView: f('conversationView').checked,
       showTray: f('showTray').checked,
@@ -1707,6 +1812,7 @@ async function init() {
   $('#btn-load-remote').onclick = () => { state.remoteAllowed = true; renderMessage(); };
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   $('#btn-edit-draft').onclick = () => messageAction('editDraft');
+  $('#btn-more-actions').onclick = (e) => moreMenu(e);
   $('#move-target').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
   $('#multi-move').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
   document.querySelectorAll('#reader-multi [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
@@ -1731,6 +1837,7 @@ async function init() {
     loadScheduled();
   });
   api.onMailto((fields) => openCompose({ ...fields, text: fields.body }));
+  api.onComposeFor(composeFor);
   api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
 
   await loadSidebar();

@@ -57,6 +57,15 @@ contextBridge.exposeInMainWorld('mailspace', {
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
   previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
   pickFiles: () => call('dialog:pickFiles'),
+  /** Print (mode 'print') or save as PDF (mode 'pdf') a page built by render.js. */
+  printMessage: (html, mode, title) => call('mail:print', html, mode, title),
+  /** Show a message in a window of its own. */
+  openMessageWindow: (id, folder, uid) => call('window:openMessage', id, folder, uid),
+  /** From a message window: reply/replyAll/forward in the main window's composer. */
+  composeFor: (kind, id, folder, uid) => call('window:compose', kind, id, folder, uid),
+  /** Settings and accounts to / from a file (no passwords). */
+  backup: () => call('backup:export'),
+  restore: () => call('backup:import'),
   /**
    * Files dropped onto the composer: the sandboxed page cannot see file
    * paths, so they are looked up here (webUtils) and checked by main.
@@ -80,6 +89,8 @@ contextBridge.exposeInMainWorld('mailspace', {
   onScheduled: (cb) => ipcRenderer.on('scheduled', (_e, ev) => cb(ev)),
   /** mailto: link opened while MailSpace runs. */
   onMailto: (cb) => ipcRenderer.on('mailto', (_e, fields) => cb(fields)),
+  /** A message window asks the composer to reply/forward ({kind, accountId, folder, uid}). */
+  onComposeFor: (cb) => ipcRenderer.on('composeFor', (_e, req) => cb(req)),
   /** Progress of import/export ({done, total}). */
   onProgress: (cb) => ipcRenderer.on('progress', (_e, p) => cb(p)),
 

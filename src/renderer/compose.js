@@ -39,6 +39,64 @@ function askText(title, value = '', okLabel = t('ok')) {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Forgotten attachment                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Words that announce an attachment, in all languages of the program
+ * (beginning of a word, case-insensitive): "attached", "Anhang", "anbei",
+ * "pièce jointe", "allegato", "bijlage", "vedlagt", "anexo", "bifogad", ...
+ */
+const ATTACHMENT_WORDS = new RegExp('(?<!\\p{L})(' + [
+  'attach', 'enclos',                                  // en
+  'anhang', 'anhänge', 'angehängt', 'anbei', 'beigefügt', 'beiliegend', // de
+  'vedhæft', 'bilag',                                  // da
+  'pièce jointe', 'pièces jointes', 'ci-joint', 'en pj', // fr
+  'ceangaltán', 'ceangailte',                           // ga
+  'allegat', 'in allegato',                            // it
+  'bijlage', 'bijgevoegd',                             // nl
+  'vedlegg', 'vedlagt',                                // nb
+  'anexo', 'anexa', 'em anexo',                        // pt
+  'bifoga',                                            // sv (bifogad, bifogat, bifogar)
+  'adjunt',                                            // es (adjunto, adjunta)
+  'atodiad', 'ynghlwm'                                 // cy
+].join('|') + ')', 'iu');
+
+/**
+ * Does the text the user wrote mention an attachment? Quoted text of a
+ * reply (blockquote) and the forwarded message are ignored: they may talk
+ * about attachments of the original message.
+ */
+function mentionsAttachment(editor, subject) {
+  const own = editor.cloneNode(true);
+  own.querySelectorAll('blockquote, [data-ms-quote]').forEach((n) => n.remove());
+  return ATTACHMENT_WORDS.test(`${subject || ''}\n${own.textContent}`);
+}
+
+/**
+ * Ask what to do when an attachment is mentioned but none is attached.
+ * @returns {Promise<'attach'|'send'|null>} null = back to the message
+ */
+function askForgottenAttachment() {
+  return new Promise((resolve) => {
+    const dlg = $('#picker');
+    dlg.innerHTML = `<div class="modal-head">${icon('attach')} ${esc(t('attachmentForgottenTitle'))}</div>
+      <div class="modal-body"><p>${esc(t('attachmentForgotten'))}</p></div>
+      <div class="modal-foot"><button id="fa-cancel">${esc(t('cancel'))}</button><span class="spacer"></span>
+        <button id="fa-send">${esc(t('sendAnyway'))}</button>
+        <button id="fa-attach" class="primary">${icon('attach')}<span>${esc(t('attach'))}</span></button></div>`;
+    let result = null;
+    const pick = (r) => () => { result = r; dlg.close(); };
+    $('#fa-cancel', dlg).onclick = pick(null);
+    $('#fa-send', dlg).onclick = pick('send');
+    $('#fa-attach', dlg).onclick = pick('attach');
+    dlg.onclose = () => { dlg.onclose = null; resolve(result); };
+    dlg.showModal();
+    $('#fa-attach', dlg).focus();
+  });
+}
+
 /** Value for <input type="datetime-local"> in local time. */
 const toLocalInput = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
@@ -155,7 +213,8 @@ function forwardDraft(m) {
   return {
     accountId: m.summary.accountId,
     subject: /^(fwd?|wg|tr|vs|i):/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
-    html: `<p><br></p><p>-------- ${esc(t('fwdHeader'))} --------<br>${head}</p>${safeQuoteHtml(m)}`
+    // data-ms-quote marks the forwarded part (see mentionsAttachment).
+    html: `<p><br></p><div data-ms-quote="1"><p>-------- ${esc(t('fwdHeader'))} --------<br>${head}</p>${safeQuoteHtml(m)}</div>`
   };
 }
 
@@ -355,12 +414,22 @@ function openCompose(draft = {}) {
   };
   dlg.oncancel = (e) => { e.preventDefault(); $('#c-cancel', dlg).click(); }; // Esc key
 
-  const validate = () => {
+  /** Recipients present and - if an attachment is mentioned - attached? */
+  const validate = async () => {
     if (!field('to').value.trim() && !field('cc').value.trim() && !field('bcc').value.trim()) { toast(t('needRecipient'), true); return false; }
+    if (!attachments.length && mentionsAttachment(editor, field('subject').value)) {
+      const choice = await askForgottenAttachment();
+      if (choice === 'attach') $('#c-attach', dlg).click();
+      return choice === 'send';
+    }
     return true;
   };
+  let sending = false;
   const send = async () => {
-    if (!validate()) return;
+    if (sending) return;
+    sending = true;
+    const go = await validate().finally(() => { sending = false; });
+    if (!go) return;
     const btn = $('#c-send', dlg);
     btn.disabled = true;
     $('span', btn).textContent = t('sending');
@@ -387,7 +456,7 @@ function openCompose(draft = {}) {
   };
   $('#c-send', dlg).onclick = send;
   $('#c-later', dlg).onclick = async () => {
-    if (!validate()) return;
+    if (!(await validate())) return;
     const at = await chooseTime(t('sendLater'));
     if (!at) return;
     const acc = field('from').value;

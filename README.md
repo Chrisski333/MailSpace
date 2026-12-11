@@ -24,7 +24,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Send later** and **Remind me** (snooze): a message disappears into a "Snoozed" folder and returns
   to the inbox as unread at the chosen time
 - **Attachments** by drag and drop into the composer; **preview** of images and PDFs
-- **Push**: new mail appears immediately (IMAP IDLE); polling remains as a fallback
+- **Push**: new mail appears immediately (IMAP IDLE); accounts using the Microsoft Graph or Gmail
+  API are asked every 30 seconds only *whether* something changed (a Gmail history id, two tiny Graph
+  requests), the message list is only reloaded then; regular polling remains as a fallback
 - **Microsoft Graph API** (Outlook.com, Microsoft 365) and **Gmail API** as alternatives to IMAP/SMTP
 - **Default mail program** for `mailto:` links (Settings → "Use as default mail program")
 - **Unread counter** on the Dock icon (macOS), taskbar overlay (Windows) or launcher (Linux),
@@ -36,7 +38,25 @@ inspired by Apple Mail and Mozilla Thunderbird.
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
 - Sign-in with OAuth2 (PKCE; Microsoft in an own window, Gmail in the browser), or password / app password
 - Read, reply, reply all, forward, flag, mark unread, move, archive, delete, search
+- **Print** and **save as PDF** (button "…" in the reading pane, `Ctrl/Cmd+P`, `Ctrl/Cmd+Shift+P`)
+- **Open a message in its own window** (double-click or `Enter`)
+- **Forgotten attachment warning**: if the text mentions an attachment ("attached", "Anhang",
+  "pièce jointe", … in all 12 languages) but no file is attached, MailSpace asks before sending;
+  quoted and forwarded text is ignored
+- **Backup and restore** of settings, accounts and groups (Settings or File → Import/Export), e.g. for
+  a new computer. The file contains **no passwords or sign-ins**; restored accounts ask for them once
 - Privacy: remote images blocked by default, HTML mails sanitised and shown in a script-free sandbox
+- **Tracking protection** (can be switched off in the settings): tracking pixels (tiny or hidden images,
+  known read-receipt services) are removed even when remote images are loaded, and tracking
+  parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed from links. A line above the
+  message tells how many were removed
+- **Phishing hints**: links whose text shows another domain than they lead to, look-alike
+  international domains and bare IP addresses are marked and open only after a warning that names
+  the real destination; hovering any link shows where it leads. A warning appears when the sender
+  name contains another address than the real sender
+- **Sender verification**: the SPF/DKIM/DMARC result of your own provider (topmost
+  `Authentication-Results` header) is shown next to the sender ("Sender verified (domain)" or
+  "Sender could not be verified"); headers further down are ignored because anyone can write them
 - Passwords and tokens encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
 
 ## Downloads

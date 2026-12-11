@@ -91,7 +91,23 @@
     // Checked envelope: mark as read
     read: ['M3 7h18v11H3z', 'M3 7l9 6 9-6'],
     // Chevron: thread disclosure
-    chevron: ['M9 6l6 6-6 6']
+    chevron: ['M9 6l6 6-6 6'],
+    // Three dots: more actions
+    more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
+    // Printer: print
+    print: ['M7 9V3h10v6', 'M7 17H4v-8h16v8h-3', 'M7 14h10v7H7z'],
+    // Sheet with folded corner and "PDF" bar: save as PDF
+    pdf: ['M6 3h8l4 4v14H6z', 'M14 3v4h4', 'M9 13h6', 'M9 17h4'],
+    // Window with arrow: open in a new window
+    window: ['M14 4h6v6', 'M20 4l-8 8', 'M18 14v6H4V6h6'],
+    // Shield: tracking protection
+    shield: ['M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z', 'M9 12l2 2 4-4'],
+    // Badge with check mark: verified sender
+    verified: ['M12 3l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 21l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z', 'M8.5 12l2.5 2.5 4.5-5'],
+    // Triangle with exclamation mark: warning
+    warning: ['M12 3l10 18H2z', 'M12 10v5', 'M12 18v.01'],
+    // Box with arrow: backup / restore
+    backup: ['M4 7h16v13H4z', 'M3 4h18v3H3z', 'M12 10v7', 'M9 14l3 3 3-3']
   };
 
   /**

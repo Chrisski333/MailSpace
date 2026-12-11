@@ -195,7 +195,25 @@ async function test(account) {
 
 async function close(accountId) { roleCache.delete(accountId); }
 
+/**
+ * Cheap change detection for the watcher (see watcher.js): two tiny
+ * requests (counters of the inbox and the id of its newest message)
+ * instead of the message list. A new, deleted or read message changes
+ * this fingerprint.
+ * @param {string|null} cursor fingerprint of the previous call (null at first)
+ * @returns {Promise<{cursor:string, changed:boolean}>}
+ */
+async function changes(account, cursor) {
+  const [box, latest] = await Promise.all([
+    call(account, 'GET', '/mailFolders/inbox?$select=totalItemCount,unreadItemCount'),
+    call(account, 'GET', '/mailFolders/inbox/messages?$top=1&$select=id&$orderby=receivedDateTime desc')
+  ]);
+  const fingerprint = `${box?.totalItemCount}|${box?.unreadItemCount}|${latest?.value?.[0]?.id || ''}`;
+  return { cursor: fingerprint, changed: cursor != null && cursor !== fingerprint };
+}
+
 module.exports = {
+  changes,
   name: 'graph', PAGE_SIZE, TRASH: 'deleteditems',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close

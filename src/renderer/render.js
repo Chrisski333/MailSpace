@@ -1,0 +1,233 @@
+'use strict';
+/**
+ * Message rendering shared by the main window (app.js) and the separate
+ * message windows (message.js): `window.MailRender`.
+ *
+ *  - body():   sanitised HTML document for the sandboxed iframe, with
+ *              tracking protection and phishing hints applied
+ *  - senderInfo(): sender verification (SPF/DKIM/DMARC) and warnings
+ *  - printDocument(): stand-alone page for printing / saving as PDF
+ *
+ * Everything runs on an inert document created by DOMParser from HTML that
+ * DOMPurify has already sanitised; no script of the message is ever run.
+ */
+(function (root) {
+  /* ---------------------------------------------------------------- */
+  /* Tracking protection                                                */
+  /* ---------------------------------------------------------------- */
+
+  /** URL parameters that only identify the reader or the campaign. */
+  const TRACKING_PARAMS = new Set([
+    'fbclid', 'gclid', 'gclsrc', 'dclid', 'gbraid', 'wbraid', 'msclkid', 'yclid', 'twclid', 'ttclid', 'li_fat_id', 'epik',
+    'mc_cid', 'mc_eid', '_hsenc', '_hsmi', '__hssc', '__hstc', '__hsfp', 'hsctatracking', 'mkt_tok', 'igshid',
+    'oly_anon_id', 'oly_enc_id', 'vero_conv', 'vero_id', 'wickedid', '_openstat', 'ml_subscriber', 'ml_subscriber_hash',
+    'rb_clickid', 's_cid', 'sc_cid', 'ns_mchannel', 'ns_source', 'ns_campaign', 'ns_linkname', 'ns_fee', 'trk', 'trkcampaign'
+  ]);
+  const isTrackingParam = (name) => /^utm_/i.test(name) || TRACKING_PARAMS.has(name.toLowerCase());
+
+  /** Servers of read-receipt / open-tracking services. */
+  const TRACKER_HOSTS = [
+    'mailtrack.io', 'getnotify.com', 'bananatag.com', 't.yesware.com', 'app.yesware.com', 'track.mixmax.com',
+    'r.superhuman.com', 'mailfoogae.appspot.com', 'awstrack.me', 'pixel.app.returnpath.net', 't.sidekickopen',
+    'mltrk.io', 'emltrk.com', 'trk.klclick.com', 'open.convertkit-mail.com', 'pixel.watch', 'track.customer.io'
+  ];
+  /** Typical paths of "message opened" pixels of newsletter services. */
+  const TRACKER_PATH = /\/(track\/open|wf\/open|open\.aspx|open\.php|e\/o\/|trk\/open|tracking\/open|pixel(\.gif|\.png)?(?=[?#]|$)|beacon(\.gif)?(?=[?#]|$)|o\.gif|open\.gif)/i;
+
+  /** Is this <img> a tracking pixel (tiny, hidden or from a tracking service)? */
+  function isTracker(img) {
+    const src = img.getAttribute('src') || '';
+    if (!/^https?:/i.test(src)) return false;
+    const w = parseInt(img.getAttribute('width'), 10);
+    const h = parseInt(img.getAttribute('height'), 10);
+    if ((w <= 3 && h <= 3) || w === 0 || h === 0) return true;
+    const style = (img.getAttribute('style') || '').replace(/\s+/g, '').toLowerCase();
+    if (/display:none|visibility:hidden|opacity:0(?![.\d])|(^|;)(max-)?(width|height):[01]px/.test(style)) return true;
+    try {
+      const u = new URL(src);
+      if (TRACKER_HOSTS.some((t) => u.hostname === t || u.hostname.endsWith('.' + t) || u.hostname.startsWith(t + '.'))) return true;
+      return TRACKER_PATH.test(u.pathname);
+    } catch { return false; }
+  }
+
+  /** Remove tracking parameters from a link; returns the cleaned URL or null. */
+  function cleanUrl(href) {
+    let u;
+    try { u = new URL(href); } catch { return null; }
+    const names = [...u.searchParams.keys()].filter(isTrackingParam);
+    if (!names.length) return null;
+    for (const n of names) u.searchParams.delete(n);
+    return u.toString();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phishing hints                                                     */
+  /* ---------------------------------------------------------------- */
+
+  /** Second-level labels of country domains such as co.uk or com.au. */
+  const SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'ac', 'edu', 'or', 'ne', 'go', 'gv', 'ltd', 'plc']);
+
+  /** Registrable domain ("example.co.uk" for "mail.example.co.uk"). */
+  function baseDomain(host) {
+    const parts = String(host || '').toLowerCase().replace(/\.$/, '').split('.');
+    if (parts.length <= 2) return parts.join('.');
+    const n = parts.length;
+    const keep = parts[n - 1].length === 2 && SECOND_LEVEL.has(parts[n - 2]) ? 3 : 2;
+    return parts.slice(-keep).join('.');
+  }
+
+  /** Host name shown as link text ("www.bank.com", "https://bank.com/x"), or ''. */
+  function shownHost(text) {
+    const m = String(text || '').trim().match(/^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?$/i);
+    return m ? m[1] : '';
+  }
+
+  /**
+   * Why a link is suspicious, or '':
+   *  - 'mismatch': the text shows another domain than the link leads to
+   *  - 'punycode': the target uses look-alike international characters
+   *  - 'ip':       the target is a bare IP address
+   */
+  function linkWarning(a, href) {
+    let target;
+    try { target = new URL(href); } catch { return ''; }
+    const shown = shownHost(a.textContent);
+    if (shown && baseDomain(shown) !== baseDomain(target.hostname)) return 'mismatch';
+    if (/(^|\.)xn--/i.test(target.hostname)) return 'punycode';
+    if (/^\d+\.\d+\.\d+\.\d+$|^\[/.test(target.hostname)) return 'ip';
+    return '';
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Message body                                                       */
+  /* ---------------------------------------------------------------- */
+
+  const BASE_STYLE = `body{font-family:system-ui,sans-serif;font-size:14px;color:#111;margin:16px;word-wrap:break-word}
+    img{max-width:100%;height:auto}a{color:#0066cc}
+    blockquote{margin:0 0 0 4px;padding-left:10px;border-left:3px solid #9bb7e0;color:#334}
+    a.ms-warn{color:#b00020;text-decoration:underline dashed}a.ms-warn::before{content:"\\26A0\\FE0E\\00A0"}`;
+
+  const escText = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /**
+   * Prepare a message body.
+   * @param {object} m parsed message ({html, text})
+   * @param {{protect:boolean, warnLinks:boolean}} opts protect: tracking
+   *        protection; warnLinks: route suspicious links through a question
+   * @returns {{head:string, body:string, hasRemote:boolean, trackers:number, cleaned:number, warnings:number}}
+   */
+  function prepare(m, { protect = true, warnLinks = true } = {}) {
+    const purify = root.DOMPurify;
+    const clean = m.html
+      ? purify.sanitize(m.html, { WHOLE_DOCUMENT: true, FORBID_TAGS: ['form', 'input', 'button'] })
+      : `<html><body><pre style="white-space:pre-wrap;font-family:inherit">${escText(m.text)}</pre></body></html>`;
+    const doc = new DOMParser().parseFromString(clean, 'text/html');
+    let trackers = 0;
+    let cleaned = 0;
+    let warnings = 0;
+
+    if (protect) {
+      for (const img of [...doc.querySelectorAll('img')]) {
+        if (isTracker(img)) { img.remove(); trackers++; }
+      }
+    }
+    for (const a of doc.querySelectorAll('a[href]')) {
+      let href = a.getAttribute('href').trim();
+      if (!/^https?:/i.test(href)) continue;
+      if (protect) {
+        const better = cleanUrl(href);
+        if (better) { href = better; a.setAttribute('href', href); cleaned++; }
+      }
+      // Hovering a link shows where it really leads.
+      if (!a.getAttribute('title')) a.setAttribute('title', href);
+      const reason = linkWarning(a, href);
+      if (reason) {
+        warnings++;
+        a.classList.add('ms-warn');
+        if (!warnLinks) continue;
+        // Opened through MailSpace, which asks before following it (main.js).
+        a.setAttribute('href', `mailspace-warn:?reason=${reason}&shown=${encodeURIComponent(shownHost(a.textContent))}&url=${encodeURIComponent(href)}`);
+      }
+    }
+    const body = doc.body ? doc.body.innerHTML : '';
+    const head = [...doc.head.querySelectorAll('style')].map((s) => s.outerHTML).join('');
+    const hasRemote = /(src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?https?:/i.test(head + body);
+    return { head, body, hasRemote, trackers, cleaned, warnings };
+  }
+
+  /** Content-Security-Policy for a rendered message. */
+  function csp(remoteAllowed) {
+    const imgSrc = remoteAllowed ? 'data: https: http:' : 'data:';
+    return `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline' ${remoteAllowed ? 'https:' : ''}; font-src data:`;
+  }
+
+  /**
+   * Complete document for the message iframe (srcdoc).
+   * @returns {{html:string, hasRemote:boolean, trackers:number, cleaned:number, warnings:number}}
+   */
+  function body(m, opts = {}) {
+    const p = prepare(m, opts);
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="${csp(opts.remoteAllowed)}"><base target="_blank">
+      <style>${BASE_STYLE}</style>${p.head}</head><body>${p.body}</body></html>`;
+    return { ...p, html };
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Sender                                                             */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Sender verification and warnings for the message header.
+   * @param {object} m parsed message ({from, auth})
+   * @param {Function} t translation function
+   * @returns {{badge:''|'pass'|'fail', badgeText:string, badgeTitle:string, spoof:boolean}}
+   */
+  function senderInfo(m, t) {
+    const from = (m.from || [])[0] || {};
+    const domain = String(from.address || '').split('@')[1] || '';
+    const a = m.auth;
+    const out = { badge: '', badgeText: '', badgeTitle: '', spoof: false };
+    if (a && a.verdict) {
+      out.badge = a.verdict;
+      out.badgeText = a.verdict === 'pass' ? t('senderVerified', { domain }) : t('senderNotVerified');
+      out.badgeTitle = `SPF: ${a.spf || '–'} · DKIM: ${a.dkim || '–'} · DMARC: ${a.dmarc || '–'}` + (a.server ? ` (${a.server})` : '');
+    }
+    // "PayPal <service@paypal.com>" <evil@example.net>: the display name
+    // contains another address than the real one.
+    const inName = String(from.name || '').match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/);
+    if (inName && inName[0].toLowerCase() !== String(from.address || '').toLowerCase()) out.spoof = true;
+    return out;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Printing                                                           */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Stand-alone page with the message header and body, for printing and
+   * PDF export (rendered by the main process in a hidden window).
+   * @param {object} m parsed message
+   * @param {{remoteAllowed:boolean, protect:boolean, t:Function, fmtAddrs:Function, fmtDate:Function, lang:string}} o
+   */
+  function printDocument(m, o) {
+    const p = prepare(m, { protect: o.protect, warnLinks: false });
+    const row = (label, value) => (value ? `<tr><th>${escText(label)}</th><td>${escText(value)}</td></tr>` : '');
+    const atts = (m.attachments || []).map((a) => a.filename).join(', ');
+    return `<!DOCTYPE html><html lang="${escText(o.lang || 'en')}"><head><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="${csp(o.remoteAllowed)}">
+      <title>${escText(m.subject || o.t('noSubject'))}</title>
+      <style>${BASE_STYLE}
+        body{margin:0}h1{font-size:18px;margin:0 0 8px}
+        table.ms-head{border-collapse:collapse;margin-bottom:12px;font-size:12px}
+        table.ms-head th{text-align:left;color:#555;font-weight:600;padding:1px 12px 1px 0;vertical-align:top}
+        hr.ms-sep{border:0;border-top:1px solid #bbb;margin:0 0 14px}
+        a.ms-warn::before{content:""}</style>${p.head}</head>
+      <body><h1>${escText(m.subject || o.t('noSubject'))}</h1>
+      <table class="ms-head">${row(o.t('from'), o.fmtAddrs(m.from))}${row(o.t('to'), o.fmtAddrs(m.to))}${row(o.t('cc'), o.fmtAddrs(m.cc))}
+        ${row(o.t('date'), o.fmtDate(m.date))}${row(o.t('attachments'), atts)}</table>
+      <hr class="ms-sep">${p.body}</body></html>`;
+  }
+
+  root.MailRender = { body, senderInfo, printDocument, cleanUrl, isTracker, linkWarning, baseDomain, shownHost };
+})(typeof window !== 'undefined' ? window : globalThis);

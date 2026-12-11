@@ -20,6 +20,7 @@ const { simpleParser } = require('mailparser');
 const store = require('./store');
 const oauth = require('./oauth');
 const impex = require('./impex');
+const { senderCheck } = require('./authresults');
 
 const BACKENDS = {
   imap: require('./backends/imap'),
@@ -133,6 +134,8 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     references: [].concat(parsed.references || []),
     html: parsed.html || '',
     text: parsed.text || '',
+    // SPF/DKIM/DMARC results of the user's provider (see authresults.js)
+    auth: senderCheck(parsed),
     attachments: (parsed.attachments || [])
       // Inline images of HTML mails are part of the body, not attachments.
       .map((a, i) => ({ index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related }))

@@ -1,0 +1,170 @@
+'use strict';
+/**
+ * A single message in a window of its own (message.html).
+ *
+ * Opened by a double-click or Enter in the message list of the main window.
+ * The message is identified by the query string (account, folder, uid);
+ * rendering, tracking protection and phishing hints are shared with the
+ * main window (render.js). Reply and forward open the composer of the main
+ * window, because drafts, accounts and "send later" live there.
+ *
+ * Same security rules as app.js: text from the message is only inserted
+ * escaped or as textContent, the body runs in a sandboxed iframe.
+ */
+
+const api = window.mailspace;
+let t = window.I18N.translator('en');
+const $ = (sel, root = document) => root.querySelector(sel);
+
+/** The message shown in this window. */
+const params = new URLSearchParams(location.search);
+const ref = {
+  accountId: params.get('account'),
+  folder: params.get('folder'),
+  uid: (() => { try { return JSON.parse(params.get('uid')); } catch { return params.get('uid'); } })()
+};
+
+let settings = {};
+let message = null;
+let remoteAllowed = false;
+
+/* --- Helpers (as in app.js) ------------------------------------------- */
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtAddr = (a) => (a?.name ? `${a.name} <${a.address}>` : a?.address || '');
+const fmtAddrs = (list) => (list || []).map(fmtAddr).join(', ');
+const fmtLong = (iso) => new Date(iso).toLocaleString(document.documentElement.lang);
+const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const protectOn = () => settings.trackingProtection !== false;
+
+function toast(msg, isError = false) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = isError ? 'error' : '';
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.add('hidden'), isError ? 7000 : 3000);
+}
+
+async function guard(fn) {
+  try { return await fn(); } catch (err) { toast(err?.message || String(err), true); return undefined; }
+}
+
+/* --- Rendering ---------------------------------------------------------- */
+
+function render() {
+  const m = message;
+  document.title = m.subject || t('noSubject');
+  $('#reader-empty').classList.add('hidden');
+  $('#reader-content').classList.remove('hidden');
+  $('#msg-subject').textContent = m.subject || t('noSubject');
+  $('#msg-from').textContent = fmtAddrs(m.from);
+  $('#msg-to').textContent = `${t('to')}: ${fmtAddrs(m.to)}` + (m.cc.length ? `   ${t('cc')}: ${fmtAddrs(m.cc)}` : '');
+  $('#msg-date').textContent = fmtLong(m.date);
+
+  // Sender verification and display-name warning
+  const info = MailRender.senderInfo(m, t);
+  const badge = $('#msg-check');
+  badge.className = `sender-check ${info.badge}` + (info.badge ? '' : ' hidden');
+  badge.innerHTML = info.badge ? `${icon(info.badge === 'pass' ? 'verified' : 'warning')}<span>${esc(info.badgeText)}</span>` : '';
+  badge.title = info.badgeTitle;
+  $('#msg-spoof').classList.toggle('hidden', !info.spoof);
+  $('#msg-spoof').innerHTML = info.spoof ? `${icon('warning')}<span>${esc(t('senderSpoof'))}</span>` : '';
+
+  // Body with tracking protection and link checks
+  const body = MailRender.body(m, { remoteAllowed, protect: protectOn() });
+  $('#msg-body').srcdoc = body.html;
+  $('#remote-banner').classList.toggle('hidden', !body.hasRemote || remoteAllowed);
+  const parts = [];
+  if (body.warnings) parts.push(t('suspiciousLinks', { n: body.warnings }));
+  if (body.trackers) parts.push(t('trackersBlocked', { n: body.trackers }));
+  if (body.cleaned) parts.push(t('linksCleaned', { n: body.cleaned }));
+  const note = $('#msg-privacy');
+  note.classList.toggle('hidden', !parts.length);
+  note.classList.toggle('warn', !!body.warnings);
+  note.innerHTML = parts.length ? `${icon(body.warnings ? 'warning' : 'shield')}<span>${esc(parts.join(' · '))}</span>` : '';
+
+  // Attachments
+  const box = $('#msg-attachments');
+  box.innerHTML = '';
+  for (const a of m.attachments) {
+    const previewable = /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(a.contentType) || /pdf/i.test(a.contentType) || /\.pdf$/i.test(a.filename);
+    const chip = document.createElement('span');
+    chip.className = 'att';
+    chip.innerHTML = `<button class="att-main" title="${esc(previewable ? t('preview') : t('saveAttachment'))}">${icon(previewable ? 'eye' : 'attach')}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span></button>
+      <button class="att-save icon-btn" title="${esc(t('saveAttachment'))}">${icon('download')}</button>`;
+    const save = () => guard(async () => { if (await api.saveAttachment(ref.accountId, ref.folder, ref.uid, a.index)) toast(t('attachmentSaved')); });
+    $('.att-save', chip).onclick = save;
+    $('.att-main', chip).onclick = () => (previewable ? preview(a) : save());
+    box.append(chip);
+  }
+}
+
+/** Image in a dialog, PDF in a viewer window (opened by main). */
+async function preview(a) {
+  const res = await guard(() => api.previewAttachment(ref.accountId, ref.folder, ref.uid, a.index));
+  if (!res || res.kind !== 'image') return;
+  const dlg = $('#picker');
+  dlg.innerHTML = `<div class="modal-head">${esc(res.filename)}</div>
+    <div class="modal-body preview"><img alt=""></div>
+    <div class="modal-foot"><span class="spacer"></span><button id="pv-close" class="primary">${esc(t('close'))}</button></div>`;
+  $('img', dlg).src = res.url; // data: URL created by the main process
+  $('#pv-close', dlg).onclick = () => dlg.close();
+  dlg.showModal();
+}
+
+/* --- Actions ------------------------------------------------------------ */
+
+async function action(act) {
+  if (!message) return;
+  switch (act) {
+    case 'reply':
+    case 'replyAll':
+    case 'forward':
+      await guard(() => api.composeFor(act, ref.accountId, ref.folder, ref.uid));
+      break;
+    case 'delete':
+      if (await guard(() => api.remove(ref.accountId, ref.folder, ref.uid).then(() => true))) window.close();
+      break;
+    case 'print':
+    case 'savePdf': {
+      const html = MailRender.printDocument(message, {
+        remoteAllowed, protect: protectOn(), t, fmtAddrs, fmtDate: fmtLong, lang: document.documentElement.lang
+      });
+      const done = await guard(() => api.printMessage(html, act === 'savePdf' ? 'pdf' : 'print', message.subject || t('noSubject')));
+      if (done && act === 'savePdf') toast(t('pdfSaved'));
+      break;
+    }
+    default: break;
+  }
+}
+
+/* --- Start --------------------------------------------------------------- */
+
+async function init() {
+  const info = await api.info();
+  settings = await api.getSettings();
+  const lang = window.I18N.resolveLanguage(settings.language, info.locale);
+  t = window.I18N.translator(lang);
+  document.documentElement.lang = lang;
+  document.body.classList.add(info.platform);
+  document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
+  document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
+
+  document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => action(b.dataset.act); });
+  $('#btn-load-remote').onclick = () => { remoteAllowed = true; render(); };
+  // Commands of the native menu (print, reply, ...) when this window has focus.
+  api.onMenu((cmd) => action(cmd));
+  document.addEventListener('keydown', (e) => {
+    if ($('#picker').open) return;
+    if (e.key === 'Escape') window.close();
+    if (e.key === 'Delete') action('delete');
+  });
+
+  message = await guard(() => api.get(ref.accountId, ref.folder, ref.uid));
+  if (!message) { $('#reader-empty').textContent = t('messageGone'); return; }
+  remoteAllowed = !!settings.loadRemoteImages;
+  render();
+}
+
+init();

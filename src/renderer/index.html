@@ -83,15 +83,19 @@
           <button data-act="archive" class="icon-btn" data-i18n-title="archive"><span data-icon="archive"></span></button>
           <select id="move-target"></select>
           <button data-act="delete" class="icon-btn danger" data-i18n-title="delete"><span data-icon="trash"></span></button>
+          <!-- Print, PDF and "open in window" (see moreMenu() in app.js) -->
+          <button id="btn-more-actions" class="icon-btn" data-i18n-title="moreActions"><span data-icon="more"></span></button>
         </div>
         <!-- Other messages of the same conversation -->
         <div id="thread-panel" class="hidden"></div>
         <header class="msg-header">
           <h1 id="msg-subject"></h1>
-          <div id="msg-from"></div>
+          <div class="from-line"><span id="msg-from"></span><span id="msg-check" class="sender-check hidden"></span></div>
+          <div id="msg-spoof" class="sender-spoof hidden"></div>
           <div id="msg-to" class="muted"></div>
           <div id="msg-date" class="muted"></div>
         </header>
+        <div id="msg-privacy" class="privacy-note hidden"></div>
         <div id="remote-banner" class="banner hidden">
           <span data-i18n="remoteBlocked"></span>
           <button id="btn-load-remote" data-i18n="loadImages"></button>
@@ -114,6 +118,7 @@
   <script src="../shared/i18n.js"></script>
   <script src="../shared/threads.js"></script>
   <script src="icons.js"></script>
+  <script src="render.js"></script>
   <script src="compose.js"></script>
   <script src="app.js"></script>
 </body>

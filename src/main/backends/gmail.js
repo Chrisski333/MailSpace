@@ -211,7 +211,29 @@ async function close(accountId) {
   for (const key of pageTokens.keys()) if (key.startsWith(accountId + '|')) pageTokens.delete(key);
 }
 
+/**
+ * Cheap change detection for the watcher (see watcher.js): Gmail numbers
+ * every change of a mailbox with a growing "historyId". Only the changes
+ * since the last known id are asked for, never the message list itself.
+ * @param {string|null} cursor historyId of the previous call (null at first)
+ * @returns {Promise<{cursor:string, changed:boolean}>}
+ */
+async function changes(account, cursor) {
+  if (cursor) {
+    try {
+      const res = await call(account, 'GET', `/history?startHistoryId=${encodeURIComponent(cursor)}&maxResults=50`);
+      return { cursor: String(res?.historyId || cursor), changed: (res?.history || []).length > 0 };
+    } catch (err) {
+      // 404: the id is too old (Gmail keeps about a week) - start anew.
+      if (!/\(404\)/.test(err.message)) throw err;
+    }
+  }
+  const profile = await call(account, 'GET', '/profile');
+  return { cursor: String(profile.historyId), changed: !!cursor };
+}
+
 module.exports = {
+  changes,
   name: 'gmail', PAGE_SIZE, TRASH: 'TRASH',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
