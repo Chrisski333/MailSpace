@@ -335,7 +335,10 @@ function registerIpc() {
 
   handle('accounts:list', () => store.listAccounts());
   handle('accounts:save', async (account) => {
+    const before = account.id ? store.listAccounts().find((a) => a.id === account.id) : null;
     const id = store.saveAccount(account);
+    // Cached messages of the old mailbox must not appear under a new one.
+    mail.accountChanged(before, store.listAccounts().find((a) => a.id === id));
     await mail.disconnect(id);
     watcher.restart(id);
     return id;
@@ -393,6 +396,17 @@ function registerIpc() {
   handle('mail:createFolder', (id, parent, name) => mail.createFolder(id, parent, name));
   handle('mail:renameFolder', (id, folder, name) => mail.renameFolder(id, folder, name));
   handle('mail:deleteFolder', (id, folder) => mail.deleteFolder(id, folder));
+
+  // Spam: move to the spam folder (and back with "Not spam").
+  handle('mail:spam', (id, folder, uid, info) => mail.markSpam(id, folder, uid, info));
+  handle('mail:notSpam', (id, folder, uid, info) => mail.unmarkSpam(id, folder, uid, info));
+
+  // Local cache: instant start, full-text search, settings.
+  handle('cache:folders', (id) => mail.cachedFolders(id));
+  handle('cache:list', (id, folder) => mail.cachedList(id, folder));
+  handle('cache:search', (ids, query) => mail.searchAll(ids, query));
+  handle('cache:stats', () => mail.cacheStats());
+  handle('cache:clear', () => mail.clearCache());
 
   // Print / PDF, separate message windows
   handle('mail:print', (event, html, mode, title) => printPage(html, mode === 'pdf' ? 'pdf' : 'print', title, senderWindow(event)), true);
@@ -551,7 +565,10 @@ function buildMenu() {
       { type: 'separator' },
       { label: t('toggleFlag'), click: send('flag') },
       { label: t('markUnread'), click: send('unread') },
-      { label: t('snooze') + '…', click: send('snooze') }
+      { label: t('snooze') + '…', click: send('snooze') },
+      { type: 'separator' },
+      { label: t('markSpam'), click: send('junk') },
+      { label: t('notSpam'), click: send('notJunk') }
     ] },
     { label: t('menuView'), submenu: [
       { label: t('conversationView'), click: send('toggleThreads') },
@@ -592,44 +609,10 @@ if (!app.requestSingleInstanceLock()) {
 
     // Push: IMAP IDLE tells the window about new messages immediately.
     watcher.init((event) => toWindow('mail:changed', event));
-    // Print / PDF, separate message windows
-  handle('mail:print', (event, html, mode, title) => printPage(html, mode === 'pdf' ? 'pdf' : 'print', title, senderWindow(event)), true);
-  handle('window:openMessage', (id, folder, uid) => openMessageWindow(id, folder, uid));
-  // Reply/forward from a message window: the composer is in the main window.
-  handle('window:compose', (kind, id, folder, uid) => {
-    tray.showWindow();
-    toWindow('composeFor', { kind, accountId: id, folder, uid });
-  });
+    // Offline / online again: the window shows a note and keeps using the cache.
+    mail.events.on('offline', (accountId, offline) => toWindow('mail:offline', { accountId, offline }));
 
-  // Backup and restore of settings and accounts (never passwords).
-  handle('backup:export', async (event) => {
-    const day = new Date().toISOString().slice(0, 10);
-    const { canceled, filePath } = await dialog.showSaveDialog(senderWindow(event), {
-      defaultPath: path.join(app.getPath('documents'), `MailSpace-${day}.mailspace.json`),
-      filters: [{ name: 'MailSpace', extensions: ['json'] }]
-    });
-    if (canceled || !filePath) return false;
-    fs.writeFileSync(filePath, JSON.stringify(store.exportBackup(app.getVersion()), null, 2), { mode: 0o600 });
-    return true;
-  });
-  handle('backup:import', async (event) => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow(event), {
-      properties: ['openFile'],
-      filters: [{ name: 'MailSpace', extensions: ['json'] }]
-    });
-    if (canceled || !filePaths[0]) return null;
-    let backup;
-    try { backup = JSON.parse(fs.readFileSync(filePaths[0], 'utf8')); } catch { backup = null; }
-    const result = store.importBackup(backup);
-    const settings = store.getSettings();
-    nativeTheme.themeSource = settings.theme;
-    buildMenu();
-    tray.refresh(settings.showTray !== false, translator());
-    watcher.sync();
-    return result;
-  });
-
-  // Send later / snooze.
+    // Send later / snooze.
     scheduler.init((event) => {
       toWindow('scheduled', event);
       if (event.type === 'returned' || event.type === 'sent') toWindow('mail:changed', { accountId: event.accountId });

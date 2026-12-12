@@ -40,6 +40,23 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - Read, reply, reply all, forward, flag, mark unread, move, archive, delete, search
 - **Print** and **save as PDF** (button "…" in the reading pane, `Ctrl/Cmd+P`, `Ctrl/Cmd+Shift+P`)
 - **Open a message in its own window** (double-click or `Enter`)
+- **Context menu** on messages (right-click) with the actions of the reading pane: reply, open in
+  window, read/unread, flag, remind me, archive, spam, move to folder, print, PDF, delete; for
+  several selected messages the actions that apply to all of them
+- **Mark as spam / Not spam** (toolbar, context menu, menu Message, `J` / `Shift+J`): spam goes to the
+  spam folder of the account, "Not spam" moves it back to the folder it came from (else to the
+  inbox). IMAP servers also get the keywords `$Junk`/`Junk` or `$NotJunk`/`NonJunk`, so server-side
+  spam filters can learn from them
+- **Collapsible sidebar** like Thunderbird: the arrow (or a click on the name) collapses the folder
+  list of an account, folders with subfolders have their own arrow; collapsed entries show their
+  unread messages and are remembered
+- **Local cache** (can be switched off and deleted in the settings): fast start with the folders and
+  messages as last seen, **offline reading** and **full-text search**. The newest 50 messages of every
+  folder (and every opened message) are kept on the computer, the server is asked right afterwards.
+  The search looks in the current folder (server and cache) or, with the folder button in the
+  search field, in all folders; accents are ignored. Without a connection MailSpace shows a note and
+  keeps working with the cache. The cache is a SQLite database in the user data folder (only
+  readable by the user); POP3 accounts keep their messages locally anyway
 - **Forgotten attachment warning**: if the text mentions an attachment ("attached", "Anhang",
   "pièce jointe", … in all 12 languages) but no file is attached, MailSpace asks before sending;
   quoted and forwarded text is ignored

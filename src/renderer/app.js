@@ -43,7 +43,10 @@ const state = {
   dragMessages: null,  // messages being dragged onto a folder
   scheduled: [],       // "send later" and snoozed messages
   remoteAllowed: false,
-  update: null         // latest update status event from the main process
+  update: null,        // latest update status event from the main process
+  opening: null,       // promise of the message being opened (context menu)
+  offline: new Set(),  // accounts currently without connection (cache in use)
+  searchAll: false     // search all folders (local full-text index) instead of the current one
 };
 
 /* ------------------------------------------------------------------ */
@@ -90,7 +93,7 @@ function toast(msg, isError = false) {
  * Error codes from the main process that have a translated, more helpful
  * explanation (see explain() in src/main/mail.js).
  */
-const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled', NO_BACKUP: 'noBackup' };
+const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled', NO_BACKUP: 'noBackup', OFFLINE: 'errOffline', NO_JUNK: 'noJunk' };
 
 /** Text to show for an error: the translated explanation if there is one. */
 const errorText = (err) => {
@@ -155,6 +158,22 @@ function sortedFolders(accountId) {
   const own = list.filter((x) => x.f.role === 'folder')
     .sort((a, b) => (a.f.delimiter && b.f.delimiter ? a.f.path.localeCompare(b.f.path) : a.i - b.i));
   return [...special, ...own].map((x) => x.f);
+}
+
+/**
+ * Fast start: fill the sidebar with the folder lists of the local cache
+ * (the server is asked right afterwards). Returns false when nothing is
+ * cached yet, e.g. on the first start.
+ */
+async function primeFromCache() {
+  state.accounts = await api.listAccounts();
+  let any = false;
+  await Promise.all(state.accounts.map(async (a) => {
+    const folders = needsSecret(a) ? null : await api.cachedFolders(a.id).catch(() => null);
+    if (folders) any = true;
+    state.folders[a.id] = folders || [];
+  }));
+  return any;
 }
 
 /** Load folders for all accounts and redraw the sidebar. */
@@ -254,15 +273,62 @@ function sectionHead(text, actionIcon, actionTitle, onAction) {
   return head;
 }
 
-/** Create a clickable sidebar entry. */
-function sidebarItem({ iconName, text, badge, active, depth, onClick }) {
+/**
+ * Create a clickable sidebar entry. `twisty` ('open' or 'closed') adds the
+ * small arrow of a folder with subfolders; a click on it calls onToggle.
+ */
+function sidebarItem({ iconName, text, badge, active, depth, onClick, twisty, onToggle }) {
   const el = document.createElement('div');
   el.className = 'folder' + (active ? ' active' : '');
   if (depth) el.style.paddingLeft = `${12 + depth * 16}px`;
-  el.innerHTML = `<span class="folder-label">${icon(iconName)}<span>${esc(text)}</span></span>` +
+  // The arrow sits in the indentation, so folder names stay aligned.
+  el.style.setProperty('--twisty-left', `${(depth || 0) * 16 - 2}px`);
+  el.innerHTML = `<span class="folder-label">${twisty ? `<button class="twisty${twisty === 'open' ? ' open' : ''}" title="${esc(t(twisty === 'open' ? 'collapse' : 'expand'))}">${icon('chevron')}</button>` : ''}${icon(iconName)}<span>${esc(text)}</span></span>` +
     (badge ? `<span class="badge">${badge}</span>` : '');
   el.onclick = onClick;
+  if (twisty) $('.twisty', el).onclick = (e) => { e.stopPropagation(); onToggle(); };
   return el;
+}
+
+/* --- Collapsing accounts and folders (like Thunderbird) --------------- */
+
+/** Keys of collapsed sidebar entries (stored in the settings). */
+const collapsedKeys = () => new Set(state.settings.collapsed || []);
+const accountKey = (accountId) => `a:${accountId}`;
+const folderKey = (accountId, path) => `f:${accountId}:${path}`;
+
+/** Collapse or expand an account or folder and remember it. */
+async function toggleCollapsed(key) {
+  const keys = collapsedKeys();
+  if (keys.has(key)) keys.delete(key); else keys.add(key);
+  state.settings.collapsed = [...keys];
+  renderSidebar();
+  state.settings = await guard(() => api.saveSettings({ collapsed: [...keys] })) || state.settings;
+}
+
+/**
+ * Folders of an account as shown in the sidebar: each with `children`
+ * (does it have subfolders?) and `hidden` (inside a collapsed folder).
+ * Subfolders follow their parent with a greater depth (sortedFolders()).
+ */
+function folderTree(accountId) {
+  const list = sortedFolders(accountId).map((f) => ({ f, depth: f.role === 'folder' ? f.depth || 0 : 0 }));
+  const keys = collapsedKeys();
+  let hideBelow = Infinity;
+  list.forEach((x, i) => {
+    const next = list[i + 1];
+    x.children = x.f.role === 'folder' && !!next && next.f.role === 'folder' && next.depth > x.depth;
+    if (x.depth <= hideBelow) hideBelow = Infinity;
+    x.hidden = x.depth > hideBelow;
+    x.collapsed = x.children && keys.has(folderKey(accountId, x.f.path));
+    if (!x.hidden && x.collapsed) hideBelow = x.depth;
+    // A collapsed folder shows the unread messages of its subfolders too.
+    x.unseen = x.f.unseen || 0;
+    if (x.collapsed) {
+      for (let j = i + 1; j < list.length && list[j].depth > x.depth; j++) x.unseen += list[j].f.unseen || 0;
+    }
+  });
+  return list;
 }
 
 /** Let messages be dropped onto a folder entry (moves them there). */
@@ -326,24 +392,55 @@ function renderSidebar() {
     const block = document.createElement('div');
     block.className = 'account-block';
     block.dataset.id = acc.id;
+    const collapsed = collapsedKeys().has(accountKey(acc.id));
     const head = sectionHead(accountLabel(acc), 'edit', t('editAccount'), () => openAccountDialog(acc));
     head.classList.add('drag-handle');
+    head.classList.toggle('collapsed', collapsed);
+    head.classList.toggle('offline', state.offline.has(acc.id));
     head.draggable = true;
     head.title = t('dragToReorder');
+    // The arrow (and a click on the name) collapses the account's folder list.
+    const twisty = document.createElement('button');
+    twisty.className = 'twisty' + (collapsed ? '' : ' open');
+    twisty.title = t(collapsed ? 'expand' : 'collapse');
+    twisty.innerHTML = icon('chevron');
+    twisty.onclick = (e) => { e.stopPropagation(); toggleCollapsed(accountKey(acc.id)); };
+    head.prepend(twisty);
+    head.querySelector('span').onclick = () => toggleCollapsed(accountKey(acc.id));
+    if (state.offline.has(acc.id)) {
+      const mark = document.createElement('span');
+      mark.className = 'offline-mark';
+      mark.title = t('offlineAccount');
+      mark.innerHTML = icon('offline');
+      head.querySelector('span').after(mark);
+    }
+    // Collapsed: the account's unread messages in the inbox next to its name.
+    const unread = inboxOf(acc.id)?.unseen || 0;
+    if (collapsed && unread) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = unread;
+      head.querySelector('.section-action').before(b);
+    }
     head.addEventListener('contextmenu', (e) => accountMenu(e, acc));
     block.append(head);
     nav.append(block);
+    if (collapsed) continue;
     if (needsSecret(acc)) {
       block.append(sidebarItem({ iconName: 'key', text: t('completeAccount'), onClick: () => openAccountDialog(acc) }));
     }
-    for (const f of sortedFolders(acc.id)) {
+    for (const x of folderTree(acc.id)) {
+      if (x.hidden) continue;
+      const f = x.f;
       const item = sidebarItem({
         iconName: ROLE_ICONS[f.role] || 'folder',
         text: folderName(f),
-        badge: f.role === 'sent' || f.role === 'drafts' ? 0 : f.unseen,
-        depth: f.role === 'folder' ? f.depth || 0 : 0,
+        badge: f.role === 'sent' || f.role === 'drafts' ? 0 : x.unseen,
+        depth: x.depth,
         active: state.current?.type === 'folder' && state.current.accountId === acc.id && state.current.folder === f.path,
-        onClick: () => openFolder(acc.id, f)
+        onClick: () => openFolder(acc.id, f),
+        twisty: x.children ? (x.collapsed ? 'closed' : 'open') : null,
+        onToggle: () => toggleCollapsed(folderKey(acc.id, f.path))
       });
       item.addEventListener('contextmenu', (e) => folderMenu(e, acc, f));
       makeDropTarget(item, acc.id, f.path);
@@ -451,6 +548,11 @@ async function openCurrent() {
  */
 async function fetchPage(page) {
   const cur = state.current;
+  // Search in all folders: answered by the local full-text index.
+  if (state.query && state.searchAll) {
+    if (page > 0) return { total: state.total, messages: [] };
+    return api.searchAll(cur.type === 'folder' ? [cur.accountId] : cur.accountIds, state.query);
+  }
   if (cur.type === 'folder') {
     const res = await api.list(cur.accountId, cur.folder, page, state.query);
     res.messages.forEach((m) => { m.accountId = cur.accountId; m.folder = cur.folder; });
@@ -471,19 +573,32 @@ async function fetchPage(page) {
 }
 
 /**
- * (Re-)load the current mailbox; `append` loads the next page. `quiet`
- * keeps the list on screen while loading (automatic refresh).
+ * First page of the current mailbox as stored in the local cache (null if
+ * nothing is cached). Shown at once while the server is asked.
  */
-async function loadMessages(append = false, quiet = false) {
-  if (!state.current) return;
-  $('#folder-title').textContent = state.current.name;
-  if (!append) {
-    state.page = 0;
-    if (!quiet) $('#message-list').innerHTML = `<li class="muted">${esc(t('loading'))}</li>`;
-  }
-  const res = await guard(() => fetchPage(state.page));
-  if (!res) { if (!quiet) $('#message-list').innerHTML = ''; return; }
-  state.messages = append ? state.messages.concat(res.messages) : res.messages;
+async function cachedPage() {
+  const cur = state.current;
+  const ids = cur.type === 'folder' ? [cur.accountId] : cur.accountIds;
+  const parts = await Promise.all(ids.map(async (id) => {
+    const folder = cur.type === 'folder' ? cur.folder : inboxOf(id)?.path;
+    if (folder == null) return null;
+    const res = await api.cachedList(id, folder).catch(() => null);
+    res?.messages.forEach((m) => { m.accountId = id; m.folder = folder; });
+    return res;
+  }));
+  if (parts.every((p) => !p)) return null;
+  const ok = parts.filter(Boolean);
+  return {
+    total: ok.reduce((n, p) => n + p.total, 0),
+    messages: ok.flatMap((p) => p.messages).sort((a, b) => b.date.localeCompare(a.date))
+  };
+}
+
+/** Show a page of messages (see loadMessages). */
+function showPage(res, append) {
+  // Search results of the local index may repeat on later server pages.
+  const known = append ? new Set(state.messages.map(msgKey)) : null;
+  state.messages = append ? state.messages.concat(res.messages.filter((m) => !known.has(msgKey(m)))) : res.messages;
   state.total = res.total;
   // The open message may have disappeared (moved, deleted or sent elsewhere).
   if (!append && state.selected && !state.messages.some((m) => sameMsg(m, state.selected.summary))) {
@@ -491,16 +606,45 @@ async function loadMessages(append = false, quiet = false) {
     renderMessage();
   }
   renderList();
+}
+
+/**
+ * (Re-)load the current mailbox; `append` loads the next page. `quiet`
+ * keeps the list on screen while loading (automatic refresh). Otherwise the
+ * cached copy of the mailbox is shown at once while the server is asked.
+ */
+async function loadMessages(append = false, quiet = false) {
+  if (!state.current) return;
+  const current = state.current;
+  $('#folder-title').textContent = current.name;
+  renderOfflineNote();
+  if (!append) {
+    state.page = 0;
+    const early = !quiet && !state.query ? await cachedPage() : null;
+    if (early && state.current === current) showPage(early, false);
+    else if (!quiet) $('#message-list').innerHTML = `<li class="muted">${esc(t('loading'))}</li>`;
+  }
+  const res = await guard(() => fetchPage(state.page));
+  // The user may have opened another mailbox in the meantime.
+  if (state.current !== current) return;
+  if (!res) { if (!quiet && !state.messages.length) $('#message-list').innerHTML = ''; return; }
+  showPage(res, append);
+  if (append) return;
   // POP3 accounts download new mail while listing; refresh their (local,
   // therefore cheap) folder counts so the sidebar badges are up to date.
-  if (!append) {
-    const ids = state.current.type === 'unified' ? state.current.accountIds : [state.current.accountId];
-    const pop = ids.filter((id) => accountById(id)?.protocol === 'pop3');
-    if (pop.length) {
-      await Promise.all(pop.map(async (id) => { state.folders[id] = await api.folders(id).catch(() => state.folders[id]); }));
-      renderSidebar();
-    }
+  const ids = current.type === 'unified' ? current.accountIds : [current.accountId];
+  const pop = ids.filter((id) => accountById(id)?.protocol === 'pop3');
+  if (pop.length) {
+    await Promise.all(pop.map(async (id) => { state.folders[id] = await api.folders(id).catch(() => state.folders[id]); }));
+    renderSidebar();
   }
+}
+
+/** Note above the list while the shown accounts have no connection. */
+function renderOfflineNote() {
+  const cur = state.current;
+  const ids = !cur ? [] : cur.type === 'folder' ? [cur.accountId] : cur.accountIds;
+  $('#offline-note').classList.toggle('hidden', !ids.some((id) => state.offline.has(id)));
 }
 
 /** Identity of a message across accounts. */
@@ -537,6 +681,8 @@ function renderList() {
   for (const k of [...state.sel]) if (!keys.has(k)) state.sel.delete(k);
   const showRecipient = ['sent', 'drafts'].includes(state.current?.role);
   const showAccount = state.current?.type === 'unified';
+  // Results of "search all folders": account and folder of each message.
+  const showFolder = !!(state.query && state.searchAll);
   state.rows.forEach((row, index) => {
     const m = row.latest;
     const li = document.createElement('li');
@@ -548,9 +694,10 @@ function renderList() {
     const count = row.messages.length > 1 ? `<span class="thread-count">${row.messages.length}</span>` : '';
     li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
       <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${row.flagged ? icon('flag', 'flag-mark') : ''}</div>
-      ${showAccount ? `<div class="account-tag">${esc(accountLabel(accountById(m.accountId)))}</div>` : ''}`;
+      ${showAccount || showFolder ? `<div class="account-tag">${esc(locationOf(m, showFolder))}</div>` : ''}`;
     li.onclick = (e) => clickRow(row, index, e);
     li.ondblclick = () => openMessageWindow(row.latest);
+    li.addEventListener('contextmenu', (e) => rowMenu(e, row, index));
     // Drag messages onto a folder in the sidebar.
     li.draggable = true;
     li.addEventListener('dragstart', (e) => {
@@ -567,6 +714,17 @@ function renderList() {
   });
   $('#folder-count').textContent = state.total ? ` ${state.total}` : '';
   $('#list-more').classList.toggle('hidden', state.messages.length >= state.total);
+}
+
+/** "Account" or "Account · Folder" for the tag below a list row. */
+function locationOf(m, withFolder) {
+  const parts = [];
+  if (state.accounts.length > 1 || !withFolder) parts.push(accountLabel(accountById(m.accountId)));
+  if (withFolder) {
+    const f = state.folders[m.accountId]?.find((x) => x.path === m.folder);
+    parts.push(f ? folderName(f) : m.folder);
+  }
+  return parts.join(' · ');
 }
 
 /** Update the "selected" marks without rebuilding the list. */
@@ -662,7 +820,12 @@ async function refreshCounts(list) {
 /* Reading pane                                                        */
 /* ------------------------------------------------------------------ */
 
-async function openMessage(summary) {
+function openMessage(summary) {
+  state.opening = loadAndShow(summary);
+  return state.opening;
+}
+
+async function loadAndShow(summary) {
   const msg = await guard(() => api.get(summary.accountId, summary.folder, summary.uid));
   if (!msg) return;
   if (!summary.seen) { summary.seen = true; changeUnread(summary.accountId, summary.folder, -1); }
@@ -697,8 +860,9 @@ function renderMessage() {
   // Drafts can be opened in the composer.
   const isDraft = state.folders[accountId]?.find((f) => f.path === folder)?.role === 'drafts';
   $('#btn-edit-draft').classList.toggle('hidden', !isDraft);
+  // "Spam" or, in the spam folder, "Not spam".
+  showSpamButtons($('#reader-content .toolbar'), [m.summary]);
 
-  fillMoveSelect($('#move-target'), accountId, folder);
   renderThreadPanel(m);
 
   renderSenderCheck(m);
@@ -790,9 +954,20 @@ function renderThreadPanel(m) {
   }
 }
 
+/** Is a message in the spam folder of its account? */
+const inJunk = (m) => folderWithRole(m.accountId, 'junk')?.path === m.folder;
+
+/** Show either the "Spam" or the "Not spam" button of a toolbar. */
+function showSpamButtons(bar, list) {
+  const junk = list.length > 0 && list.every(inJunk);
+  $('[data-act="junk"]', bar).classList.toggle('hidden', junk);
+  $('[data-act="notJunk"]', bar).classList.toggle('hidden', !junk);
+}
+
 /** Reading pane while several conversations/messages are selected. */
 function renderMulti() {
   const list = selectedMessages();
+  showSpamButtons($('#reader-multi'), list);
   $('#multi-count').textContent = t('nMessages', { n: list.length });
   const accounts = new Set(list.map((m) => m.accountId));
   const sel = $('#multi-move');
@@ -848,6 +1023,8 @@ async function messageAction(act) {
       return renderList();
     default: break;
   }
+  // A message opened from the context menu may still be loading.
+  if (state.opening) await state.opening;
   const list = selectedMessages();
   const m = state.selected;
   if (!list.length) return undefined;
@@ -882,13 +1059,19 @@ async function messageAction(act) {
       if (done.length) { removeMessages(done); refreshCounts(done); }
       return undefined;
     }
-    case 'archive':
-    case 'junk': {
-      // Every message goes to the archive/junk folder of its own account.
+    case 'junk': return markSpam(list.filter((x) => !inJunk(x)));
+    case 'notJunk': return markNotSpam(list.filter(inJunk));
+    case 'move': {
+      if (new Set(list.map((x) => x.accountId)).size > 1) return toast(t('moveOneAccount'), true);
+      const target = await chooseFolder(list[0].accountId, list.every((x) => x.folder === list[0].folder) ? list[0].folder : null);
+      return target && moveMessages(list, target);
+    }
+    case 'archive': {
+      // Every message goes to the archive folder of its own account.
       const byAccount = new Map();
       for (const x of list) {
         const target = folderWithRole(x.accountId, act);
-        if (!target) { toast(t(act === 'archive' ? 'noArchive' : 'noJunk'), true); return undefined; }
+        if (!target) { toast(t('noArchive'), true); return undefined; }
         if (!byAccount.has(target.path + '|' + x.accountId)) byAccount.set(target.path + '|' + x.accountId, { target: target.path, list: [] });
         byAccount.get(target.path + '|' + x.accountId).list.push(x);
       }
@@ -911,6 +1094,114 @@ async function printMessage(m, mode) {
   });
   const done = await guard(() => api.printMessage(html, mode, m.subject || t('noSubject')));
   if (done && mode === 'pdf') toast(t('pdfSaved'));
+}
+
+/**
+ * Mark messages as spam: each goes to the spam folder of its account (the
+ * main process remembers where it came from, see "Not spam").
+ */
+async function markSpam(list) {
+  if (!list.length) return;
+  const done = [];
+  for (const x of list) {
+    let messageId = x.messageId;
+    if (!messageId && state.selected && sameMsg(state.selected.summary, x)) messageId = state.selected.messageId;
+    if (await guard(() => api.markSpam(x.accountId, x.folder, x.uid, { messageId }).then(() => true))) done.push(x);
+  }
+  if (done.length) {
+    removeMessages(done);
+    toast(t('markedSpam', { n: done.length }));
+    refreshCounts(done);
+  }
+}
+
+/** "Not spam": move messages from the spam folder back to where they came from. */
+async function markNotSpam(list) {
+  if (!list.length) return;
+  const done = [];
+  for (const x of list) {
+    let messageId = x.messageId;
+    if (!messageId && state.selected && sameMsg(state.selected.summary, x)) messageId = state.selected.messageId;
+    if (await guard(() => api.notSpam(x.accountId, x.folder, x.uid, { messageId }).then(() => true))) done.push(x);
+  }
+  if (done.length) {
+    removeMessages(done);
+    toast(t('notSpamDone', { n: done.length }));
+    refreshCounts(done);
+  }
+}
+
+/** Ask for a folder of an account ("Move to…"); resolves to its path or null. */
+function chooseFolder(accountId, exclude) {
+  return new Promise((resolve) => {
+    const dlg = $('#picker');
+    dlg.innerHTML = `<div class="modal-head">${esc(t('moveToFolder'))}</div>
+      <div class="modal-body"><select id="cf-folder" size="12" class="folder-pick"></select></div>
+      <div class="modal-foot"><button id="cf-cancel">${esc(t('cancel'))}</button>
+        <button id="cf-ok" class="primary">${esc(t('move'))}</button></div>`;
+    const sel = $('#cf-folder', dlg);
+    fillMoveSelect(sel, accountId, exclude);
+    sel.querySelector('option[value=""]')?.remove();
+    sel.selectedIndex = 0;
+    const finish = (value) => { dlg.close(); resolve(value || null); };
+    $('#cf-cancel', dlg).onclick = () => finish(null);
+    $('#cf-ok', dlg).onclick = () => finish(sel.value);
+    sel.ondblclick = () => finish(sel.value);
+    sel.onkeydown = (e) => { if (e.key === 'Enter') finish(sel.value); };
+    dlg.oncancel = () => resolve(null);
+    dlg.showModal();
+    sel.focus();
+  });
+}
+
+/**
+ * Context menu of a row in the message list: the actions of the reading
+ * pane's toolbar (and of its "more" menu). A row that is not selected
+ * becomes the selection first, as in Thunderbird and Apple Mail.
+ */
+function rowMenu(e, row, index) {
+  e.preventDefault();
+  if (!state.sel.has(row.key)) {
+    state.sel = new Set([row.key]);
+    state.anchor = index;
+    markSelection();
+    openMessage(row.latest);
+  }
+  const list = selectedMessages();
+  const single = state.sel.size === 1;
+  const m = row.latest;
+  const act = (name) => () => messageAction(name);
+  const isDraft = single && state.folders[m.accountId]?.find((f) => f.path === m.folder)?.role === 'drafts';
+  const junk = list.every(inJunk);
+  const oneAccount = new Set(list.map((x) => x.accountId)).size === 1;
+  const items = [];
+  if (single) {
+    if (isDraft) items.push({ icon: 'edit', label: t('editDraft'), action: act('editDraft') });
+    items.push(
+      { icon: 'reply', label: t('reply'), action: act('reply') },
+      { icon: 'replyAll', label: t('replyAll'), action: act('replyAll') },
+      { icon: 'forward', label: t('forward'), action: act('forward') },
+      { icon: 'window', label: t('openInWindow'), action: () => openMessageWindow(m) },
+      '-'
+    );
+  }
+  items.push(
+    list.some((x) => !x.seen)
+      ? { icon: 'read', label: t('markRead'), action: act('read') }
+      : { icon: 'unread', label: t('markUnread'), action: act('unread') },
+    { icon: 'flag', label: t('toggleFlag'), action: act('flag') },
+    { icon: 'clock', label: `${t('snooze')}…`, action: act('snooze') },
+    { icon: 'archive', label: t('archive'), action: act('archive') },
+    junk ? { icon: 'notJunk', label: t('notSpam'), action: act('notJunk') } : { icon: 'junk', label: t('markSpam'), action: act('junk') }
+  );
+  if (oneAccount) items.push({ icon: 'move', label: `${t('moveToFolder')}…`, action: act('move') });
+  if (single) {
+    items.push('-',
+      { icon: 'print', label: t('print'), action: act('print') },
+      { icon: 'pdf', label: t('savePdf'), action: act('savePdf') });
+  }
+  items.push('-', { icon: 'trash', label: t('delete'), danger: true, action: act('delete') });
+  contextMenu(e, items);
 }
 
 /** "More" button of the reading pane: print, PDF, own window. */
@@ -1327,8 +1618,8 @@ function contextMenu(e, items) {
   }
   document.body.append(menu);
   const r = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(e.clientX, window.innerWidth - r.width - 4)}px`;
-  menu.style.top = `${Math.min(e.clientY, window.innerHeight - r.height - 4)}px`;
+  menu.style.left = `${Math.max(4, Math.min(e.clientX, window.innerWidth - r.width - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(e.clientY, window.innerHeight - r.height - 4))}px`;
   setTimeout(() => document.addEventListener('mousedown', outsideClose), 0);
 }
 function outsideClose(e) { if (!e.target.closest('#ctx-menu')) closeContextMenu(); }
@@ -1508,7 +1799,7 @@ function openShortcuts() {
     [`${k}N`, t('newMessage')], [`${k}R`, t('reply')], [`${k}Shift+R`, t('replyAll')], [`${k}L`, t('forward')],
     [`${k}Enter`, t('send')], ['F5', t('getMail')], [`${k}K`, t('search')],
     ['↑ ↓ / F B', t('kbNextPrev')], ['Shift+↑ ↓', t('kbExtend')], [`${k}A`, t('kbSelectAll')], ['N', t('kbNextUnread')],
-    ['M', t('kbToggleRead')], ['S', t('toggleFlag')], ['A', t('archive')], ['J', t('kbJunk')],
+    ['M', t('kbToggleRead')], ['S', t('toggleFlag')], ['A', t('archive')], ['J', t('kbJunk')], ['Shift+J', t('notSpam')],
     ['Z', t('snooze')], ['Del', t('delete')], ['Enter', t('openInWindow')], [`${k}P`, t('print')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
   ];
   const dlg = $('#modal');
@@ -1559,7 +1850,7 @@ function onKey(e) {
     m: () => messageAction('toggleRead'),
     s: () => messageAction('flag'),
     a: () => messageAction('archive'),
-    j: () => messageAction('junk'),
+    j: () => messageAction(e.shiftKey ? 'notJunk' : 'junk'),
     z: () => messageAction('snooze'),
     t: () => messageAction('toggleThreads'),
     '?': () => openShortcuts(),
@@ -1616,6 +1907,10 @@ function openSettings() {
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
+      <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
+      <label class="check indent"><input type="checkbox" name="offlineDownload"> ${esc(t('offlineDownload'))}</label>
+      <div class="row"><span id="s-cache-info" class="hint"></span><span class="spacer"></span>
+        <button id="s-cache-clear">${icon('trash')}<span>${esc(t('clearCache'))}</span></button></div>
       <label class="check"><input type="checkbox" name="showTray"> ${esc(t('showTray'))}</label>
       <label class="check"><input type="checkbox" name="closeToTray"> ${esc(t('closeToTray'))}</label>
       <div class="row"><span id="s-default-state" class="hint"></span><span class="spacer"></span>
@@ -1643,6 +1938,18 @@ function openSettings() {
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
   f('trackingProtection').checked = s.trackingProtection !== false;
+  f('offlineCache').checked = s.offlineCache !== false;
+  f('offlineDownload').checked = s.offlineDownload !== false;
+  f('offlineDownload').disabled = !f('offlineCache').checked;
+  f('offlineCache').onchange = () => { f('offlineDownload').disabled = !f('offlineCache').checked; };
+  const showCache = async () => {
+    const st = await api.cacheStats().catch(() => null);
+    $('#s-cache-info', dlg).textContent = st ? t('cacheInfo', { n: st.messages, offline: st.offline, size: fmtSize(st.bytes) }) : '';
+  };
+  showCache();
+  $('#s-cache-clear', dlg).onclick = async () => {
+    if (await guard(() => api.clearCache().then(() => true))) { toast(t('cacheCleared')); showCache(); }
+  };
   $('#s-backup', dlg).onclick = () => backupSettings();
   $('#s-restore', dlg).onclick = () => { dlg.close(); restoreSettings(); };
   f('push').checked = s.push !== false;
@@ -1671,6 +1978,8 @@ function openSettings() {
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
       trackingProtection: f('trackingProtection').checked,
+      offlineCache: f('offlineCache').checked,
+      offlineDownload: f('offlineDownload').checked,
       push: f('push').checked,
       conversationView: f('conversationView').checked,
       showTray: f('showTray').checked,
@@ -1813,7 +2122,6 @@ async function init() {
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   $('#btn-edit-draft').onclick = () => messageAction('editDraft');
   $('#btn-more-actions').onclick = (e) => moreMenu(e);
-  $('#move-target').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
   $('#multi-move').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
   document.querySelectorAll('#reader-multi [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   let searchTimer;
@@ -1821,6 +2129,16 @@ async function init() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { state.query = e.target.value.trim(); loadMessages(); }, 400);
   };
+  // Search scope: the current folder (server + local index) or all folders
+  // of the shown accounts (local full-text index).
+  $('#search-scope').onclick = () => {
+    state.searchAll = !state.searchAll;
+    $('#search-scope').classList.toggle('active', state.searchAll);
+    $('#search-scope').title = t(state.searchAll ? 'searchAllFolders' : 'searchThisFolder');
+    if (state.query) loadMessages();
+    $('#search').focus();
+  };
+  $('#search-scope').title = t('searchThisFolder');
   api.onMenu(messageAction);
 
   document.addEventListener('keydown', onKey);
@@ -1830,6 +2148,14 @@ async function init() {
 
   // Background events from the main process
   api.onMailChanged(onMailChanged);
+  // An account lost or regained its connection: mark it, use the cache.
+  api.onOffline(({ accountId, offline }) => {
+    const was = state.offline.size;
+    if (offline) state.offline.add(accountId); else state.offline.delete(accountId);
+    renderSidebar();
+    renderOfflineNote();
+    if (!offline && was && !state.offline.size) refreshAll();
+  });
   api.onScheduled((ev) => {
     if (ev.type === 'sent') toast(t('scheduledSent', { subject: ev.subject || t('noSubject') }));
     if (ev.type === 'returned') api.notify('MailSpace', t('snoozeReturned', { subject: ev.subject || t('noSubject') }));
@@ -1840,10 +2166,20 @@ async function init() {
   api.onComposeFor(composeFor);
   api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
 
-  await loadSidebar();
-  // Start with the unified inbox of the last selected group.
-  if (state.accounts.length) await openGroupStart(activeGroup());
-  else openAccountDialog();
+  // Fast start: show the cached folders and messages at once, then ask the
+  // servers (loadMessages() itself shows the cache first, then the server).
+  if (await primeFromCache()) {
+    renderGroupSwitch();
+    renderSidebar();
+    await openGroupStart(activeGroup());
+    await loadSidebar();
+    if (!state.current && state.accounts.length) await openGroupStart(activeGroup());
+  } else {
+    await loadSidebar();
+    // Start with the unified inbox of the last selected group.
+    if (state.accounts.length) await openGroupStart(activeGroup());
+    else openAccountDialog();
+  }
   scheduleChecks();
   updateBadge();
   loadScheduled();

@@ -45,8 +45,12 @@
           <h2 id="folder-title" data-i18n="welcome"></h2>
           <span id="folder-count" class="muted"></span>
         </div>
-        <div class="search-box"><span data-icon="search"></span><input id="search" type="search" data-i18n-ph="search"></div>
+        <div class="search-box"><span data-icon="search"></span><input id="search" type="search" data-i18n-ph="search">
+          <!-- Search scope: this folder / all folders (local full-text index) -->
+          <button id="search-scope" class="icon-btn"><span data-icon="folders"></span></button></div>
       </div>
+      <!-- Shown while an account of the list has no connection -->
+      <div id="offline-note" class="offline-note hidden"><span data-icon="offline"></span><span data-i18n="offlineNote"></span></div>
       <ul id="message-list"></ul>
       <div id="list-more" class="hidden"><button id="btn-more" data-i18n="loadMore"></button></div>
     </section>
@@ -67,6 +71,8 @@
           <button data-act="flag"><span data-icon="flag"></span><span data-i18n="toggleFlag"></span></button>
           <button data-act="archive"><span data-icon="archive"></span><span data-i18n="archive"></span></button>
           <button data-act="snooze"><span data-icon="clock"></span><span data-i18n="snooze"></span></button>
+          <button data-act="junk"><span data-icon="junk"></span><span data-i18n="markSpam"></span></button>
+          <button data-act="notJunk" class="hidden"><span data-icon="notJunk"></span><span data-i18n="notSpam"></span></button>
           <button data-act="delete" class="danger"><span data-icon="trash"></span><span data-i18n="delete"></span></button>
         </div>
         <select id="multi-move"></select>
@@ -81,7 +87,9 @@
           <button data-act="unread" class="icon-btn" data-i18n-title="markUnread"><span data-icon="unread"></span></button>
           <button data-act="snooze" class="icon-btn" data-i18n-title="snooze"><span data-icon="clock"></span></button>
           <button data-act="archive" class="icon-btn" data-i18n-title="archive"><span data-icon="archive"></span></button>
-          <select id="move-target"></select>
+          <button data-act="junk" class="icon-btn" data-i18n-title="markSpam"><span data-icon="junk"></span></button>
+          <button data-act="notJunk" class="icon-btn hidden" data-i18n-title="notSpam"><span data-icon="notJunk"></span></button>
+          <button data-act="move" class="icon-btn" data-i18n-title="moveToFolder"><span data-icon="move"></span></button>
           <button data-act="delete" class="icon-btn danger" data-i18n-title="delete"><span data-icon="trash"></span></button>
           <!-- Print, PDF and "open in window" (see moreMenu() in app.js) -->
           <button id="btn-more-actions" class="icon-btn" data-i18n-title="moreActions"><span data-icon="more"></span></button>

@@ -27,6 +27,8 @@ const ref = {
 let settings = {};
 let message = null;
 let remoteAllowed = false;
+/** Is the message in the account's spam folder? (decides Spam / Not spam) */
+let inJunk = false;
 
 /* --- Helpers (as in app.js) ------------------------------------------- */
 
@@ -125,6 +127,16 @@ async function action(act) {
     case 'delete':
       if (await guard(() => api.remove(ref.accountId, ref.folder, ref.uid).then(() => true))) window.close();
       break;
+    // Spam / not spam: the message leaves this folder, so the window closes
+    // (the main window refreshes its list when a message window closes).
+    case 'junk':
+    case 'notJunk': {
+      if ((act === 'junk') === inJunk) break;
+      const info = { messageId: message.messageId };
+      const call = act === 'junk' ? () => api.markSpam(ref.accountId, ref.folder, ref.uid, info) : () => api.notSpam(ref.accountId, ref.folder, ref.uid, info);
+      if (await guard(() => call().then(() => true))) window.close();
+      break;
+    }
     case 'print':
     case 'savePdf': {
       const html = MailRender.printDocument(message, {
@@ -165,6 +177,10 @@ async function init() {
   if (!message) { $('#reader-empty').textContent = t('messageGone'); return; }
   remoteAllowed = !!settings.loadRemoteImages;
   render();
+  // Spam or Not spam, depending on the folder (cached folder list first).
+  const folders = await api.cachedFolders(ref.accountId).catch(() => null) || await api.folders(ref.accountId).catch(() => []);
+  inJunk = folders.find((f) => f.role === 'junk')?.path === ref.folder;
+  $(`[data-act="${inJunk ? 'notJunk' : 'junk'}"]`).classList.remove('hidden');
 }
 
 init();

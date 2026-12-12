@@ -41,7 +41,7 @@ test('local store: folders, drafts, move, trash, import and export', async () =>
   assert.strictEqual(await mail.importFiles('pop', 'Trash', [dir]), 2);
 
   const folders = await mail.listFolders('pop');
-  assert.deepStrictEqual(folders.map((f) => f.role), ['inbox', 'drafts', 'sent', 'trash']);
+  assert.deepStrictEqual(folders.map((f) => f.role), ['inbox', 'drafts', 'sent', 'junk', 'trash']);
   const created = await mail.createFolder('pop', '', 'Projects');
   await mail.createFolder('pop', created, 'Old');
   const renamed = await mail.renameFolder('pop', created, 'Work');

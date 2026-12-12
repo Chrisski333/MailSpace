@@ -107,7 +107,15 @@
     // Triangle with exclamation mark: warning
     warning: ['M12 3l10 18H2z', 'M12 10v5', 'M12 18v.01'],
     // Box with arrow: backup / restore
-    backup: ['M4 7h16v13H4z', 'M3 4h18v3H3z', 'M12 10v7', 'M9 14l3 3 3-3']
+    backup: ['M4 7h16v13H4z', 'M3 4h18v3H3z', 'M12 10v7', 'M9 14l3 3 3-3'],
+    // Tray with arrow into it: not spam (back to the inbox)
+    notJunk: ['M4 14h4l1.5 3h5l1.5-3h4', 'M4 14l2-9h12l2 9v6H4z', 'M12 7v6', 'M9 10l3 3 3-3'],
+    // Folder with arrow: move to a folder
+    move: ['M3 6h6l2 2h10v11H3z', 'M10 13.5h7', 'M14 10.5l3 3-3 3'],
+    // Two stacked folders: search in all folders
+    folders: ['M7 8h5l1.5 1.5H21V19H7z', 'M3 5h5l1.5 1.5H17', 'M3 5v11h4'],
+    // Cloud with a slash: no connection
+    offline: ['M7 18h10a4 4 0 0 0 .8-7.9A6 6 0 0 0 6.3 9 4.5 4.5 0 0 0 7 18z', 'M4 4l16 16']
   };
 
   /**

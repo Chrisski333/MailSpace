@@ -4,7 +4,7 @@
  *
  * POP3 only offers the inbox, so messages are downloaded into
  * <userData>/cache/<accountId>/ (one .eml file per message plus index.json)
- * and all folders - Drafts, Sent, Trash and the user's own folders - exist
+ * and all folders - Drafts, Sent, Junk, Trash and the user's own folders - exist
  * only on this computer.
  */
 const fs = require('node:fs');
@@ -22,6 +22,7 @@ const BUILTIN = [
   { path: 'INBOX', name: 'Inbox', role: 'inbox' },
   { path: 'Drafts', name: 'Drafts', role: 'drafts' },
   { path: 'Sent', name: 'Sent', role: 'sent' },
+  { path: 'Junk', name: 'Junk', role: 'junk' },
   { path: 'Trash', name: 'Trash', role: 'trash' }
 ];
 

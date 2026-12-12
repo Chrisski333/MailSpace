@@ -34,6 +34,14 @@ const DEFAULTS = {
     // Remove tracking pixels and tracking parameters of links even when
     // remote images are loaded (see renderer/render.js).
     trackingProtection: true,
+    // Local cache for a fast start, offline reading and full-text search
+    // (see cache.js); "offlineDownload" also fetches new messages in the
+    // background so they can be read without a connection.
+    offlineCache: true,
+    offlineDownload: true,
+    // Collapsed entries of the sidebar: 'a:<accountId>' for an account,
+    // 'f:<accountId>:<folderPath>' for a folder with subfolders.
+    collapsed: [],
     checkInterval: 5,         // minutes between automatic mail checks
     // Own OAuth2 client registrations (optional). Release builds contain
     // built-in ids (see oauth.js); ids entered here take precedence.
@@ -54,6 +62,7 @@ function load() {
     const raw = JSON.parse(fs.readFileSync(dataFile(), 'utf8'));
     cache = {
       accounts: raw.accounts || [],
+      spamOrigins: raw.spamOrigins || {},
       settings: {
         ...structuredClone(DEFAULTS.settings),
         ...raw.settings,
@@ -61,7 +70,7 @@ function load() {
       }
     };
   } catch {
-    cache = structuredClone(DEFAULTS);
+    cache = { ...structuredClone(DEFAULTS), spamOrigins: {} };
   }
   migrate(cache);
   return cache;
@@ -175,7 +184,44 @@ function reorderAccounts(ids) {
 function deleteAccount(id) {
   const data = load();
   data.accounts = data.accounts.filter((a) => a.id !== id);
+  delete data.spamOrigins[id];
+  data.settings.collapsed = (data.settings.collapsed || []).filter((k) => !k.startsWith(`a:${id}`) && !k.startsWith(`f:${id}:`));
   save();
+}
+
+/* ------------------------------------------------------------------ */
+/* Where messages marked as spam came from                             */
+/* ------------------------------------------------------------------ */
+
+/** Entries older than this are forgotten (the message is long gone). */
+const SPAM_ORIGIN_DAYS = 180;
+/** At most this many entries per account. */
+const SPAM_ORIGIN_MAX = 2000;
+
+/**
+ * Remember the folder a message was in before it was marked as spam, so
+ * that "Not spam" can move it back there. Keyed by Message-ID, because
+ * the uid changes when the message is moved.
+ */
+function rememberSpamOrigin(accountId, messageId, folder) {
+  if (!messageId) return;
+  const data = load();
+  const map = data.spamOrigins[accountId] ||= {};
+  map[messageId] = { folder, at: Date.now() };
+  const limit = Date.now() - SPAM_ORIGIN_DAYS * 86400000;
+  const entries = Object.entries(map).filter(([, v]) => v.at >= limit).sort((a, b) => b[1].at - a[1].at).slice(0, SPAM_ORIGIN_MAX);
+  data.spamOrigins[accountId] = Object.fromEntries(entries);
+  save();
+}
+
+/** Folder a message came from (and forget it), or null. */
+function takeSpamOrigin(accountId, messageId) {
+  const data = load();
+  const entry = messageId ? data.spamOrigins[accountId]?.[messageId] : null;
+  if (!entry) return null;
+  delete data.spamOrigins[accountId][messageId];
+  save();
+  return entry.folder;
 }
 
 function getSettings() { return load().settings; }
@@ -260,6 +306,6 @@ function importBackup(backup) {
 module.exports = {
   exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
-  getSettings, saveSettings, encryptSecret, decryptSecret,
+  getSettings, saveSettings, encryptSecret, decryptSecret, rememberSpamOrigin, takeSpamOrigin,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

@@ -243,3 +243,41 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid v
 /* Separate message window (message.html) */
 body.message-window #reader { height: 100vh; }
 body.darwin.message-window .toolbar { padding-top: 8px; -webkit-app-region: no-drag; }
+
+/* --- 2.1.1: collapsible sidebar, offline note, search scope ------------- */
+
+/* Arrow of accounts and folders with subfolders (open = pointing down) */
+.twisty { border: 0; padding: 0; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted); background: transparent; flex: none; }
+.twisty .icon { width: 12px; height: 12px; transition: transform .12s ease; }
+.twisty.open .icon { transform: rotate(90deg); }
+.folder .folder-label .twisty .icon { color: inherit; }
+.folder.active .twisty { color: var(--accent-fg); }
+.section-name .twisty { margin: 0 2px 0 -6px; }
+.section-name > span:first-of-type { flex: 1; cursor: pointer; }
+.section-name { justify-content: flex-start; gap: 2px; }
+.section-name .badge { font-size: 11px; font-weight: 600; letter-spacing: 0; color: var(--accent); margin: 0 4px; }
+.section-name .offline-mark { display: inline-flex; color: var(--muted); margin: 0 2px; }
+.section-name .offline-mark .icon { width: 13px; height: 13px; }
+/* The arrow of a folder sits in its indentation (see sidebarItem()). */
+.folder { position: relative; }
+.folder .twisty { position: absolute; left: var(--twisty-left, -2px); top: 50%; transform: translateY(-50%); width: 14px; }
+
+/* "Offline" note above the message list */
+.offline-note { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px;
+  color: var(--muted); background: var(--hover); border-bottom: 1px solid var(--border); }
+.offline-note .icon { width: 15px; height: 15px; }
+
+/* Search scope button inside the search field */
+.search-box input { padding-right: 32px; }
+#search-scope { position: absolute; right: 3px; top: 3px; padding: 2px 4px; border: 0; background: transparent; color: var(--muted); }
+#search-scope .icon { position: static; width: 15px; height: 15px; }
+#search-scope.active { color: var(--accent-fg); background: var(--brand-gradient); border-radius: 5px; }
+#search-scope.active .icon { color: var(--accent-fg); }
+
+/* Long context menus scroll instead of leaving the window */
+#ctx-menu { max-height: calc(100vh - 8px); overflow-y: auto; }
+
+/* Folder picker ("Move to…") */
+select.folder-pick { width: 100%; min-width: 320px; }
+label.check.indent { padding-left: 24px; }

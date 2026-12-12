@@ -150,10 +150,11 @@ async function setFlags(account, folder, uid, flags) {
 /** "Move" = swap labels. Trash has its own calls in the Gmail API. */
 async function moveMessage(account, folder, uid, target) {
   const id = encodeURIComponent(uid);
-  if (target === 'TRASH') return void await call(account, 'POST', `/messages/${id}/trash`);
+  if (target === 'TRASH') { await call(account, 'POST', `/messages/${id}/trash`); return uid; }
   if (folder === 'TRASH') await call(account, 'POST', `/messages/${id}/untrash`);
   const removable = folder && !['TRASH', 'STARRED', 'SENT', 'DRAFT'].includes(folder) ? [folder] : [];
   await modify(account, uid, target === 'STARRED' ? ['STARRED'] : [target], removable);
+  return uid; // Gmail message ids do not change when labels change
 }
 
 async function expunge(account, folder, uid) {

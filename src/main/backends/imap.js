@@ -17,6 +17,7 @@
  *   send(account, message, raw)                  -> deliver a message
  *   test(account)                                -> throws when the account does not work
  *   close(accountId)                             -> drop cached connections
+ *   rawMany(account, folder, uids, onMessage)    -> optional: bulk download for the cache
  *
  * A "summary" is { uid, subject, from, to, date, seen, flagged, answered,
  * size, messageId, inReplyTo, threadId }. `uid` is a number for IMAP and
@@ -43,15 +44,50 @@ async function createClient(account, extra = {}) {
     port: Number(account.incoming.port),
     secure: !!account.incoming.secure,
     auth: await authFor(account),
+    // Give up on unreachable servers after 20 s instead of 90 s, so that
+    // MailSpace switches to the local cache quickly when offline.
+    connectionTimeout: 20 * 1000,
+    greetingTimeout: 15 * 1000,
     logger: false,               // never log message content or credentials
     emitLogs: false
   });
 }
 
-/** Return a connected ImapFlow client for an account (re-using it). */
+/** A pooled connection unused for longer than this is checked before use. */
+const IDLE_CHECK = 30 * 1000;
+/** How long the check (NOOP) may take before the connection counts as dead. */
+const CHECK_TIMEOUT = 15 * 1000;
+
+/** Reject when a promise takes longer than `ms`. */
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error('Connection timed out'), { code: 'ETIMEDOUT' })), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Return a connected ImapFlow client for an account (re-using it).
+ * After a network change (Wi-Fi off, sleep, VPN) a kept connection can look
+ * usable while nothing arrives any more, and every command would hang. So a
+ * connection that was idle for a while must answer a NOOP quickly;
+ * otherwise it is dropped and a new one is opened, which fails at once when
+ * there is no network (MailSpace then shows the local cache).
+ */
 async function connection(account) {
   const existing = pool.get(account.id);
-  if (existing && existing.usable) return existing;
+  if (existing && existing.usable) {
+    if (Date.now() - (existing.lastUse || 0) < IDLE_CHECK) { existing.lastUse = Date.now(); return existing; }
+    try {
+      await withTimeout(existing.noop(), CHECK_TIMEOUT);
+      existing.lastUse = Date.now();
+      return existing;
+    } catch {
+      pool.delete(account.id);
+      try { existing.close(); } catch { /* already closed */ }
+    }
+  }
   const client = await createClient(account);
   client.on('error', () => pool.delete(account.id));
   client.on('close', () => pool.delete(account.id));
@@ -63,6 +99,7 @@ async function connection(account) {
     if (account.authType === 'oauth2') oauth.invalidate(account.id);
     throw err;
   }
+  client.lastUse = Date.now();
   pool.set(account.id, client);
   return client;
 }
@@ -71,7 +108,7 @@ async function connection(account) {
 async function withBox(account, folder, fn) {
   const client = await connection(account);
   const lock = await client.getMailboxLock(folder);
-  try { return await fn(client); } finally { lock.release(); }
+  try { return await fn(client); } finally { lock.release(); client.lastUse = Date.now(); }
 }
 
 /** Map special-use flags to a stable role name the UI can use for icons. */
@@ -129,8 +166,34 @@ async function listMessages(account, folder, page = 0, query = '') {
       for await (const msg of client.fetch(slice, fields, { uid: true })) messages.push(summary(msg));
     }
     messages.sort((a, b) => b.uid - a.uid);
-    return { total: uids.length, messages };
+    // UIDVALIDITY: uids are only valid together with it (see cache.js).
+    const validity = client.mailbox?.uidValidity != null ? String(client.mailbox.uidValidity) : null;
+    return { total: uids.length, messages, validity };
   });
+}
+
+/**
+ * Download several message sources in one FETCH for the offline cache. A
+ * separate, read-only (EXAMINE) connection is used, so background downloads
+ * neither wait for nor delay what the user does, and never mark messages
+ * as read.
+ * @param {(uid:number, raw:Buffer) => Promise<void>|void} onMessage
+ */
+async function rawMany(account, folder, uids, onMessage) {
+  if (!uids.length) return;
+  const client = await createClient(account);
+  client.on('error', () => {});
+  try {
+    await client.connect();
+    await client.mailboxOpen(folder, { readOnly: true });
+    const received = [];
+    for await (const msg of client.fetch(uids.map(Number), { source: true }, { uid: true })) {
+      if (msg.source) received.push([msg.uid, msg.source]);
+    }
+    for (const [uid, raw] of received) await onMessage(uid, raw);
+  } finally {
+    await client.logout().catch(() => {});
+  }
 }
 
 async function rawMessage(account, folder, uid) {
@@ -144,9 +207,24 @@ async function rawMessage(account, folder, uid) {
 
 const FLAG_NAMES = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' };
 
+/**
+ * Junk keywords. Thunderbird uses Junk/NonJunk, Apple Mail and many servers
+ * $Junk/$NotJunk; spam filters of servers like Dovecot (antispam plugins)
+ * and Fastmail learn from them.
+ */
+const JUNK = ['$Junk', 'Junk'];
+const NOT_JUNK = ['$NotJunk', 'NonJunk'];
+
 async function setFlags(account, folder, uid, flags) {
   return withBox(account, folder, async (client) => {
     for (const [k, v] of Object.entries(flags)) {
+      if (k === 'junk') {
+        // Servers that do not allow keywords refuse this; the message is
+        // moved anyway, so the error is ignored.
+        await client.messageFlagsAdd(String(uid), v ? JUNK : NOT_JUNK, { uid: true }).catch(() => {});
+        await client.messageFlagsRemove(String(uid), v ? NOT_JUNK : JUNK, { uid: true }).catch(() => {});
+        continue;
+      }
       if (!FLAG_NAMES[k]) continue;
       if (v) await client.messageFlagsAdd(String(uid), [FLAG_NAMES[k]], { uid: true });
       else await client.messageFlagsRemove(String(uid), [FLAG_NAMES[k]], { uid: true });
@@ -232,6 +310,6 @@ async function close(accountId) {
 
 module.exports = {
   name: 'imap', PAGE_SIZE, createClient,
-  listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
+  listFolders, listMessages, rawMessage, rawMany, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
 };

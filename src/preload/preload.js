@@ -57,6 +57,16 @@ contextBridge.exposeInMainWorld('mailspace', {
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
   previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
   pickFiles: () => call('dialog:pickFiles'),
+  /** Move to the spam folder / back to where it came from ({folder, uid} afterwards). */
+  markSpam: (id, folder, uid, info) => call('mail:spam', id, folder, uid, info),
+  notSpam: (id, folder, uid, info) => call('mail:notSpam', id, folder, uid, info),
+  /** Local cache: folders and first page as last seen (null when not cached). */
+  cachedFolders: (id) => call('cache:folders', id),
+  cachedList: (id, folder) => call('cache:list', id, folder),
+  /** Full-text search over all cached folders of these accounts. */
+  searchAll: (ids, query) => call('cache:search', ids, query),
+  cacheStats: () => call('cache:stats'),
+  clearCache: () => call('cache:clear'),
   /** Print (mode 'print') or save as PDF (mode 'pdf') a page built by render.js. */
   printMessage: (html, mode, title) => call('mail:print', html, mode, title),
   /** Show a message in a window of its own. */
@@ -85,6 +95,8 @@ contextBridge.exposeInMainWorld('mailspace', {
 
   /** New mail reported by IMAP IDLE ({accountId, folder}). */
   onMailChanged: (cb) => ipcRenderer.on('mail:changed', (_e, ev) => cb(ev)),
+  /** An account lost or regained its connection ({accountId, offline}). */
+  onOffline: (cb) => ipcRenderer.on('mail:offline', (_e, ev) => cb(ev)),
   /** Send-later / snooze events ({type, subject, error}). */
   onScheduled: (cb) => ipcRenderer.on('scheduled', (_e, ev) => cb(ev)),
   /** mailto: link opened while MailSpace runs. */
