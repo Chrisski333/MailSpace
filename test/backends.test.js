@@ -31,7 +31,13 @@ Module._load = origLoad;
 
 const raw = (n) => `From: Friend <f@example.invalid>\r\nTo: me@example.invalid\r\nSubject: Hi ${n}\r\nMessage-ID: <n${n}@example.invalid>\r\nDate: Mon, 1 Jan 2024 10:0${n}:00 +0000\r\n\r\nBody ${n}\r\n`;
 
-test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+// Wait for background downloads, then close the cache database: Windows
+// cannot delete files that are still open.
+test.after(async () => {
+  await Promise.all(Object.keys(accounts).map((id) => mail.prefetchDone(id)));
+  require('../src/main/cache').close();
+  fs.rmSync(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
 
 test('local store: folders, drafts, move, trash, import and export', async () => {
   const dir = path.join(userData, 'import');
