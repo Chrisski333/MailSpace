@@ -17,7 +17,11 @@
  *   append(account, folder, raw, flags)          -> { uid } (uid may be null)
  *   findByMessageId(account, folder, messageId)  -> uid | null
  *   createFolder(account, parent, name) / renameFolder(account, path, name) / deleteFolder(account, path)
- *   send(account, message, raw)                  -> deliver a message
+ *   send(account, message, raw, sentFolder)      -> deliver a message (and file it in
+ *                                                   sentFolder when the server does not)
+ *   purgeOlder(account, folder, days)            -> delete messages older than `days`
+ *                                                   permanently; returns how many
+ *   quota(account)                               -> { used, limit } in bytes, or null
  *   test(account)                                -> throws when the account does not work
  *   close(accountId)                             -> drop cached connections
  *   rawMany(account, folder, uids, onMessage)    -> optional: bulk download for the cache
@@ -29,14 +33,17 @@
  * come through env.js.
  *
  * A "summary" is { uid, subject, from, to, date, seen, flagged, answered,
- * size, messageId, inReplyTo, threadId }. `uid` is a number for IMAP and
- * POP3 and a string id for the Graph and Gmail APIs.
+ * size, hasAttachments, priority ('high' | 'low' | ''), messageId,
+ * inReplyTo, threadId } (hasAttachments and priority: see msginfo.js).
+ * `uid` is a number for IMAP and POP3 and a string id for the Graph and
+ * Gmail APIs.
  */
 const { ImapFlow } = require('imapflow');
 const smtp = require('./smtp');
 const { authFor } = require('./auth');
 const env = require('./env');
 const { pageSize, pageRange } = require('./paging');
+const { PRIORITY_HEADERS, priorityOf, headerLookup, structureHasAttachments } = require('./msginfo');
 
 /** Uids per FETCH command when a page is large. */
 const FETCH_CHUNK = 500;
@@ -226,6 +233,9 @@ function summary(msg) {
     flagged: msg.flags?.has('\\Flagged') || false,
     answered: msg.flags?.has('\\Answered') || false,
     size: msg.size || 0,
+    // Paper clip and priority mark in the list (see msginfo.js).
+    hasAttachments: structureHasAttachments(msg.bodyStructure),
+    priority: priorityOf(headerLookup(msg.headers)),
     messageId: env.messageId || '',
     inReplyTo: env.inReplyTo || '',
     threadId: msg.threadId || ''          // only set by servers with OBJECTID/X-GM-EXT
@@ -262,7 +272,9 @@ async function listMessages(account, folder, page = 0, query = '', opts = {}) {
     uids = (uids || []).sort((a, b) => b - a);
     const slice = uids.slice(start, end);
     const messages = [];
-    const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true };
+    // The MIME structure (no content) shows whether files are attached;
+    // a few header lines carry the priority.
+    const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true, bodyStructure: true, headers: PRIORITY_HEADERS };
     // Large pages ("all") are fetched in parts: a FETCH command listing
     // thousands of uids could exceed the line length servers accept.
     for (let i = 0; i < slice.length; i += FETCH_CHUNK) {
@@ -332,7 +344,9 @@ async function rawMessage(account, folder, uid) {
   }, { timeout: 0 }));
 }
 
-const FLAG_NAMES = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' };
+// mdnSent: keyword of RFC 3503 - a read receipt was sent (or refused), so
+// other mail programs do not ask again.
+const FLAG_NAMES = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered', mdnSent: '$MDNSent' };
 
 /**
  * Junk keywords. Thunderbird uses Junk/NonJunk, Apple Mail and many servers
@@ -345,6 +359,11 @@ const NOT_JUNK = ['$NotJunk', 'NonJunk'];
 async function setFlags(account, folder, uid, flags) {
   return withBox(account, folder, async (client) => {
     for (const [k, v] of Object.entries(flags)) {
+      if (k === 'mdnSent') {
+        // A keyword: servers without free keywords refuse it (harmless).
+        if (v) await client.messageFlagsAdd(String(uid), [FLAG_NAMES.mdnSent], { uid: true }).catch(() => {});
+        continue;
+      }
       if (k === 'junk') {
         // Servers that do not allow keywords refuse this; the message is
         // moved anyway, so the error is ignored.
@@ -423,6 +442,32 @@ async function send(account, message, raw, sentFolder) {
   if (!autoFiles && sentFolder) await append(account, sentFolder, raw, { seen: true });
 }
 
+/**
+ * Delete all messages of a folder that arrived more than `days` days ago
+ * (IMAP SEARCH BEFORE compares the internal date, i.e. the arrival day).
+ */
+async function purgeOlder(account, folder, days) {
+  const before = new Date(Date.now() - days * 86400000);
+  return withBox(account, folder, async (client) => {
+    const uids = await client.search({ before }, { uid: true });
+    if (!uids?.length) return 0;
+    await client.messageDelete(uids.join(','), { uid: true });
+    return uids.length;
+  }, { timeout: COMMAND_TIMEOUT * 4 });
+}
+
+/**
+ * Storage used on the server (RFC 2087 QUOTA), or null when the server
+ * does not report it.
+ */
+async function quota(account) {
+  const client = await connection(account);
+  if (!client.capabilities?.has?.('QUOTA')) return null;
+  const q = await limited(account, client, client.getQuota('INBOX')).catch(() => null);
+  if (!q?.storage?.limit) return null;
+  return { used: q.storage.usage ?? q.storage.used ?? 0, limit: q.storage.limit };
+}
+
 async function test(account) {
   await close(account.id);
   // Open the inbox as well: Outlook.com accepts the login and only fails
@@ -440,5 +485,5 @@ async function close(accountId) {
 module.exports = {
   name: 'imap', createClient,
   listFolders, listMessages, rawMessage, rawMany, setFlags, moveMessage, expunge, append,
-  findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
+  findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close
 };

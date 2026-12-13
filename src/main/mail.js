@@ -23,6 +23,7 @@
  * so the logic below reads as before.
  */
 const fs = require('node:fs');
+const { parsedPriority } = require('./backends/msginfo');
 const path = require('node:path');
 const { safeFileName } = require('./filenames');
 const MailComposer = require('nodemailer/lib/mail-composer');
@@ -34,6 +35,9 @@ const host = require('./workers/host');
 const { backendName, META } = require('./backends/names');
 const { DEFAULT_PAGE_SIZE, PAGE_SIZES } = require('./backends/paging');
 const { senderCheck } = require('./authresults');
+const rules = require('./rules');
+const mdn = require('./mdn');
+const contacts = require('./contacts');
 
 /** Name of the folder that holds snoozed messages until they return. */
 const SNOOZE_FOLDER = 'Snoozed';
@@ -61,7 +65,7 @@ host.setMainHandlers({
 
 /** Backend methods, carried out in the account's own process. */
 const BACKEND_METHODS = ['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'moveMessage', 'expunge', 'append',
-  'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'test', 'close'];
+  'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'purgeOlder', 'quota', 'test', 'close'];
 
 /**
  * Stand-in for an account's backend: every method is sent to the
@@ -358,6 +362,7 @@ async function listMessages(accountId, folder, page = 0, query = '') {
     return { ...saved, offline: true };
   }
   setOffline(accountId, false);
+  if (page === 0 && !query) await runRulesOn(account, folder, res);
   if (!useCache) return res;
   if (query) {
     if (page === 0) {
@@ -404,6 +409,10 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
   // Marking as read runs in the background: the message must be shown even
   // when the server is slow to confirm it (or its connection hangs).
   if (markSeen) setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
+  const attachments = (parsed.attachments || [])
+    // Inline images of HTML mails are part of the body, not attachments.
+    .map((a, i) => ({ index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related }))
+    .filter((a) => !a.related);
   return {
     uid,
     subject: parsed.subject || '',
@@ -420,10 +429,10 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     text: parsed.text || '',
     // SPF/DKIM/DMARC results of the user's provider (see authresults.js)
     auth: senderCheck(parsed),
-    attachments: (parsed.attachments || [])
-      // Inline images of HTML mails are part of the body, not attachments.
-      .map((a, i) => ({ index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related }))
-      .filter((a) => !a.related)
+    priority: parsedPriority(parsed),
+    // The sender asks for a read receipt (and it was not answered yet).
+    mdnTo: await receiptRequest(accountId, folder, parsed),
+    attachments
   };
 }
 
@@ -537,8 +546,28 @@ async function deleteMessage(accountId, folder, uid) {
   // Safety net: the APIs have a fixed trash name even if the folder list
   // did not contain it - a message is never deleted permanently by mistake.
   const trash = await folderByRole(accountId, 'trash') || (backend.TRASH ? { path: backend.TRASH } : null);
-  if (trash && trash.path !== folder) return moveMessage(accountId, folder, uid, trash.path);
-  return expungeMessage(account, backend, folder, uid);
+  if (trash && trash.path !== folder) {
+    const newUid = await moveMessage(accountId, folder, uid, trash.path);
+    return { folder: trash.path, uid: newUid ?? null };
+  }
+  await expungeMessage(account, backend, folder, uid);
+  return { permanent: true };
+}
+
+/**
+ * Undo a move (also delete to the trash and marking as spam): move the
+ * message from where it is now back to `target`. When the server did not
+ * report the new uid, the message is found through its Message-ID.
+ */
+async function restoreMessage(accountId, folder, uid, target, messageId) {
+  const { account, backend } = open(accountId);
+  let current = uid;
+  if (current == null && messageId) current = await backend.findByMessageId(account, folder, messageId);
+  if (current == null) throw Object.assign(new Error('The message was not found any more.'), { code: 'UNDO_GONE', explained: true });
+  if (folder === target) return { folder, uid: current };
+  if (messageId) store.takeSpamOrigin(accountId, messageId);
+  const newUid = await moveMessage(accountId, folder, current, target);
+  return { folder: target, uid: newUid ?? null };
 }
 
 /** Look up a message by its Message-ID header. */
@@ -559,14 +588,40 @@ async function findByMessageId(accountId, folder, messageId) {
  *          attachments?:Array<{path:string, name?:string}>}} mail
  */
 function buildMessage(account, mail) {
-  return {
-    from: { name: account.name || '', address: account.email },
+  const from = identityOf(account, mail.identity);
+  const message = {
+    from: { name: from.name || '', address: from.email },
     to: mail.to || undefined, cc: mail.cc || undefined, bcc: mail.bcc || undefined,
     subject: mail.subject || '', text: mail.text || '', html: mail.html || undefined,
     inReplyTo: mail.inReplyTo || undefined,
     references: mail.references?.length ? mail.references : undefined,
     attachments: (mail.attachments || []).map((a) => ({ path: a.path, filename: a.name || path.basename(a.path) }))
   };
+  // Importance: Nodemailer writes X-Priority, X-MSMail-Priority and Importance.
+  if (mail.priority === 'high' || mail.priority === 'low') message.priority = mail.priority;
+  // Ask for a read receipt (the recipient's program decides whether to send one).
+  if (mail.receipt) message.headers = { 'Disposition-Notification-To': from.email };
+  return message;
+}
+
+/**
+ * Sender identities of an account: the account's own address first, then
+ * the aliases from the account settings. Each: { id, name, email, signature }.
+ */
+function identitiesOf(account) {
+  return [
+    { id: '', name: account.name || '', email: account.email, signature: account.signature || '' },
+    ...(account.identities || []).map((i) => ({ id: i.id, name: i.name || account.name || '', email: i.email, signature: i.signature || '' }))
+  ];
+}
+
+/**
+ * The identity a message is sent from. Only addresses configured for the
+ * account can be chosen: the window cannot make MailSpace send from any
+ * address it likes.
+ */
+function identityOf(account, id) {
+  return identitiesOf(account).find((i) => i.id === (id || '')) || identitiesOf(account)[0];
 }
 
 /** Compile a message object into a MIME source (keeping Bcc for own copies). */
@@ -589,6 +644,24 @@ async function sendMail(accountId, mail) {
   if (mail.draft?.uid != null) await expungeMessage(account, backend, mail.draft.folder, mail.draft.uid).catch(() => {});
   // Mark the original message as answered.
   if (mail.replyTo?.uid != null) await setFlags(accountId, mail.replyTo.folder, mail.replyTo.uid, { answered: true }).catch(() => {});
+  // Remember the people one writes to in the address book (if wanted).
+  if (store.getSettings().collectRecipients) {
+    try { contacts.collect(recipientsOf(message)); } catch { /* the address book must not break sending */ }
+  }
+}
+
+/** Recipients of a message object (to, cc, bcc) as [{ name, address }]. */
+function recipientsOf(message) {
+  const out = [];
+  for (const field of [message.to, message.cc, message.bcc]) {
+    for (const part of [].concat(field || [])) {
+      if (typeof part === 'object' && part?.address) { out.push({ name: part.name || '', address: part.address }); continue; }
+      for (const a of require('nodemailer/lib/addressparser')(String(part || ''), { flatten: true })) {
+        if (a.address) out.push({ name: a.name || '', address: a.address });
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -615,6 +688,223 @@ async function deleteDraft(accountId, draft) {
   if (!draft || draft.uid == null) return;
   const { account, backend } = open(accountId);
   await expungeMessage(account, backend, draft.folder, draft.uid);
+}
+
+/* ------------------------------------------------------------------ */
+/* Read receipts                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The address a read receipt would go to, or '' when none is asked for,
+ * it was answered already, or the message is in the junk, sent or drafts
+ * folder (a receipt there would confirm the address to a spammer, or
+ * answer oneself).
+ */
+async function receiptRequest(accountId, folder, parsed) {
+  const to = mdn.receiptAddress(parsed.headers?.get('disposition-notification-to'));
+  if (!to || store.mdnHandled(accountId, parsed.messageId)) return '';
+  const role = (await folderByRole(accountId, 'junk').catch(() => null))?.path === folder ? 'junk'
+    : ((knownFolders.get(accountId)?.folders || []).find((f) => f.path === folder)?.role || '');
+  if (['junk', 'sent', 'drafts'].includes(role)) return '';
+  const account = store.getAccount(accountId);
+  if (identitiesOf(account).some((i) => i.email.toLowerCase() === to.toLowerCase())) return '';
+  return to;
+}
+
+/**
+ * Answer the read receipt request of a message.
+ * @param {boolean} send true: send the receipt; false: refuse (never ask again)
+ * @param {{text:string, subjectPrefix:string}} texts in the user's language
+ */
+async function answerReceipt(accountId, folder, uid, send, texts = {}) {
+  const raw = await rawMessage(accountId, folder, uid);
+  const parsed = await simpleParser(raw);
+  const to = mdn.receiptAddress(parsed.headers?.get('disposition-notification-to'));
+  const { account, backend } = open(accountId);
+  if (send && to) {
+    // From the identity the message was addressed to (alias), else the account.
+    const addressed = [...(parsed.to?.value || []), ...(parsed.cc?.value || [])].map((a) => String(a.address || '').toLowerCase());
+    const from = identitiesOf(account).find((i) => addressed.includes(i.email.toLowerCase())) || identitiesOf(account)[0];
+    const receipt = mdn.buildReceipt({
+      from: { name: from.name, address: from.email }, to,
+      original: { subject: parsed.subject || '', messageId: parsed.messageId || '', headerText: mdn.headerBlock(raw) },
+      text: String(texts.text || 'The message was displayed.'), subjectPrefix: String(texts.subjectPrefix || 'Read:')
+    });
+    try {
+      // sentFolder null: a receipt is not filed as sent mail.
+      await backend.send(account, { raw: receipt.raw, envelope: receipt.envelope }, receipt.raw, null);
+    } catch (err) {
+      if (account.authType === 'oauth2') oauth.invalidate(accountId);
+      throw explain(err, account);
+    }
+  }
+  store.setMdnHandled(accountId, parsed.messageId);
+  await backend.setFlags(account, folder, uid, { mdnSent: true }).catch(() => {});
+  return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rules and blocked senders                                           */
+/* ------------------------------------------------------------------ */
+
+/** The operations rules.apply() carries out, for one account and folder. */
+function ruleOps(accountId, folder) {
+  return {
+    move: (uid, target) => moveMessage(accountId, folder, uid, target),
+    flags: (uid, flags) => setFlags(accountId, folder, uid, flags),
+    trash: (uid) => deleteMessage(accountId, folder, uid),
+    junk: (uid, msg) => markSpam(accountId, folder, uid, { messageId: msg.messageId })
+  };
+}
+
+/**
+ * Run the rules on new messages of the inbox listing `res` (first page);
+ * messages that leave the inbox are taken out of the listing.
+ * @param {boolean} [all] run on every listed message, also those checked before
+ */
+async function runRulesOn(account, folder, res, all = false) {
+  const inbox = await folderByRole(account.id, 'inbox').catch(() => null);
+  if ((inbox?.path || 'INBOX') !== folder) return 0;
+  const settings = store.getSettings();
+  const seen = store.getRuleSeen(account.id);
+  const config = { rules: settings.rules, blocked: settings.blockedSenders };
+  const result = await rules.apply(account.id, folder, res.messages, config, ruleOps(account.id, folder), { seen, all });
+  if (result.checked.length || !seen) store.addRuleSeen(account.id, result.checked);
+  if (result.removed.size) {
+    res.messages = res.messages.filter((m) => !result.removed.has(String(m.uid)));
+    res.total = Math.max(0, res.total - result.removed.size);
+  }
+  return result.changed;
+}
+
+/**
+ * "Apply rules now": run the rules on the messages in the inbox (first
+ * page), including those that were checked before.
+ * @returns {Promise<number>} number of messages a rule changed
+ */
+async function applyRules(accountId) {
+  const { account, backend } = open(accountId);
+  const inbox = (await folderByRole(accountId, 'inbox'))?.path || 'INBOX';
+  const res = await backend.listMessages(account, inbox, 0, '', { pageSize: pageSizeOf(account) });
+  return runRulesOn(account, inbox, res, true);
+}
+
+/* ------------------------------------------------------------------ */
+/* Smart mailboxes                                                     */
+/* ------------------------------------------------------------------ */
+
+const SMART_KINDS = ['unread', 'flagged', 'today', 'attachments'];
+/** Roles of folders a smart mailbox leaves out. */
+const SMART_SKIP = new Set(['trash', 'junk', 'drafts', 'sent', 'snoozed']);
+
+/** Does a summary belong in a smart mailbox? (POP3 accounts, see smartList) */
+function smartMatch(kind, m, since) {
+  if (kind === 'unread') return !m.seen;
+  if (kind === 'flagged') return !!m.flagged;
+  if (kind === 'today') return m.date >= since;
+  return !!m.hasAttachments;
+}
+
+/**
+ * Messages of a smart mailbox ("Unread", "Flagged", "Today", "With
+ * attachments") over several accounts, newest first. Messages in the trash,
+ * junk, drafts, sent and snooze folders are left out. Cached accounts are
+ * answered from the cache (cache.js smartList), POP3 accounts from their
+ * local store.
+ * @param {string[]} accountIds
+ * @param {string} kind one of SMART_KINDS
+ * @param {string} [since] ISO time of the start of "today" (the window's time zone)
+ */
+async function smartList(accountIds, kind, since = '') {
+  if (!SMART_KINDS.includes(kind)) return [];
+  const cachedAccounts = [];
+  const results = [];
+  for (const id of accountIds) {
+    let account;
+    try { account = store.getAccount(id); } catch { continue; }
+    const folders = knownFolders.get(id)?.folders || await cached('getFolders', [id], []) || [];
+    const exclude = folders.filter((f) => SMART_SKIP.has(f.role)).map((f) => f.path);
+    if (backendName(account) === 'pop3') {
+      const backend = backendFor(account);
+      for (const f of await backend.listFolders(account).catch(() => [])) {
+        if (SMART_SKIP.has(f.role) || exclude.includes(f.path)) continue;
+        const { messages } = await backend.listMessages(account, f.path, 0, '', { pageSize: 'all' });
+        for (const m of messages) if (smartMatch(kind, m, since)) results.push({ ...m, accountId: id, folder: f.path });
+      }
+    } else if (cacheOn(account)) {
+      cachedAccounts.push({ id, exclude });
+    }
+  }
+  if (cachedAccounts.length) results.push(...await cached('smartList', [cachedAccounts, kind, { since }], []));
+  return results.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 500);
+}
+
+/* ------------------------------------------------------------------ */
+/* Cleaning up and storage space                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Empty the trash and junk folders of old messages, as configured for the
+ * account (account.cleanup = { trash: days, junk: days }; 0 = never).
+ * @returns {Promise<number>} number of deleted messages
+ */
+async function cleanup(accountId) {
+  const { account, backend } = open(accountId);
+  const days = account.cleanup || {};
+  let count = 0;
+  for (const role of ['trash', 'junk']) {
+    if (!(days[role] > 0)) continue;
+    const folder = await folderByRole(accountId, role).catch(() => null);
+    if (!folder) continue;
+    count += await backend.purgeOlder(account, folder.path, days[role]);
+    // The cache learns about the removed messages with the next listing;
+    // until then the folder's cached listing is dropped.
+    await cached('removeFolder', [accountId, folder.path]);
+  }
+  return count;
+}
+
+/** Storage used on the server: { used, limit } in bytes, or null. */
+async function quota(accountId) {
+  const { account, backend } = open(accountId);
+  return backend.quota(account);
+}
+
+/* ------------------------------------------------------------------ */
+/* Address book helpers                                                */
+/* ------------------------------------------------------------------ */
+
+/**
+ * People one wrote to, from the newest messages of the "Sent" folder.
+ * @returns {Promise<Array<{name:string, address:string}>>}
+ */
+async function sentRecipients(accountId, max = 2000) {
+  const { account, backend } = open(accountId);
+  const sent = await folderByRole(accountId, 'sent');
+  if (!sent) return [];
+  const out = new Map();
+  for (let page = 0, count = 0; count < max; page++) {
+    const { messages } = await backend.listMessages(account, sent.path, page, '', { pageSize: 200 });
+    if (!messages.length) break;
+    count += messages.length;
+    for (const m of messages) {
+      for (const a of [].concat(m.to || [])) if (a?.address && !out.has(a.address.toLowerCase())) out.set(a.address.toLowerCase(), { name: a.name || '', address: a.address });
+    }
+    if (messages.length < 200) break;
+  }
+  return [...out.values()];
+}
+
+/** Store a raw message in a folder (address book synchronisation). */
+async function appendRaw(accountId, folder, raw) {
+  const { account, backend } = open(accountId);
+  return backend.append(account, folder, raw, { seen: true });
+}
+
+/** Delete a message permanently (address book synchronisation). */
+async function expungeRaw(accountId, folder, uid) {
+  const { account, backend } = open(accountId);
+  return expungeMessage(account, backend, folder, uid);
 }
 
 /* ------------------------------------------------------------------ */
@@ -780,12 +1070,13 @@ function robust(fn) {
 const api = {
   listFolders, listMessages, getMessage, getAttachment, extractAttachments, setFlags, moveMessage,
   deleteMessage, findByMessageId, sendMail, saveDraft, deleteDraft, createFolder, renameFolder,
-  deleteFolder, ensureFolder, exportFolder, importFiles, testAccount, markSpam, unmarkSpam
+  deleteFolder, ensureFolder, exportFolder, importFiles, testAccount, markSpam, unmarkSpam,
+  restoreMessage, answerReceipt, applyRules, cleanup, quota, sentRecipients, appendRaw, expungeRaw, rawMessage
 };
 for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 
 module.exports = {
   ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
-  thunderbirdProfiles, thunderbirdAccounts
+  thunderbirdProfiles, thunderbirdAccounts, smartList, identitiesOf, SMART_KINDS
 };

@@ -67,6 +67,33 @@ contextBridge.exposeInMainWorld('mailspace', {
   /** Move to the spam folder / back to where it came from ({folder, uid} afterwards). */
   markSpam: (id, folder, uid, info) => call('mail:spam', id, folder, uid, info),
   notSpam: (id, folder, uid, info) => call('mail:notSpam', id, folder, uid, info),
+  /** Undo: move a message from (folder, uid) back to target ({folder, uid} afterwards). */
+  undoMove: (id, folder, uid, target, messageId) => call('mail:restore', id, folder, uid, target, messageId),
+  /** Read receipt: send = true sends it, false refuses it. */
+  answerReceipt: (id, folder, uid, send, texts) => call('mail:receipt', id, folder, uid, send, texts),
+  /** Smart mailbox ('unread' | 'flagged' | 'today' | 'attachments') over accounts. */
+  smartList: (ids, kind, since) => call('mail:smart', ids, kind, since),
+  /** Run the rules on the inbox now; returns the number of changed messages. */
+  applyRules: (id) => call('rules:apply', id),
+  /** Empty old trash/junk messages now; returns the number deleted. */
+  cleanup: (id) => call('mail:cleanup', id),
+  /** Storage space on the server ({used, limit} or null). */
+  quota: (id) => call('mail:quota', id),
+
+  /** Address book. */
+  contacts: () => call('contacts:list'),
+  saveContact: (c) => call('contacts:save', c),
+  deleteContacts: (uids) => call('contacts:delete', uids),
+  suggestContacts: (text) => call('contacts:suggest', text),
+  contactByEmail: (address) => call('contacts:byEmail', address),
+  addContacts: (people) => call('contacts:add', people),
+  importContacts: () => call('contacts:import'),
+  exportContacts: (format, uids) => call('contacts:export', format, uids),
+  contactsFromAccount: (id, opts) => call('contacts:fromAccount', id, opts),
+  syncContacts: () => call('contacts:sync'),
+  /** The address book was changed by a synchronisation. */
+  onContactsChanged: (cb) => ipcRenderer.on('contacts:changed', () => cb()),
+
   /** Local cache: folders and first page as last seen (null when not cached). */
   cachedFolders: (id) => call('cache:folders', id),
   cachedList: (id, folder) => call('cache:list', id, folder),

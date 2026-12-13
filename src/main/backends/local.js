@@ -8,6 +8,7 @@
  * only on this computer.
  */
 const fs = require('node:fs');
+const { parsedPriority } = require('./msginfo');
 const path = require('node:path');
 const env = require('./env');
 const { simpleParser } = require('mailparser');
@@ -70,6 +71,8 @@ async function storeLocal(accountId, folder, raw, extra = {}) {
     date: (parsed.date || new Date()).toISOString(),
     seen: folder !== 'INBOX', flagged: false, answered: false,
     size: raw.length,
+    hasAttachments: (parsed.attachments || []).some((a) => !a.related),
+    priority: parsedPriority(parsed),
     messageId: parsed.messageId || '',
     inReplyTo: parsed.inReplyTo || '',
     ...extra
@@ -194,10 +197,22 @@ async function deleteFolder(account, folderPath) {
   writeIndex(account.id, index);
 }
 
-async function send(account, message, raw) {
+/** Send via SMTP and keep a copy in "Sent" (not for sentFolder === null, e.g. read receipts). */
+async function send(account, message, raw, sentFolder) {
   await smtp.send(account, message);
-  await storeLocal(account.id, 'Sent', raw);
+  if (sentFolder !== null) await storeLocal(account.id, 'Sent', raw);
 }
+
+/** Delete local messages of a folder older than `days` days. */
+async function purgeOlder(account, folder, days) {
+  const limit = Date.now() - days * 86400000;
+  const old = readIndex(account.id).messages.filter((m) => m.folder === folder && Date.parse(m.date) < limit);
+  for (const m of old) await expunge(account, folder, m.uid);
+  return old.length;
+}
+
+/** Local storage has no server quota. */
+async function quota() { return null; }
 
 async function test(account) {
   const c = new Pop3Client(account.incoming);
@@ -221,5 +236,5 @@ function purge(accountId) {
 module.exports = {
   name: 'pop3',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
-  findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close, purge
+  findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close, purge
 };

@@ -32,6 +32,12 @@ const tray = require('./tray');
 const host = require('./workers/host');
 const { parseMailto, fromArgv } = require('./mailto');
 const { safeFileName } = require('./filenames');
+const { menuTemplate, contextMenuTemplate } = require('./menu');
+const contacts = require('./contacts');
+const vcard = require('./vcard');
+const contactsCsv = require('./contacts-csv');
+const sources = require('./contacts-sources');
+const contactsSync = require('./contacts-sync');
 
 /** Translation function for native UI, following the UI language. */
 function translator() {
@@ -136,7 +142,7 @@ async function showSignInDiagnostics(err, api) {
     type: 'error',
     message: t('signInPageError', { detail: err.message }),
     detail: text,
-    buttons: [t('copyDetails'), 'OK'],
+    buttons: [t('copyDetails'), t('ok')],
     defaultId: 0,
     cancelId: 1
   });
@@ -431,6 +437,85 @@ function registerIpc() {
   handle('mail:renameFolder', (id, folder, name) => mail.renameFolder(id, folder, name));
   handle('mail:deleteFolder', (id, folder) => mail.deleteFolder(id, folder));
 
+  // Undo of move / delete / spam: move the message back.
+  handle('mail:restore', (id, folder, uid, target, messageId) => mail.restoreMessage(id, folder, uid, target, messageId));
+  // Read receipts: send (true) or refuse (false); texts in the user's language.
+  handle('mail:receipt', (id, folder, uid, send, texts) => mail.answerReceipt(id, folder, uid, !!send, texts));
+  // Smart mailboxes, rules, cleaning up, storage space.
+  handle('mail:smart', (ids, kind, since) => mail.smartList(ids, kind, since));
+  handle('rules:apply', (id) => mail.applyRules(id));
+  handle('mail:cleanup', (id) => mail.cleanup(id));
+  handle('mail:quota', (id) => mail.quota(id));
+
+  // Address book (contacts.js) with import/export and synchronisation.
+  handle('contacts:list', () => contacts.list());
+  handle('contacts:save', (c) => contacts.saveContact(c));
+  handle('contacts:delete', (uids) => contacts.deleteContacts(Array.isArray(uids) ? uids : []));
+  handle('contacts:suggest', (text) => contacts.suggest(text));
+  handle('contacts:byEmail', (address) => contacts.byEmail(address));
+  handle('contacts:add', (people) => contacts.importContacts((Array.isArray(people) ? people : []).map((p) => ({
+    name: p?.name || '', emails: [{ type: 'other', value: p?.address || '' }]
+  }))));
+  handle('contacts:import', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow(event), {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'vCard / CSV', extensions: ['vcf', 'vcard', 'csv'] }]
+    });
+    if (canceled || !filePaths.length) return null;
+    const found = [];
+    for (const f of filePaths) {
+      if (fs.statSync(f).size > 50 * 1024 * 1024) continue;
+      const text = fs.readFileSync(f, 'utf8');
+      found.push(...(/\.csv$/i.test(f) ? contactsCsv.parseContactsCsv(text) : vcard.parseVCards(text)));
+    }
+    return contacts.importContacts(found);
+  }, true);
+  handle('contacts:export', async (event, format, uids) => {
+    const csv = format === 'csv';
+    const day = new Date().toISOString().slice(0, 10);
+    const { canceled, filePath } = await dialog.showSaveDialog(senderWindow(event), {
+      defaultPath: path.join(app.getPath('documents'), `MailSpace-${day}.${csv ? 'csv' : 'vcf'}`),
+      filters: [csv ? { name: 'CSV', extensions: ['csv'] } : { name: 'vCard', extensions: ['vcf'] }]
+    });
+    if (canceled || !filePath) return false;
+    const pick = Array.isArray(uids) && uids.length ? new Set(uids) : null;
+    const list = contacts.list().filter((c) => !pick || pick.has(c.uid));
+    fs.writeFileSync(filePath, csv ? contactsCsv.exportContactsCsv(list) : vcard.exportVCards(list), { mode: 0o600 });
+    return list.length;
+  }, true);
+  // Take over the contacts of an account (see contacts-sources.js).
+  //   opts.source: 'auto' (the account's own address book) | 'sent' (people written to)
+  //   opts.url: CardDAV address for accounts without a known one
+  handle('contacts:fromAccount', async (id, opts = {}) => {
+    const account = store.getAccount(id);
+    let found;
+    if (opts.source === 'sent') {
+      found = (await mail.sentRecipients(id)).map((p) => ({ name: p.name, emails: [{ type: 'other', value: p.address }] }));
+    } else if (account.oauthProvider === 'google' || account.oauthProvider === 'microsoft') {
+      const google = account.oauthProvider === 'google';
+      const tokens = await oauth.signIn(account.oauthProvider, account.email, '', {
+        scope: google ? sources.GOOGLE_SCOPE : sources.MICROSOFT_SCOPE,
+        parent: mainWindow, title: 'Microsoft – MailSpace'
+      });
+      found = google ? await sources.googleContacts(tokens.accessToken) : await sources.microsoftContacts(tokens.accessToken);
+    } else {
+      const url = sources.CARDDAV_HOSTS[account.provider] || String(opts.url || '').trim();
+      if (!url) throw Object.assign(new Error('Please enter the address of the CardDAV server.'), { code: 'CARDDAV_URL' });
+      if (account.authType === 'oauth2') throw Object.assign(new Error('CardDAV needs a password.'), { code: 'CARDDAV_AUTH' });
+      found = await sources.cardDavContacts(url, { user: account.username || account.email, pass: account.secret });
+    }
+    return contacts.importContacts(found);
+  });
+  handle('contacts:sync', async () => {
+    const id = store.getSettings().contactsSync?.accountId;
+    if (!id) throw Object.assign(new Error('No account is chosen for the synchronisation.'), { code: 'SYNC_NO_ACCOUNT' });
+    const account = store.getAccount(id);
+    return contactsSync.sync(id, {
+      ensureFolder: mail.ensureFolder, listMessages: mail.listMessages,
+      getRaw: mail.rawMessage, append: mail.appendRaw, expunge: mail.expungeRaw
+    }, account.email);
+  });
+
   // Spam: move to the spam folder (and back with "Not spam").
   handle('mail:spam', (id, folder, uid, info) => mail.markSpam(id, folder, uid, info));
   handle('mail:notSpam', (id, folder, uid, info) => mail.unmarkSpam(id, folder, uid, info));
@@ -555,67 +640,36 @@ function registerIpc() {
   handle('update:install', () => updater.install());
 }
 
-/** Native application menu with the usual mail shortcuts (Thunderbird-like). */
+/**
+ * Native application menu with the usual mail shortcuts (Thunderbird-like).
+ *
+ * Every entry gets a label from i18n.js. Electron's standard entries
+ * ("role" items such as Undo, Zoom or the Window menu) would otherwise be
+ * labelled in English on Windows and Linux, whatever language is chosen;
+ * the role is kept, so they still behave exactly like the system's own.
+ */
+/** Menu commands a message window handles itself (all others go to the main window). */
+const MESSAGE_WINDOW_COMMANDS = new Set(['reply', 'replyAll', 'forward', 'delete', 'junk', 'notJunk', 'print', 'savePdf', 'block', 'addSender']);
+
 function buildMenu() {
   // Commands go to the focused message window if there is one (it handles
   // print, reply, ...), otherwise to the main window.
   const send = (cmd) => (_item, win) => {
-    if (win && messageWindows.has(win)) win.webContents.send('menu', cmd);
-    else toWindow('menu', cmd);
+    if (win && messageWindows.has(win) && MESSAGE_WINDOW_COMMANDS.has(cmd)) win.webContents.send('menu', cmd);
+    else { if (win && messageWindows.has(win)) tray.showWindow(); toWindow('menu', cmd); }
   };
-  const isMac = process.platform === 'darwin';
-  const t = translator();
-  const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
-    { label: t('menuFile'), submenu: [
-      { label: t('newMessage'), accelerator: 'CmdOrCtrl+N', click: send('compose') },
-      { label: t('addAccount') + '…', click: send('addAccount') },
-      { label: t('manageGroups') + '…', click: send('groups') },
-      { type: 'separator' },
-      { label: t('importExport'), submenu: [
-        { label: t('importThunderbird') + '…', click: send('importThunderbird') },
-        { label: t('importMessages') + '…', click: send('importMessages') },
-        { label: t('exportFolder') + '…', click: send('exportFolder') },
-        { type: 'separator' },
-        { label: t('backup') + '…', click: send('backup') },
-        { label: t('restore') + '…', click: send('restore') }
-      ] },
-      { label: t('scheduled') + '…', click: send('scheduled') },
-      { type: 'separator' },
-      { label: t('print'), accelerator: 'CmdOrCtrl+P', click: send('print') },
-      { label: t('savePdf'), accelerator: 'CmdOrCtrl+Shift+P', click: send('savePdf') },
-      { type: 'separator' },
-      { label: t('settings') + '…', accelerator: 'CmdOrCtrl+,', click: send('settings') },
-      { type: 'separator' },
-      isMac ? { role: 'close' } : { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: () => { app.isQuitting = true; app.quit(); } }
-    ] },
-    { role: 'editMenu' },
-    { label: t('menuMessage'), submenu: [
-      { label: t('getMail'), accelerator: 'CmdOrCtrl+Shift+T', click: send('refresh') },
-      { label: t('reply'), accelerator: 'CmdOrCtrl+R', click: send('reply') },
-      { label: t('replyAll'), accelerator: 'CmdOrCtrl+Shift+R', click: send('replyAll') },
-      { label: t('forward'), accelerator: 'CmdOrCtrl+L', click: send('forward') },
-      { label: t('openInWindow'), click: send('openWindow') },
-      { type: 'separator' },
-      { label: t('toggleFlag'), click: send('flag') },
-      { label: t('markUnread'), click: send('unread') },
-      { label: t('snooze') + '…', click: send('snooze') },
-      { type: 'separator' },
-      { label: t('markSpam'), click: send('junk') },
-      { label: t('notSpam'), click: send('notJunk') }
-    ] },
-    { label: t('menuView'), submenu: [
-      { label: t('conversationView'), click: send('toggleThreads') },
-      { type: 'separator' },
-      { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' },
-      { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }
-    ] },
-    { role: 'windowMenu' },
-    { role: 'help', submenu: [
-      { label: t('shortcuts'), accelerator: 'F1', click: send('shortcuts') },
-      { label: t('checkUpdates'), click: () => updater.check(true) }
-    ] }
-  ];
+  // Undo / redo: in a text field the field's own undo, otherwise the last
+  // action on messages (delete, move, ...) - the main window decides.
+  const edit = (cmd) => (_item, win) => {
+    const target = win || mainWindow;
+    if (target && messageWindows.has(target)) target.webContents[cmd]();
+    else target?.webContents.send('menu', cmd);
+  };
+  const template = menuTemplate(translator(), process.platform === 'darwin', {
+    send, edit,
+    quit: () => { app.isQuitting = true; app.quit(); },
+    checkUpdates: () => updater.check(true)
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -624,6 +678,13 @@ function buildMenu() {
 // need none of them; notifications are shown by the main process.
 app.on('web-contents-created', (_e, contents) => {
   contents.on('will-attach-webview', (e) => e.preventDefault());
+  // Right-click into a text field or on selected text: spelling
+  // suggestions and edit commands in the program's language (Electron has
+  // no context menu of its own). Lists and folders have their own menus.
+  contents.on('context-menu', (_ev, params) => {
+    const items = contextMenuTemplate(translator(), params, contents);
+    if (items) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(contents) || undefined });
+  });
 });
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
@@ -679,6 +740,24 @@ if (!app.requestSingleInstanceLock()) {
     // Updates: forward status events to the window; check automatically a
     // little after start-up and then every twelve hours (if enabled).
     updater.init((event) => toWindow('update', event));
+    // Cleaning up old trash/junk (per account, see mail.cleanup) and the
+    // synchronisation of the address book: a little after start-up, then
+    // every six hours. Errors (offline etc.) are tried again next time.
+    const housekeeping = async () => {
+      for (const a of store.listAccounts()) {
+        if (a.cleanup?.trash > 0 || a.cleanup?.junk > 0) await mail.cleanup(a.id).catch(() => {});
+      }
+      const syncId = store.getSettings().contactsSync?.accountId;
+      if (syncId && store.listAccounts().some((a) => a.id === syncId)) {
+        const account = store.getAccount(syncId);
+        await contactsSync.sync(syncId, {
+          ensureFolder: mail.ensureFolder, listMessages: mail.listMessages,
+          getRaw: mail.rawMessage, append: mail.appendRaw, expunge: mail.expungeRaw
+        }, account.email).then(() => toWindow('contacts:changed')).catch(() => {});
+      }
+    };
+    setTimeout(housekeeping, 2 * 60 * 1000);
+    setInterval(housekeeping, 6 * 60 * 60 * 1000);
     const autoCheck = () => { if (store.getSettings().autoUpdate) updater.check(false); };
     setTimeout(autoCheck, 10 * 1000);
     setInterval(autoCheck, 12 * 60 * 60 * 1000);

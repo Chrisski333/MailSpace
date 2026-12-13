@@ -30,6 +30,7 @@
  * text, because they are numbers for IMAP and strings for Graph and Gmail.
  */
 const fs = require('node:fs');
+const { parsedPriority } = require('./backends/msginfo');
 const path = require('node:path');
 const electron = require('electron');
 
@@ -239,7 +240,9 @@ function saveRaw(accountId, folder, uid, raw, parsed, summary) {
       const s = summary || {
         uid, subject: parsed.subject || '', from: parsed.from?.value?.[0] || {}, to: parsed.to?.value || [],
         date: (parsed.date || new Date()).toISOString(), seen: true, flagged: false, answered: false,
-        size: raw.length, messageId: parsed.messageId || '', inReplyTo: parsed.inReplyTo || '', threadId: ''
+        size: raw.length, messageId: parsed.messageId || '', inReplyTo: parsed.inReplyTo || '', threadId: '',
+        hasAttachments: (parsed.attachments || []).some((a) => !a.related),
+        priority: parsedPriority(parsed)
       };
       const info = d.prepare('INSERT INTO messages (account, folder, uid, date, summary) VALUES (?, ?, ?, ?, ?)')
         .run(accountId, folder, key(uid), s.date, JSON.stringify(s));
@@ -370,13 +373,47 @@ function searchIn(d, accountIds, text, { folder, limit = 200 } = {}) {
   return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
 }
 
+/** Kinds of smart mailboxes and their condition on the stored summary. */
+const SMART = {
+  unread: "json_extract(summary, '$.seen') = 0",
+  flagged: "json_extract(summary, '$.flagged') = 1",
+  today: 'date >= ?',
+  attachments: "json_extract(summary, '$.hasAttachments') = 1"
+};
+
+/**
+ * Messages of a smart mailbox across accounts and folders ("Unread",
+ * "Flagged", "Today", "With attachments"), newest first. Only cached
+ * messages are found: the cache holds the newest messages of every folder.
+ * @param {Array<{id:string, exclude?:string[]}>} accounts accounts, each with
+ *        folders to leave out (trash, junk, drafts, sent - chosen by the window)
+ * @param {'unread'|'flagged'|'today'|'attachments'} kind
+ * @param {{since?: string, limit?: number}} [opts] since: ISO time for "today"
+ * @returns {Array<object>} summaries with accountId and folder
+ */
+function smartList(accounts, kind, { since = '', limit = 500 } = {}) {
+  const cond = SMART[kind];
+  if (!cond || !accounts.length) return [];
+  const parts = [];
+  const params = [];
+  for (const a of accounts) {
+    const ex = (a.exclude || []).filter((f) => typeof f === 'string');
+    parts.push(`(account = ?${ex.length ? ` AND folder NOT IN (${ex.map(() => '?').join(',')})` : ''})`);
+    params.push(a.id, ...ex);
+  }
+  if (kind === 'today') params.push(String(since));
+  const rows = database().prepare(`SELECT account, folder, summary FROM messages
+    WHERE (${parts.join(' OR ')}) AND ${cond} ORDER BY date DESC LIMIT ?`).all(...params, limit);
+  return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
+}
+
 /** Directory of the database. */
 function directory() {
   return dbDir || defaultDir();
 }
 
 module.exports = {
-  directory, loadSqlite, searchIn,
+  directory, loadSqlite, searchIn, smartList,
   setDirectory, close, saveFolders, getFolders, saveList, getList, hasList, getRaw, missingRaw, saveRaw,
   setFlags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW
 };

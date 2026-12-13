@@ -70,7 +70,7 @@ const ATTACHMENT_WORDS = new RegExp('(?<!\\p{L})(' + [
  */
 function mentionsAttachment(editor, subject) {
   const own = editor.cloneNode(true);
-  own.querySelectorAll('blockquote, [data-ms-quote]').forEach((n) => n.remove());
+  own.querySelectorAll('blockquote, [data-ms-quote], [data-ms-signature]').forEach((n) => n.remove());
   return ATTACHMENT_WORDS.test(`${subject || ''}\n${own.textContent}`);
 }
 
@@ -189,13 +189,35 @@ function htmlToText(rootEl) {
 /* Reply / forward drafts                                              */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Sender identities of an account: its own address first, then the aliases
+ * from the account dialog. Each: { id, name, email, signature }.
+ */
+function identitiesOf(acc) {
+  if (!acc) return [];
+  return [
+    { id: '', name: acc.name || '', email: acc.email, signature: acc.signature || '' },
+    ...(acc.identities || []).map((i) => ({ id: i.id, name: i.name || acc.name || '', email: i.email, signature: i.signature || '' }))
+  ];
+}
+
+/** The signature as HTML block (marked, so it can be swapped when the sender changes). */
+function signatureHtml(text) {
+  return text ? `<div data-ms-signature="1">-- <br>${textToHtml(text)}</div>` : '<div data-ms-signature="1"></div>';
+}
+
 function replyDraft(m, all) {
   const accountId = m.summary.accountId;
-  const own = accountById(accountId)?.email?.toLowerCase();
+  const acc = accountById(accountId);
+  const own = new Set(identitiesOf(acc).map((i) => i.email.toLowerCase()));
+  // Reply from the address (alias) the message was sent to.
+  const addressed = [...m.to, ...m.cc].map((a) => String(a.address || '').toLowerCase());
+  const identity = identitiesOf(acc).find((i) => i.id && addressed.includes(i.email.toLowerCase()))?.id || '';
   const to = (m.replyTo.length ? m.replyTo : m.from).map(fmtAddr);
-  const cc = all ? [...m.to, ...m.cc].filter((a) => a.address?.toLowerCase() !== own).map(fmtAddr) : [];
+  const cc = all ? [...m.to, ...m.cc].filter((a) => !own.has(String(a.address || '').toLowerCase())).map(fmtAddr) : [];
   return {
     accountId,
+    identity,
     to: to.join(', '),
     cc: cc.join(', '),
     subject: /^(re|aw|sv|vs|r|antw|ynt):/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
@@ -264,12 +286,23 @@ function openCompose(draft = {}) {
   dlg.innerHTML = `
     <div class="modal-head">${esc(draft.draftRef ? t('editDraft') : t('newMessage'))}</div>
     <div class="modal-body">
-      <label class="field">${esc(t('from'))} <select name="from">${state.accounts.map((a) =>
-        `<option value="${esc(a.id)}" ${a.id === accountId ? 'selected' : ''}>${esc(accountLabel(a))} – ${esc(fmtAddr({ name: a.name, address: a.email }))}</option>`).join('')}</select></label>
+      <label class="field">${esc(t('from'))} <select name="from">${state.accounts.map((a) => identitiesOf(a).map((i) => {
+        // value "accountId|identityId": the account sends, the identity is the sender address.
+        const value = `${a.id}|${i.id}`;
+        const selected = a.id === accountId && i.id === (draft.identity || '');
+        return `<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(accountLabel(a))} – ${esc(fmtAddr({ name: i.name, address: i.email }))}</option>`;
+      }).join('')).join('')}</select></label>
       <label class="field">${esc(t('to'))} <input name="to" value="${esc(draft.to)}" placeholder="name@example.com, …"></label>
       <label class="field">${esc(t('cc'))} <input name="cc" value="${esc(draft.cc)}"></label>
       <label class="field">${esc(t('bcc'))} <input name="bcc" value="${esc(draft.bcc)}"></label>
       <label class="field">${esc(t('subject'))} <input name="subject" value="${esc(draft.subject)}"></label>
+      <div class="compose-opts">
+        <label>${icon('priorityHigh')}<select name="priority" title="${esc(t('priority'))}">
+          <option value="">${esc(t('priorityNormal'))}</option>
+          <option value="high" ${draft.priority === 'high' ? 'selected' : ''}>${esc(t('priorityHigh'))}</option>
+          <option value="low" ${draft.priority === 'low' ? 'selected' : ''}>${esc(t('priorityLow'))}</option></select></label>
+        <label class="check"><input type="checkbox" name="receipt" ${draft.receipt ? 'checked' : ''}> ${icon('receipt')}<span>${esc(t('requestReceipt'))}</span></label>
+      </div>
       <div class="editor-tools">${FORMAT_TOOLS.map((x) => (x === '|' ? '<span class="sep"></span>'
         : `<button type="button" class="icon-btn" data-cmd="${x[1]}" ${x[2] ? `data-arg="${x[2]}"` : ''} title="${esc(t(x[3]))}">${icon(x[0])}</button>`)).join('')}</div>
       <div class="editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true"></div>
@@ -284,8 +317,29 @@ function openCompose(draft = {}) {
       <button id="c-send" class="primary" title="Ctrl+Enter">${icon('sent')}<span>${esc(t('send'))}</span></button>
     </div>`;
   const field = (n) => $(`[name="${n}"]`, dlg);
+  // The account that sends and the chosen identity (see the From list).
+  const fromAcc = () => field('from').value.split('|')[0];
+  const fromIdentity = () => field('from').value.split('|')[1] || '';
+  const identity = () => identitiesOf(accountById(fromAcc())).find((i) => i.id === fromIdentity());
+  if (!field('from').value.startsWith(`${accountId}|`)) field('from').value = `${accountId}|`;
   const editor = $('.editor', dlg);
   editor.innerHTML = draft.html || (draft.text ? textToHtml(draft.text) : '<p><br></p>');
+  // Signature of the sender: below the own text, above a quote. A draft
+  // that is edited again already contains it.
+  if (!draft.draftRef && !editor.querySelector('[data-ms-signature]')) {
+    const sig = document.createElement('div');
+    sig.innerHTML = signatureHtml(identity()?.signature || '');
+    const first = editor.firstElementChild;
+    if (first && first.tagName === 'P' && !first.textContent.trim()) first.after(sig.firstElementChild);
+    else editor.append(sig.firstElementChild);
+  }
+  // Another sender: swap the signature.
+  field('from').addEventListener('change', () => {
+    const box = editor.querySelector('[data-ms-signature]');
+    if (box) box.outerHTML = signatureHtml(identity()?.signature || '');
+  });
+  // Completion of addresses from the address book (contacts.js).
+  for (const n of ['to', 'cc', 'bcc']) attachAddressCompletion(field(n));
 
   /* --- Formatting toolbar --- */
   document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -351,10 +405,15 @@ function openCompose(draft = {}) {
       text: htmlToText(editor),
       inReplyTo: draft.inReplyTo, references: draft.references,
       replyTo: draft.replyTo,
+      identity: fromIdentity(),
+      priority: field('priority').value,
+      receipt: field('receipt').checked,
       attachments: attachments.map((a) => ({ path: a.path, name: a.name }))
     };
   };
-  const isEmpty = () => !field('to').value.trim() && !field('subject').value.trim() && !editor.textContent.trim() && !attachments.length;
+  // Empty: nothing typed (the inserted signature does not count).
+  const ownText = () => { const c = editor.cloneNode(true); c.querySelectorAll('[data-ms-signature]').forEach((n) => n.remove()); return c.textContent.trim(); };
+  const isEmpty = () => !field('to').value.trim() && !field('subject').value.trim() && !ownText() && !attachments.length;
 
   /* --- Automatic drafts --- */
   // The draft is saved a few seconds after the last change. Saves run one
@@ -370,7 +429,7 @@ function openCompose(draft = {}) {
     if (!dirty || !autosave) return chain;
     dirty = false;
     chain = chain.then(async () => {
-      const acc = field('from').value;
+      const acc = fromAcc();
       const previous = saved && saved.accountId === acc ? saved : null;
       if (saved && saved.accountId !== acc) await api.deleteDraft(saved.accountId, saved).catch(() => {});
       try {
@@ -436,7 +495,7 @@ function openCompose(draft = {}) {
     clearTimeout(saveTimer);
     autosave = false;
     await chain;
-    const acc = field('from').value;
+    const acc = fromAcc();
     const message = collect();
     if (saved) {
       if (saved.accountId === acc) message.draft = { folder: saved.folder, uid: saved.uid };
@@ -459,7 +518,7 @@ function openCompose(draft = {}) {
     if (!(await validate())) return;
     const at = await chooseTime(t('sendLater'));
     if (!at) return;
-    const acc = field('from').value;
+    const acc = fromAcc();
     const ok = await guard(() => api.scheduleSend(acc, collect(), at).then(() => true));
     if (!ok) return;
     // The scheduled copy is kept by MailSpace; the draft is no longer needed.

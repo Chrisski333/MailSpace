@@ -28,7 +28,7 @@ const settings = { oauth: {}, offlineDownload: false };
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === 'electron') return { app: { getPath: () => userData }, safeStorage: {}, shell: {} };
-  if (request === './store' || request === '../store') return { getAccount: (id) => accounts[id], getSettings: () => settings };
+  if (request === './store' || request === '../store') return { getAccount: (id) => accounts[id], getSettings: () => settings, getRuleSeen: () => null, addRuleSeen: () => {}, mdnHandled: () => false, setMdnHandled: () => {} };
   if (request === './oauth' || request === '../oauth') return { getAccessToken: async () => 'TOKEN', invalidate: () => {} };
   return origLoad.call(this, request, parent, isMain);
 };

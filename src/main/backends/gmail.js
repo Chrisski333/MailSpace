@@ -13,6 +13,7 @@
 const env = require('./env');
 const { timedFetch } = require('./http');
 const { pageSize } = require('./paging');
+const { priorityOf } = require('./msginfo');
 const addressparser = require('nodemailer/lib/addressparser');
 const libmime = require('libmime');
 
@@ -100,6 +101,11 @@ function summary(msg) {
     flagged: labels.has('STARRED'),
     answered: false,
     size: msg.sizeEstimate || 0,
+    // The metadata answer has no parts, only the top-level type: messages
+    // with files are multipart/mixed (an HTML mail with pictures is
+    // multipart/related or /alternative).
+    hasAttachments: /^multipart\/mixed$/i.test(msg.payload?.mimeType || ''),
+    priority: priorityOf((name) => header(msg, name)),
     messageId: header(msg, 'message-id'),
     inReplyTo: header(msg, 'in-reply-to'),
     threadId: msg.threadId || ''
@@ -147,7 +153,8 @@ async function listMessages(account, folder, page = 0, query = '', opts = {}) {
     ids = (res.messages || []).map((m) => m.id);
   }
   const meta = '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To' +
-    '&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To';
+    '&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To' +
+    '&metadataHeaders=X-Priority&metadataHeaders=Importance&metadataHeaders=Priority&metadataHeaders=X-MSMail-Priority';
   const messages = await mapLimit(ids, 8, (id) => call(account, 'GET', `/messages/${id}${meta}`));
   let total = res.resultSizeEstimate || messages.length;
   if (all) {
@@ -234,6 +241,26 @@ async function send(account, message, raw) {
   await call(account, 'POST', '/messages/send', { raw: Buffer.from(raw).toString('base64url') });
 }
 
+/** Delete messages of a label older than `days` days (permanently). */
+async function purgeOlder(account, folder, days) {
+  const q = encodeURIComponent(`older_than:${Math.max(1, Math.round(days))}d`);
+  const spamTrash = folder === 'TRASH' || folder === 'SPAM' ? '&includeSpamTrash=true' : '';
+  let count = 0;
+  let token = '';
+  do {
+    const res = await call(account, 'GET', `/messages?maxResults=500&labelIds=${encodeURIComponent(folder)}&q=${q}${spamTrash}` +
+      (token ? `&pageToken=${encodeURIComponent(token)}` : ''));
+    const ids = (res.messages || []).map((m) => m.id);
+    if (ids.length) await call(account, 'POST', '/messages/batchDelete', { ids });
+    count += ids.length;
+    token = res.nextPageToken || '';
+  } while (token);
+  return count;
+}
+
+/** The Gmail API does not report the storage quota. */
+async function quota() { return null; }
+
 async function test(account) { await call(account, 'GET', '/profile'); }
 
 async function close(accountId) {
@@ -265,5 +292,5 @@ module.exports = {
   changes,
   name: 'gmail', TRASH: 'TRASH',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
-  findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
+  findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close
 };

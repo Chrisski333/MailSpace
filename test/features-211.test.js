@@ -28,6 +28,7 @@ const spamOrigins = {};
 const storeMock = {
   getAccount: (id) => accounts[id],
   getSettings: () => settings,
+  getRuleSeen: () => null, addRuleSeen: () => {}, mdnHandled: () => false, setMdnHandled: () => {},
   rememberSpamOrigin: (id, messageId, folder) => { if (messageId) spamOrigins[`${id}|${messageId}`] = folder; },
   takeSpamOrigin: (id, messageId) => { const f = spamOrigins[`${id}|${messageId}`] || null; delete spamOrigins[`${id}|${messageId}`]; return f; }
 };

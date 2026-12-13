@@ -34,7 +34,7 @@ const watch = require('../backends/watch');
 
 /** Backend methods the main process may call. */
 const METHODS = new Set(['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'moveMessage', 'expunge', 'append',
-  'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'test', 'close']);
+  'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'purgeOlder', 'quota', 'test', 'close']);
 
 /** Messages larger than this are not downloaded in the background. */
 const PREFETCH_MAX = 10 * 1024 * 1024;

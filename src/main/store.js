@@ -44,6 +44,24 @@ const DEFAULTS = {
     // 'f:<accountId>:<folderPath>' for a folder with subfolders.
     collapsed: [],
     checkInterval: 5,         // minutes between automatic mail checks
+    // Smart mailboxes (computed from the cache, see cache.js smartList):
+    // the fixed ones can be hidden; saved searches are [{ id, name, query }].
+    smartMailboxes: true,
+    savedSearches: [],
+    // Rules (filters) for incoming mail, see rules.js:
+    // [{ id, name, enabled, accountId ('' = all accounts), match: 'all'|'any',
+    //    conditions: [{ field, op, value }], actions: [{ type, folder? }], stop }]
+    rules: [],
+    // Blocked senders: addresses ("a@b.example") or domains ("@b.example").
+    // Their messages are moved to the trash when they arrive.
+    blockedSenders: [],
+    // Read receipts (RFC 8098) requested by senders: 'ask' | 'never' | 'always'
+    mdnPolicy: 'ask',
+    // Add the addresses one writes to to the address book ("collected").
+    collectRecipients: true,
+    // Synchronisation of the address book through a mail account
+    // (see contacts-sync.js): the account whose mailbox holds the copy.
+    contactsSync: { accountId: '' },
     // Own OAuth2 client registrations (optional). Release builds contain
     // built-in ids (see oauth.js); ids entered here take precedence.
     oauth: {
@@ -65,6 +83,38 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const validId = (id) => typeof id === 'string' && ID_PATTERN.test(id);
 
 const THEMES = ['system', 'light', 'dark'];
+const MDN_POLICIES = ['ask', 'never', 'always'];
+const RULE_FIELDS = ['from', 'to', 'subject', 'any', 'hasAttachments', 'priority'];
+const RULE_OPS = ['contains', 'notContains', 'is', 'startsWith', 'endsWith'];
+const RULE_ACTIONS = ['move', 'read', 'flag', 'delete', 'junk'];
+const str = (v, max = 500) => (typeof v === 'string' ? v.slice(0, max) : '');
+
+/** Keep only well-formed rules (see the `rules` setting). */
+function cleanRules(rules) {
+  if (!Array.isArray(rules)) return [];
+  return rules.filter((r) => r && typeof r === 'object').map((r) => ({
+    id: validId(r.id) ? r.id : crypto.randomUUID(),
+    name: str(r.name, 200),
+    enabled: r.enabled !== false,
+    accountId: str(r.accountId, 64),
+    match: r.match === 'any' ? 'any' : 'all',
+    conditions: (Array.isArray(r.conditions) ? r.conditions : [])
+      .filter((c) => c && RULE_FIELDS.includes(c.field))
+      .map((c) => ({ field: c.field, op: RULE_OPS.includes(c.op) ? c.op : 'contains', value: str(c.value) })),
+    actions: (Array.isArray(r.actions) ? r.actions : [])
+      .filter((a) => a && RULE_ACTIONS.includes(a.type))
+      .map((a) => (a.type === 'move' ? { type: 'move', folder: str(a.folder, 1000) } : { type: a.type })),
+    stop: !!r.stop
+  })).filter((r) => r.conditions.length && r.actions.length);
+}
+
+/** Lower-case addresses or "@domain" entries, without duplicates. */
+function cleanBlocked(list) {
+  if (!Array.isArray(list)) return [];
+  const out = list.filter((x) => typeof x === 'string').map((x) => x.trim().toLowerCase())
+    .filter((x) => /^[^\s@]*@[^\s@]+\.[^\s@]+$/.test(x));
+  return [...new Set(out)];
+}
 
 /**
  * Repair settings that would break MailSpace (from an edited file or a
@@ -79,6 +129,15 @@ function cleanSettings(settings) {
   settings.checkInterval = Number.isFinite(interval) && interval >= 1 ? interval : DEFAULTS.settings.checkInterval;
   if (typeof settings.language !== 'string') settings.language = 'auto';
   if (!settings.oauth || typeof settings.oauth !== 'object') settings.oauth = { ...DEFAULTS.settings.oauth };
+  settings.smartMailboxes = settings.smartMailboxes !== false;
+  settings.savedSearches = (Array.isArray(settings.savedSearches) ? settings.savedSearches : [])
+    .filter((x) => x && typeof x.query === 'string' && x.query.trim())
+    .map((x) => ({ id: validId(x.id) ? x.id : crypto.randomUUID(), name: str(x.name, 200) || x.query.slice(0, 200), query: str(x.query) }));
+  settings.rules = cleanRules(settings.rules);
+  settings.blockedSenders = cleanBlocked(settings.blockedSenders);
+  if (!MDN_POLICIES.includes(settings.mdnPolicy)) settings.mdnPolicy = 'ask';
+  settings.collectRecipients = settings.collectRecipients !== false;
+  if (!settings.contactsSync || typeof settings.contactsSync !== 'object') settings.contactsSync = { accountId: '' };
   return settings;
 }
 
@@ -88,6 +147,18 @@ function cleanSettings(settings) {
  */
 function cleanAccount(record) {
   if ('color' in record && !/^#[0-9a-f]{6}$/i.test(record.color || '')) record.color = '';
+  if ('signature' in record) record.signature = str(record.signature, 20000);
+  if ('identities' in record) {
+    // Additional sender addresses (aliases) with their own name and signature.
+    record.identities = (Array.isArray(record.identities) ? record.identities : [])
+      .filter((i) => i && typeof i.email === 'string' && /^[^\s@<>]+@[^\s@<>]+$/.test(i.email.trim()))
+      .map((i) => ({ id: validId(i.id) ? i.id : crypto.randomUUID(), name: str(i.name, 200), email: i.email.trim(), signature: str(i.signature, 20000) }));
+  }
+  if ('cleanup' in record) {
+    // Days after which trash and junk are emptied automatically (0 = never).
+    const days = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, 3650) : 0; };
+    record.cleanup = { trash: days(record.cleanup?.trash), junk: days(record.cleanup?.junk) };
+  }
   if ('pageSize' in record) {
     const size = record.pageSize === 'all' ? 'all' : Number(record.pageSize);
     record.pageSize = PAGE_SIZES.includes(size) ? size : DEFAULT_PAGE_SIZE;
@@ -103,6 +174,8 @@ function load() {
     cache = {
       accounts: raw.accounts || [],
       spamOrigins: raw.spamOrigins || {},
+      ruleSeen: raw.ruleSeen || {},
+      mdnDone: raw.mdnDone || {},
       settings: {
         ...structuredClone(DEFAULTS.settings),
         ...raw.settings,
@@ -110,7 +183,7 @@ function load() {
       }
     };
   } catch {
-    cache = { ...structuredClone(DEFAULTS), spamOrigins: {} };
+    cache = { ...structuredClone(DEFAULTS), spamOrigins: {}, ruleSeen: {}, mdnDone: {} };
   }
   migrate(cache);
   cleanSettings(cache.settings);
@@ -228,6 +301,8 @@ function deleteAccount(id) {
   const data = load();
   data.accounts = data.accounts.filter((a) => a.id !== id);
   delete data.spamOrigins[id];
+  delete data.ruleSeen[id];
+  delete data.mdnDone[id];
   data.settings.collapsed = (data.settings.collapsed || []).filter((k) => !k.startsWith(`a:${id}`) && !k.startsWith(`f:${id}:`));
   save();
 }
@@ -265,6 +340,44 @@ function takeSpamOrigin(accountId, messageId) {
   delete data.spamOrigins[accountId][messageId];
   save();
   return entry.folder;
+}
+
+/* ------------------------------------------------------------------ */
+/* Messages already handled by the rules / read receipts               */
+/* ------------------------------------------------------------------ */
+
+/** Remembered keys per account (the newest are kept). */
+const SEEN_MAX = 5000;
+
+/**
+ * Keys ("folder|uid" or Message-IDs) of messages the rules have looked at
+ * already, so that a rule never runs twice on the same message.
+ * @returns {Set<string>|null} null when the account was never checked
+ */
+function getRuleSeen(accountId) {
+  const list = load().ruleSeen[accountId];
+  return Array.isArray(list) ? new Set(list) : null;
+}
+
+function addRuleSeen(accountId, keys) {
+  const data = load();
+  const list = (data.ruleSeen[accountId] || []).concat(keys);
+  data.ruleSeen[accountId] = [...new Set(list)].slice(-SEEN_MAX);
+  save();
+}
+
+/** Was the read receipt of this message answered (sent or refused)? */
+function mdnHandled(accountId, messageId) {
+  return !!messageId && (load().mdnDone[accountId] || []).includes(messageId);
+}
+
+function setMdnHandled(accountId, messageId) {
+  if (!messageId) return;
+  const data = load();
+  const list = (data.mdnDone[accountId] || []).filter((x) => x !== messageId);
+  list.push(messageId);
+  data.mdnDone[accountId] = list.slice(-SEEN_MAX);
+  save();
 }
 
 function getSettings() { return load().settings; }
@@ -352,5 +465,6 @@ module.exports = {
   exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,
+  getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

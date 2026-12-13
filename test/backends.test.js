@@ -22,7 +22,7 @@ const accounts = {
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === 'electron') return { app: { getPath: () => userData }, safeStorage: {}, shell: {} };
-  if (request === './store' || request === '../store') return { getAccount: (id) => accounts[id], getSettings: () => ({ oauth: {} }) };
+  if (request === './store' || request === '../store') return { getAccount: (id) => accounts[id], getSettings: () => ({ oauth: {} }), getRuleSeen: () => null, addRuleSeen: () => {}, mdnHandled: () => false, setMdnHandled: () => {} };
   if (request === './oauth' || request === '../oauth') return { getAccessToken: async () => 'TOKEN', invalidate: () => {} };
   return origLoad.call(this, request, parent, isMain);
 };
@@ -134,7 +134,7 @@ test('Microsoft Graph backend', async (t) => {
   const list = await mail.listMessages('ms', 'IN', 0);
   assert.deepStrictEqual(list.messages[0], {
     uid: 'M1', subject: 'Hi', from: { name: 'F', address: 'f@example.invalid' }, to: [], date: '2024-01-01T10:00:00Z',
-    seen: false, flagged: true, answered: false, size: 0, hasAttachments: false, messageId: '<n1@example.invalid>', inReplyTo: '', threadId: 'C1'
+    seen: false, flagged: true, answered: false, size: 0, hasAttachments: false, priority: '', messageId: '<n1@example.invalid>', inReplyTo: '', threadId: 'C1'
   });
   const m = await mail.getMessage('ms', 'IN', 'M1');
   assert.strictEqual(m.subject, 'Hi 1');

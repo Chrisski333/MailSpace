@@ -421,13 +421,18 @@ async function loopbackRedirect(host, makeAuthUrl, onRedirect) {
  * @param {Electron.BrowserWindow} [options.parent] window that owns the
  *        Microsoft sign-in window
  * @param {string} [options.title] title of that window
+ * @param {string} [options.scope] other permissions than the mail access:
+ *        a one-time sign-in that only needs an access token (e.g. reading
+ *        the account's contacts, see contacts-sources.js); no refresh
+ *        token is required or kept
  * @returns {Promise<{refreshToken:string, accessToken:string, expires:number, email:string}>}
  *          `email` is the address of the account chosen in the browser.
  */
 async function signIn(provider, loginHint, api = '', options = {}) {
   const client = clientFor(provider);
   const ep = ENDPOINTS[provider];
-  const scope = scopeFor(provider, api);
+  const scope = options.scope || scopeFor(provider, api);
+  const oneTime = !!options.scope;
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
@@ -441,7 +446,9 @@ async function signIn(provider, loginHint, api = '', options = {}) {
     code_challenge_method: 'S256',
     state,
     ...(loginHint ? { login_hint: loginHint } : {}),
-    ...(provider === 'google' ? { access_type: 'offline', prompt: 'consent' } : { prompt: 'select_account' })
+    ...(provider === 'google'
+      ? (oneTime ? { prompt: 'consent' } : { access_type: 'offline', prompt: 'consent' })
+      : { prompt: 'select_account' })
   })}`;
 
   const exchange = async (url, redirectUri) => {
@@ -454,9 +461,9 @@ async function signIn(provider, loginHint, api = '', options = {}) {
       code_verifier: verifier,
       scope
     });
-    if (!tokens.refresh_token) throw Object.assign(new Error('The provider did not return a refresh token.'), { code: 'NO_REFRESH_TOKEN' });
+    if (!tokens.refresh_token && !oneTime) throw Object.assign(new Error('The provider did not return a refresh token.'), { code: 'NO_REFRESH_TOKEN' });
     return {
-      refreshToken: tokens.refresh_token,
+      refreshToken: oneTime ? '' : tokens.refresh_token,
       accessToken: tokens.access_token,
       expires: Date.now() + (tokens.expires_in - 60) * 1000,
       email: emailFromIdToken(tokens.id_token)

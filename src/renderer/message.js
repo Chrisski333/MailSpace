@@ -146,6 +146,22 @@ async function action(act) {
       if (done && act === 'savePdf') toast(t('pdfSaved'));
       break;
     }
+    // Address book / blocked senders (same as in the main window).
+    case 'addSender': {
+      const from = message.from?.[0];
+      if (!from?.address) break;
+      const res = await guard(() => api.addContacts([{ name: from.name || '', address: from.address }]));
+      if (res) toast(res.added ? t('contactsAdded', { n: res.added }) : t('contactsKnown'));
+      break;
+    }
+    case 'block': {
+      const address = String(message.from?.[0]?.address || '').toLowerCase();
+      if (!address || !confirm(t('confirmBlock', { who: address }))) break;
+      const current = await api.getSettings();
+      await guard(() => api.saveSettings({ blockedSenders: [...new Set([...(current.blockedSenders || []), address])] }));
+      if (await guard(() => api.remove(ref.accountId, ref.folder, ref.uid).then(() => true))) window.close();
+      break;
+    }
     default: break;
   }
 }

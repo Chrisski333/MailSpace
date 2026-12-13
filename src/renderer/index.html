@@ -28,6 +28,7 @@
       <div class="sidebar-actions">
         <button id="btn-compose" class="primary" data-i18n-title="newMessage"><span data-icon="compose"></span><span data-i18n="new"></span></button>
         <button id="btn-refresh" class="icon-btn" data-i18n-title="getMail"><span data-icon="refresh"></span></button>
+        <button id="btn-contacts" class="icon-btn" data-i18n-title="addressBook"><span data-icon="contacts"></span></button>
       </div>
       <nav id="accounts"></nav>
       <!-- Update notice (filled by app.js when a new version is found) -->
@@ -47,7 +48,9 @@
         </div>
         <div class="search-box"><span data-icon="search"></span><input id="search" type="search" data-i18n-ph="search">
           <!-- Search scope: this folder / all folders (local full-text index) -->
-          <button id="search-scope" class="icon-btn"><span data-icon="folders"></span></button></div>
+          <button id="search-scope" class="icon-btn"><span data-icon="folders"></span></button>
+          <!-- Save the search as a smart mailbox (shown while searching) -->
+          <button id="btn-save-search" class="icon-btn hidden" data-i18n-title="saveSearch"><span data-icon="savedSearch"></span></button></div>
       </div>
       <!-- Shown while an account of the list has no connection -->
       <div id="offline-note" class="offline-note hidden"><span data-icon="offline"></span><span data-i18n="offlineNote"></span></div>
@@ -101,7 +104,14 @@
           <div id="msg-spoof" class="sender-spoof hidden"></div>
           <div id="msg-to" class="muted"></div>
           <div id="msg-date" class="muted"></div>
+          <div id="msg-prio" class="prio-note hidden"></div>
         </header>
+        <!-- The sender asks for a read receipt (see renderReceipt() in app.js) -->
+        <div id="mdn-banner" class="banner hidden">
+          <span data-icon="receipt"></span><span id="mdn-text"></span><span class="spacer"></span>
+          <button id="btn-mdn-send" data-i18n="sendReceipt"></button>
+          <button id="btn-mdn-ignore" data-i18n="ignore"></button>
+        </div>
         <div id="msg-privacy" class="privacy-note hidden"></div>
         <div id="remote-banner" class="banner hidden">
           <span data-i18n="remoteBlocked"></span>
@@ -127,6 +137,8 @@
   <script src="icons.js"></script>
   <script src="render.js"></script>
   <script src="compose.js"></script>
+  <script src="contacts.js"></script>
+  <script src="rules.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -100,12 +100,24 @@ const accountColor = (acc) => (ACCOUNT_COLORS.some(([c]) => c && c === acc?.colo
 
 /** Show a short notification at the bottom of the window. */
 let toastTimer;
-function toast(msg, isError = false) {
+/**
+ * @param {string} msg
+ * @param {boolean} [isError]
+ * @param {{label:string, run:Function}} [action] a button in the note (e.g. "Undo")
+ */
+function toast(msg, isError = false, action = null) {
   const el = $('#toast');
   el.textContent = msg;
   el.className = isError ? 'error' : '';
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'toast-action';
+    b.textContent = action.label;
+    b.onclick = () => { el.classList.add('hidden'); action.run(); };
+    el.append(b);
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), isError ? 6000 : 3000);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), isError ? 6000 : action ? 8000 : 3000);
 }
 
 /**
@@ -388,7 +400,7 @@ function renderSidebar() {
   }
   // The unified inbox of the selected group (or of all accounts) - only
   // when it combines at least two accounts - and the scheduled messages.
-  if (hasUnified(groupId) || state.scheduled.length) nav.append(sectionHead(t('mailboxes')));
+  if (hasUnified(groupId) || state.scheduled.length || smartOn()) nav.append(sectionHead(t('mailboxes')));
   if (state.scheduled.length) {
     nav.append(sidebarItem({ iconName: 'clock', text: t('scheduled'), badge: state.scheduled.length, onClick: openScheduledDialog }));
   }
@@ -400,6 +412,28 @@ function renderSidebar() {
       active: state.current?.type === 'unified' && state.current.groupId === groupId,
       onClick: () => openUnified(groupId)
     }));
+  }
+  // Smart mailboxes and saved searches (over the accounts of the group).
+  if (smartOn()) {
+    for (const [kind, iconName, label] of SMART_BOXES) {
+      nav.append(sidebarItem({
+        iconName, text: t(label),
+        active: state.current?.type === 'smart' && state.current.kind === kind,
+        onClick: () => openSmart(kind)
+      }));
+    }
+    for (const s of state.settings.savedSearches || []) {
+      const item = sidebarItem({
+        iconName: 'savedSearch', text: s.name,
+        active: state.current?.type === 'saved' && state.current.id === s.id,
+        onClick: () => openSaved(s)
+      });
+      item.addEventListener('contextmenu', (e) => contextMenu(e, [
+        { icon: 'edit', label: t('rename'), action: () => renameSavedSearch(s) },
+        { icon: 'trash', label: t('deleteSavedSearch'), danger: true, action: () => deleteSavedSearch(s) }
+      ]));
+      nav.append(item);
+    }
   }
 
   // The member accounts with their folders. Each account is a block that can
@@ -543,6 +577,53 @@ async function openFolder(accountId, folder) {
   await openCurrent();
 }
 
+/** Smart mailboxes: kind, icon, translation key (see mail.smartList). */
+const SMART_BOXES = [['unread', 'unread', 'smartUnread'], ['flagged', 'flag', 'smartFlagged'], ['today', 'today', 'smartToday'], ['attachments', 'attach', 'smartAttachments']];
+const smartOn = () => state.settings.smartMailboxes !== false && state.accounts.length > 0;
+/** Midnight of today in the local time zone (for "Today"). */
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString(); };
+
+/** Open a smart mailbox over the accounts of the shown group. */
+async function openSmart(kind) {
+  const label = SMART_BOXES.find((b) => b[0] === kind)[2];
+  state.current = { type: 'smart', kind, name: t(label), accountIds: accountsOf(activeGroup()).map((a) => a.id), role: '' };
+  await openCurrent();
+}
+
+/** Open a saved search (full-text search over all folders of the group). */
+async function openSaved(s) {
+  state.current = { type: 'saved', id: s.id, query: s.query, name: s.name, accountIds: accountsOf(activeGroup()).map((a) => a.id), role: '' };
+  await openCurrent();
+}
+
+/** Save the current search as a smart mailbox. */
+async function saveSearch() {
+  const query = state.query;
+  if (!query) return;
+  const name = await askText(t('saveSearch'), query);
+  if (!name) return;
+  const savedSearches = [...(state.settings.savedSearches || []), { id: uid(), name, query }];
+  state.settings = await guard(() => api.saveSettings({ savedSearches })) || state.settings;
+  renderSidebar();
+  toast(t('searchSaved'));
+}
+
+async function renameSavedSearch(s) {
+  const name = await askText(t('rename'), s.name);
+  if (!name) return;
+  const savedSearches = (state.settings.savedSearches || []).map((x) => (x.id === s.id ? { ...x, name } : x));
+  state.settings = await guard(() => api.saveSettings({ savedSearches })) || state.settings;
+  if (state.current?.type === 'saved' && state.current.id === s.id) { state.current.name = name; $('#folder-title').textContent = name; }
+  renderSidebar();
+}
+
+async function deleteSavedSearch(s) {
+  const savedSearches = (state.settings.savedSearches || []).filter((x) => x.id !== s.id);
+  state.settings = await guard(() => api.saveSettings({ savedSearches })) || state.settings;
+  if (state.current?.type === 'saved' && state.current.id === s.id) await openGroupStart(activeGroup());
+  else renderSidebar();
+}
+
 /** Open the unified inbox of a group ('all' = inboxes of all accounts). */
 async function openUnified(groupId) {
   const name = groupId === 'all' ? t('allInboxes') : groupById(groupId).name;
@@ -553,6 +634,7 @@ async function openUnified(groupId) {
 async function openCurrent() {
   state.page = 0;
   state.query = $('#search').value = '';
+  $('#btn-save-search').classList.add('hidden');
   state.selected = null;
   state.sel.clear();
   renderSidebar();
@@ -566,6 +648,18 @@ async function openCurrent() {
  */
 async function fetchPage(page) {
   const cur = state.current;
+  // Smart mailboxes and saved searches: one page from the local cache.
+  if (cur.type === 'smart' || cur.type === 'saved') {
+    if (page > 0) return { total: state.total, messages: [] };
+    const ids = cur.accountIds;
+    // smartList returns a plain list, searchAll a page ({total, messages}).
+    const found = cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday())
+      : (await api.searchAll(ids, state.query ? `${cur.query} ${state.query}` : cur.query)).messages || [];
+    const messages = state.query && cur.type === 'smart'
+      ? found.filter((m) => `${m.subject} ${m.from?.name} ${m.from?.address}`.toLowerCase().includes(state.query.toLowerCase()))
+      : found;
+    return { total: messages.length, messages };
+  }
   // Search in all folders: answered by the local full-text index.
   if (state.query && state.searchAll) {
     if (page > 0) return { total: state.total, messages: [] };
@@ -596,6 +690,7 @@ async function fetchPage(page) {
  */
 async function cachedPage() {
   const cur = state.current;
+  if (cur.type === 'smart' || cur.type === 'saved') return null;
   const ids = cur.type === 'folder' ? [cur.accountId] : cur.accountIds;
   const parts = await Promise.all(ids.map(async (id) => {
     const folder = cur.type === 'folder' ? cur.folder : inboxOf(id)?.path;
@@ -657,7 +752,7 @@ async function loadMessages(append = false, quiet = false) {
   if (append) return;
   // POP3 accounts download new mail while listing; refresh their (local,
   // therefore cheap) folder counts so the sidebar badges are up to date.
-  const ids = current.type === 'unified' ? current.accountIds : [current.accountId];
+  const ids = current.accountIds || [current.accountId];
   const pop = ids.filter((id) => accountById(id)?.protocol === 'pop3');
   if (pop.length) {
     await Promise.all(pop.map(async (id) => { state.folders[id] = await api.folders(id).catch(() => state.folders[id]); }));
@@ -727,8 +822,8 @@ function renderList() {
   for (const k of [...state.sel]) if (!keys.has(k)) state.sel.delete(k);
   const showRecipient = ['sent', 'drafts'].includes(state.current?.role);
   const showAccount = state.current?.type === 'unified';
-  // Results of "search all folders": account and folder of each message.
-  const showFolder = !!(state.query && state.searchAll);
+  // Results of "search all folders" and smart mailboxes: account and folder of each message.
+  const showFolder = !!(state.query && state.searchAll) || ['smart', 'saved'].includes(state.current?.type);
   state.rows.forEach((row, index) => {
     const m = row.latest;
     const li = document.createElement('li');
@@ -738,8 +833,13 @@ function renderList() {
     const who = showRecipient ? fmtAddrs(m.to)
       : [...new Set(row.messages.map((x) => x.from.name || x.from.address))].slice(0, 3).join(', ');
     const count = row.messages.length > 1 ? `<span class="thread-count">${row.messages.length}</span>` : '';
+    // Marks after the subject: priority, paper clip (files attached), flag.
+    const prio = row.messages.some((x) => x.priority === 'high') ? 'high' : m.priority === 'low' ? 'low' : '';
+    const marks = (prio ? `<span class="prio-mark ${prio}" title="${esc(t(prio === 'high' ? 'priorityHigh' : 'priorityLow'))}">${icon(prio === 'high' ? 'priorityHigh' : 'priorityLow')}</span>` : '') +
+      (row.messages.some((x) => x.hasAttachments) ? `<span class="att-mark" title="${esc(t('hasAttachments'))}">${icon('attach')}</span>` : '') +
+      (row.flagged ? icon('flag', 'flag-mark') : '');
     li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
-      <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${row.flagged ? icon('flag', 'flag-mark') : ''}</div>
+      <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${marks}</div>
       ${showAccount || showFolder ? `<div class="account-tag">${esc(locationOf(m, showFolder))}</div>` : ''}`;
     // Account name in the account's colour (set through the DOM: the CSP
     // allows no inline style attributes).
@@ -858,15 +958,63 @@ function canDrop(accountId, folderPath) {
 /** Move messages to a folder of their account. */
 async function moveMessages(list, target) {
   const moved = [];
+  const undo = [];
   for (const m of list) {
     if (m.folder === target) continue;
-    if (await guard(() => api.move(m.accountId, m.folder, m.uid, target).then(() => true))) moved.push(m);
+    const newUid = await guard(() => api.move(m.accountId, m.folder, m.uid, target).then((u) => ({ u })));
+    if (!newUid) continue;
+    moved.push(m);
+    undo.push({ accountId: m.accountId, back: m.folder, folder: target, uid: newUid.u ?? null, messageId: m.messageId || '' });
   }
   if (moved.length) {
     removeMessages(moved);
-    toast(t('movedN', { n: moved.length }));
+    offerUndo(t('movedN', { n: moved.length }), undo);
     refreshCounts(moved);
   }
+}
+
+/* --- Undo (move, delete, archive, spam) -------------------------------- */
+
+/**
+ * Actions that can be undone, newest last. Each entry lists where messages
+ * are now ({folder, uid}) and where they came from (`back`); undoing moves
+ * them back (the main process finds a message by its Message-ID when the
+ * server did not report the new uid). Deleting permanently cannot be undone.
+ */
+const undoStack = [];
+const UNDO_MAX = 20;
+
+/** Remember an action and show the note with an "Undo" button. */
+function offerUndo(message, items) {
+  const valid = items.filter((x) => x && x.folder && x.back && x.folder !== x.back);
+  if (!valid.length) { toast(message); return; }
+  undoStack.push(valid);
+  if (undoStack.length > UNDO_MAX) undoStack.shift();
+  toast(message, false, { label: t('menuUndo'), run: undoLast });
+}
+
+/** Undo the latest action (Ctrl+Z / Cmd+Z, Edit menu, button in the note). */
+async function undoLast() {
+  const items = undoStack.pop();
+  if (!items) { toast(t('nothingToUndo')); return; }
+  let done = 0;
+  for (const x of items) {
+    if (await guard(() => api.undoMove(x.accountId, x.folder, x.uid, x.back, x.messageId).then(() => true))) done++;
+  }
+  if (done) toast(t('undoneN', { n: done }));
+  refreshCounts(items);
+  await loadMessages(false, true);
+}
+
+/**
+ * Undo/Redo from the menu or the keyboard: in a text field the text is
+ * meant; elsewhere the last action on messages.
+ */
+function editCommand(cmd) {
+  const el = document.activeElement;
+  const typing = el && (['INPUT', 'TEXTAREA'].includes(el.tagName) || el.isContentEditable);
+  if (typing) { document.execCommand(cmd); return; }
+  if (cmd === 'undo' && !$('#modal').open && !$('#picker').open) undoLast();
 }
 
 /** Reload the folder lists of the accounts concerned (unread badges). */
@@ -972,6 +1120,8 @@ function renderMessage() {
   extra(() => renderThreadPanel(m));
   extra(() => renderSenderCheck(m));
   extra(() => renderPrivacyNote(body));
+  extra(() => renderPriority(m));
+  extra(() => renderReceipt(m));
 
   // Attachments: images and PDFs can be previewed, everything can be saved.
   const box = $('#msg-attachments');
@@ -988,6 +1138,41 @@ function renderMessage() {
     box.append(chip);
   }
   return undefined;
+}
+
+/** "High importance" / "Low importance" below the header. */
+function renderPriority(m) {
+  const el = $('#msg-prio');
+  el.classList.toggle('hidden', !m.priority);
+  el.classList.toggle('high', m.priority === 'high');
+  el.innerHTML = m.priority ? `${icon(m.priority === 'high' ? 'priorityHigh' : 'priorityLow')}<span>${esc(t(m.priority === 'high' ? 'priorityHigh' : 'priorityLow'))}</span>` : '';
+}
+
+/**
+ * Read receipt requested by the sender (RFC 8098). Depending on the setting
+ * MailSpace asks (banner), sends it or refuses it silently. A receipt is
+ * never sent without the user's consent: "always" is a choice in the settings.
+ */
+function renderReceipt(m) {
+  const banner = $('#mdn-banner');
+  banner.classList.add('hidden');
+  if (!m.mdnTo) return;
+  const { accountId, folder } = m.summary;
+  const texts = { text: t('receiptText', { subject: m.subject || t('noSubject'), date: fmtLong(m.date) }), subjectPrefix: t('receiptSubject') };
+  const answer = async (send, quiet) => {
+    m.mdnTo = '';
+    banner.classList.add('hidden');
+    const ok = await (quiet ? api.answerReceipt(accountId, folder, m.uid, send, texts).catch(() => false)
+      : guard(() => api.answerReceipt(accountId, folder, m.uid, send, texts)));
+    if (ok && send && !quiet) toast(t('receiptSent'));
+  };
+  const policy = state.settings.mdnPolicy || 'ask';
+  if (policy === 'never') { answer(false, true); return; }
+  if (policy === 'always') { answer(true, true); return; }
+  $('#mdn-text').textContent = t('receiptAsked', { who: m.mdnTo });
+  $('#btn-mdn-send').onclick = () => answer(true, false);
+  $('#btn-mdn-ignore').onclick = () => answer(false, false);
+  banner.classList.remove('hidden');
 }
 
 /** Is tracking protection switched on (default: yes)? */
@@ -1115,6 +1300,13 @@ async function messageAction(act) {
     case 'exportFolder': return state.current?.type === 'folder' ? exportFolder(state.current.accountId, state.current.folder, state.current.name) : toast(t('chooseFolderFirst'), true);
     case 'backup': return backupSettings();
     case 'restore': return restoreSettings();
+    case 'undo':
+    case 'redo': return editCommand(act);
+    case 'addressBook': return openAddressBook();
+    case 'importContacts': return importContactsFile();
+    case 'exportContacts': return exportContactsFile();
+    case 'rules': return openRulesDialog();
+    case 'saveSearch': return saveSearch();
     case 'toggleThreads':
       state.settings = await guard(() => api.saveSettings({ conversationView: !threadsOn() })) || state.settings;
       toast(threadsOn() ? t('conversationOn') : t('conversationOff'));
@@ -1154,8 +1346,18 @@ async function messageAction(act) {
     }
     case 'delete': {
       const done = [];
-      for (const x of list) if (await guard(() => api.remove(x.accountId, x.folder, x.uid).then(() => true))) done.push(x);
-      if (done.length) { removeMessages(done); refreshCounts(done); }
+      const undo = [];
+      for (const x of list) {
+        const res = await guard(() => api.remove(x.accountId, x.folder, x.uid).then((r) => r || {}));
+        if (!res) continue;
+        done.push(x);
+        if (!res.permanent && res.folder) undo.push({ accountId: x.accountId, back: x.folder, folder: res.folder, uid: res.uid ?? null, messageId: x.messageId || '' });
+      }
+      if (done.length) {
+        removeMessages(done);
+        if (undo.length) offerUndo(t('deletedN', { n: done.length }), undo);
+        refreshCounts(done);
+      }
       return undefined;
     }
     case 'junk': return markSpam(list.filter((x) => !inJunk(x)));
@@ -1178,6 +1380,8 @@ async function messageAction(act) {
       return undefined;
     }
     case 'snooze': return snoozeMessages(list);
+    case 'block': return blockSenders(list);
+    case 'addSender': return addSendersToContacts(list);
     default: return undefined;
   }
 }
@@ -1202,14 +1406,18 @@ async function printMessage(m, mode) {
 async function markSpam(list) {
   if (!list.length) return;
   const done = [];
+  const undo = [];
   for (const x of list) {
     let messageId = x.messageId;
     if (!messageId && state.selected && sameMsg(state.selected.summary, x)) messageId = state.selected.messageId;
-    if (await guard(() => api.markSpam(x.accountId, x.folder, x.uid, { messageId }).then(() => true))) done.push(x);
+    const res = await guard(() => api.markSpam(x.accountId, x.folder, x.uid, { messageId }).then((r) => r || {}));
+    if (!res) continue;
+    done.push(x);
+    undo.push({ accountId: x.accountId, back: x.folder, folder: res.folder, uid: res.uid ?? null, messageId: messageId || '' });
   }
   if (done.length) {
     removeMessages(done);
-    toast(t('markedSpam', { n: done.length }));
+    offerUndo(t('markedSpam', { n: done.length }), undo);
     refreshCounts(done);
   }
 }
@@ -1218,14 +1426,18 @@ async function markSpam(list) {
 async function markNotSpam(list) {
   if (!list.length) return;
   const done = [];
+  const undo = [];
   for (const x of list) {
     let messageId = x.messageId;
     if (!messageId && state.selected && sameMsg(state.selected.summary, x)) messageId = state.selected.messageId;
-    if (await guard(() => api.notSpam(x.accountId, x.folder, x.uid, { messageId }).then(() => true))) done.push(x);
+    const res = await guard(() => api.notSpam(x.accountId, x.folder, x.uid, { messageId }).then((r) => r || {}));
+    if (!res) continue;
+    done.push(x);
+    undo.push({ accountId: x.accountId, back: x.folder, folder: res.folder, uid: res.uid ?? null, messageId: messageId || '' });
   }
   if (done.length) {
     removeMessages(done);
-    toast(t('notSpamDone', { n: done.length }));
+    offerUndo(t('notSpamDone', { n: done.length }), undo);
     refreshCounts(done);
   }
 }
@@ -1299,6 +1511,9 @@ function rowMenu(e, row, index) {
       { icon: 'print', label: t('print'), action: act('print') },
       { icon: 'pdf', label: t('savePdf'), action: act('savePdf') });
   }
+  items.push('-',
+    { icon: 'personAdd', label: t('addToContacts'), action: act('addSender') },
+    { icon: 'block', label: t('blockSender'), action: act('block') });
   items.push('-', { icon: 'trash', label: t('delete'), danger: true, action: act('delete') });
   contextMenu(e, items);
 }
@@ -1310,7 +1525,10 @@ function moreMenu(e) {
     { icon: 'print', label: t('print'), action: () => messageAction('print') },
     { icon: 'pdf', label: t('savePdf'), action: () => messageAction('savePdf') },
     '-',
-    { icon: 'window', label: t('openInWindow'), action: () => messageAction('openWindow') }
+    { icon: 'window', label: t('openInWindow'), action: () => messageAction('openWindow') },
+    '-',
+    { icon: 'personAdd', label: t('addToContacts'), action: () => messageAction('addSender') },
+    { icon: 'block', label: t('blockSender'), action: () => messageAction('block') }
   ]);
 }
 
@@ -1389,6 +1607,9 @@ async function snoozeMessages(list) {
 /* Account setup                                                       */
 /* ------------------------------------------------------------------ */
 
+/** Choices for emptying trash / junk automatically (days; 0 = never). */
+const CLEANUP_DAYS = [0, 7, 14, 30, 60, 90, 180, 365];
+
 /** Show the account dialog for a new or an existing account. */
 function openAccountDialog(existing) {
   const P = state.info.providers;
@@ -1421,6 +1642,22 @@ function openAccountDialog(existing) {
         <label class="field hidden" id="client-secret-row">Client Secret <input name="clientSecret" type="password" autocomplete="off"></label>
         <button type="button" id="a-guide" class="link">${esc(t('setupGuide'))}</button>
       </div>
+      <details id="identity-box">
+        <summary>${esc(t('signaturesAndAddresses'))}</summary>
+        <label class="field">${esc(t('signature'))} <textarea name="signature" rows="3"></textarea></label>
+        <fieldset><legend>${esc(t('moreAddresses'))}</legend>
+          <p class="hint">${esc(t('aliasHint'))}</p>
+          <div id="id-list" class="stack"></div>
+          <button type="button" id="id-add" class="ab-more">${icon('add')}<span>${esc(t('addAddress'))}</span></button>
+        </fieldset>
+      </details>
+      <details id="cleanup-box">
+        <summary>${esc(t('cleanupAndStorage'))}</summary>
+        <label class="field">${esc(t('emptyTrashAfter'))} <select name="cleanTrash">${CLEANUP_DAYS.map((d) => `<option value="${d}">${esc(d ? t('nDays', { n: d }) : t('never'))}</option>`).join('')}</select></label>
+        <label class="field">${esc(t('emptyJunkAfter'))} <select name="cleanJunk">${CLEANUP_DAYS.map((d) => `<option value="${d}">${esc(d ? t('nDays', { n: d }) : t('never'))}</option>`).join('')}</select></label>
+        ${existing ? `<div class="row"><span id="a-quota" class="hint"></span><span class="spacer"></span>
+          <button type="button" id="a-cleanup">${icon('cleanup')}<span>${esc(t('cleanupNow'))}</span></button></div>` : ''}
+      </details>
       <details id="advanced">
         <summary>${esc(t('serverSettings'))}</summary>
         <fieldset><legend>${esc(t('incoming'))} (<span id="proto"></span>)</legend>
@@ -1520,6 +1757,41 @@ function openAccountDialog(existing) {
     updateAuth();
   }
 
+  /* --- Signature, further addresses (aliases), cleaning up --- */
+  f('signature').value = acc.signature || '';
+  const identities = structuredClone(acc.identities || []);
+  const renderIdentities = () => {
+    const box = $('#id-list', dlg);
+    box.innerHTML = '';
+    identities.forEach((x, i) => {
+      const row = document.createElement('div');
+      row.className = 'identity-row';
+      row.innerHTML = `<div class="row"><input data-k="name" placeholder="${esc(t('senderName'))}">
+          <input data-k="email" type="email" placeholder="alias@example.com">
+          <button type="button" class="icon-btn danger" title="${esc(t('remove'))}">${icon('trash')}</button></div>
+        <textarea data-k="signature" rows="2" placeholder="${esc(t('signature'))}"></textarea>`;
+      row.querySelectorAll('[data-k]').forEach((el) => { el.value = x[el.dataset.k] || ''; el.oninput = () => { x[el.dataset.k] = el.value; }; });
+      $('button', row).onclick = () => { identities.splice(i, 1); renderIdentities(); };
+      box.append(row);
+    });
+  };
+  $('#id-add', dlg).onclick = () => { identities.push({ id: uid(), name: f('name').value.trim(), email: '', signature: f('signature').value }); renderIdentities(); };
+  renderIdentities();
+  f('cleanTrash').value = String(acc.cleanup?.trash || 0);
+  f('cleanJunk').value = String(acc.cleanup?.junk || 0);
+  if (existing) {
+    // Storage used on the server (IMAP servers with QUOTA).
+    api.quota(acc.id).then((q) => {
+      if (q?.limit) $('#a-quota', dlg).textContent = t('quotaInfo', { used: fmtSize(q.used), limit: fmtSize(q.limit), pct: Math.round((q.used / q.limit) * 100) });
+    }).catch(() => {});
+    $('#a-cleanup', dlg).onclick = async () => {
+      await guard(() => api.saveAccount({ id: acc.id, cleanup: { trash: Number(f('cleanTrash').value), junk: Number(f('cleanJunk').value) } }));
+      if (!Number(f('cleanTrash').value) && !Number(f('cleanJunk').value)) { toast(t('cleanupChooseDays'), true); return; }
+      const n = await guard(() => api.cleanup(acc.id));
+      if (n !== undefined) { toast(t('cleanedN', { n })); refreshAll(); }
+    };
+  }
+
   /** Store the client ID typed into the dialog in the settings. */
   const saveClientId = async (prov) => {
     const id = f('clientId').value.trim();
@@ -1566,6 +1838,9 @@ function openAccountDialog(existing) {
       authType: f('api').value ? 'oauth2' : f('authType').value,
       api: f('api').value,
       deleteFromServer: f('deleteFromServer').checked,
+      signature: f('signature').value.trim(),
+      identities: identities.filter((x) => /^[^@\s]+@[^@\s]+$/.test(String(x.email || '').trim())),
+      cleanup: { trash: Number(f('cleanTrash').value), junk: Number(f('cleanJunk').value) },
       incoming: { host: f('inHost').value.trim(), port: Number(f('inPort').value), secure: f('inSecure').value === '1' },
       smtp: { host: f('smtpHost').value.trim(), port: Number(f('smtpPort').value), secure: f('smtpSecure').value === '1' }
     };
@@ -1729,11 +2004,15 @@ function contextMenu(e, items) {
     if (it === '-') { menu.append(Object.assign(document.createElement('hr'), {})); continue; }
     const b = document.createElement('button');
     b.className = it.danger ? 'danger' : '';
+    b.disabled = !!it.disabled;
     b.innerHTML = `${icon(it.icon || 'folder')}<span>${esc(it.label)}</span>`;
     b.onclick = () => { closeContextMenu(); it.action(); };
     menu.append(b);
   }
-  document.body.append(menu);
+  // A modal dialog lies in the browser's top layer, above everything in the
+  // page: a menu opened from inside one (e.g. "Export" in the address book)
+  // has to be placed in that dialog, or it would be hidden behind it.
+  (e.target?.closest?.('dialog[open]') || document.body).append(menu);
   const r = menu.getBoundingClientRect();
   menu.style.left = `${Math.max(4, Math.min(e.clientX, window.innerWidth - r.width - 4))}px`;
   menu.style.top = `${Math.max(4, Math.min(e.clientY, window.innerHeight - r.height - 4))}px`;
@@ -2022,6 +2301,16 @@ function openSettings() {
       <label class="field">${esc(t('checkEvery'))} <span><input name="checkInterval" type="number" min="1" style="width:80px"> ${esc(t('minutes'))}</span></label>
       <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
+      <label class="check"><input type="checkbox" name="smartMailboxes"> ${esc(t('showSmartMailboxes'))}</label>
+      <label class="field">${esc(t('receiptPolicy'))} <select name="mdnPolicy">
+        <option value="ask">${esc(t('receiptAsk'))}</option><option value="never">${esc(t('receiptNever'))}</option>
+        <option value="always">${esc(t('receiptAlways'))}</option></select></label>
+      <fieldset><legend>${esc(t('addressBook'))}</legend>
+        <label class="check"><input type="checkbox" name="collectRecipients"> ${esc(t('collectRecipients'))}</label>
+        <label class="field">${esc(t('syncContactsVia'))} <select name="contactsSync"><option value="">${esc(t('syncOff'))}</option>
+          ${state.accounts.filter((a) => a.protocol !== 'pop3').map((a) => `<option value="${esc(a.id)}">${esc(accountLabel(a))} – ${esc(a.email)}</option>`).join('')}</select></label>
+        <p class="hint">${esc(t('syncContactsHint'))}</p>
+      </fieldset>
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
       <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
@@ -2071,6 +2360,10 @@ function openSettings() {
   $('#s-restore', dlg).onclick = () => { dlg.close(); restoreSettings(); };
   f('push').checked = s.push !== false;
   f('conversationView').checked = s.conversationView !== false;
+  f('smartMailboxes').checked = s.smartMailboxes !== false;
+  f('mdnPolicy').value = s.mdnPolicy || 'ask';
+  f('collectRecipients').checked = s.collectRecipients !== false;
+  f('contactsSync').value = s.contactsSync?.accountId || '';
   f('showTray').checked = s.showTray !== false;
   f('closeToTray').checked = !!s.closeToTray;
   const showDefault = () => { $('#s-default-state', dlg).textContent = state.info.defaultMail ? t('isDefault') : t('notDefault'); };
@@ -2099,6 +2392,10 @@ function openSettings() {
       offlineDownload: f('offlineDownload').checked,
       push: f('push').checked,
       conversationView: f('conversationView').checked,
+      smartMailboxes: f('smartMailboxes').checked,
+      mdnPolicy: f('mdnPolicy').value,
+      collectRecipients: f('collectRecipients').checked,
+      contactsSync: { accountId: f('contactsSync').value },
       showTray: f('showTray').checked,
       closeToTray: f('closeToTray').checked && f('showTray').checked,
       autoUpdate: f('autoUpdate').checked,
@@ -2147,6 +2444,7 @@ async function doRefresh() {
       if (!hasUnified(state.current.groupId)) { await openGroupStart(state.current.groupId); return; }
       state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
     }
+    if (state.current.type === 'smart' || state.current.type === 'saved') state.current.accountIds = accountsOf(activeGroup()).map((a) => a.id);
     await loadMessages(false, true);
   }
   const after = totalUnread();
@@ -2229,6 +2527,9 @@ async function init() {
 
   $('#btn-compose').onclick = () => openCompose();
   $('#btn-refresh').onclick = () => refreshAll();
+  $('#btn-contacts').onclick = () => openAddressBook();
+  $('#btn-save-search').onclick = () => saveSearch();
+  api.onContactsChanged(() => addressBookRefresh());
   $('#btn-add-account').onclick = () => openAccountDialog();
   $('#btn-settings').onclick = () => openSettings();
   $('#btn-groups').onclick = () => openGroupsDialog();
@@ -2243,7 +2544,11 @@ async function init() {
   let searchTimer;
   $('#search').oninput = (e) => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { state.query = e.target.value.trim(); loadMessages(); }, 400);
+    searchTimer = setTimeout(() => {
+      state.query = e.target.value.trim();
+      $('#btn-save-search').classList.toggle('hidden', !state.query || state.current?.type === 'saved');
+      loadMessages();
+    }, 400);
   };
   // Search scope: the current folder (server + local index) or all folders
   // of the shown accounts (local full-text index).

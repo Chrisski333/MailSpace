@@ -85,6 +85,35 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Sender verification**: the SPF/DKIM/DMARC result of your own provider (topmost
   `Authentication-Results` header) is shown next to the sender ("Sender verified (domain)" or
   "Sender could not be verified"); headers further down are ignored because anyone can write them
+- **Address book** (File → Address Book, `Ctrl/Cmd+Shift+B`, or the people button in the sidebar):
+  contacts with several addresses, phone numbers, postal address, company, birthday, notes and
+  categories. Addresses are completed while typing in To/Cc/Bcc; a sender can be added from the
+  message (context menu or menu Message), and recipients of sent messages can be collected
+  automatically (Settings). Import and export as **vCard** (`.vcf`, versions 2.1/3.0/4.0) and **CSV**
+  (Outlook, Google and Thunderbird columns are recognised). See [Address book](#address-book)
+- **Smart mailboxes**: Unread, Flagged, Today and With attachments over all accounts of the shown
+  group (can be switched off in the settings); any search can be **saved** as its own mailbox
+  (button next to the search field; rename or delete by right-click)
+- **Rules** (File → Rules): conditions on sender, recipient, subject, any header text, attachments
+  or importance (all/any of them) with the actions move to a folder, mark read, flag, move to the
+  trash or mark as spam. Rules run on new messages of the inbox; "Apply now" runs them on the
+  messages already there
+- **Block sender** (context menu or menu Message): messages of a blocked address or `@domain` go to
+  the trash now and in future; the list can be edited in the Rules window
+- **Signatures and identities** per account (account settings → Signature and sender addresses): further
+  sender addresses (aliases) with their own name and signature. Replies are sent from the address
+  they were written to; the signature changes with the sender
+- **Undo** of moving, deleting and marking as spam: the note at the bottom has an "Undo" button,
+  `Ctrl/Cmd+Z` (Edit → Undo) works too
+- **Importance** (X-Priority / Importance): messages of high importance have a mark in the list and a
+  note in the reading pane; the composer can send with high or low importance. Messages with
+  **attachments** have a paper-clip mark in the list
+- **Clean-up**: the trash and spam folder of an account can be emptied automatically of messages
+  older than a chosen number of days (account settings → Cleaning up and storage); IMAP servers with the QUOTA
+  extension show how much of the mailbox is used
+- **Read receipts** (RFC 8098): a receipt can be requested when sending. When a sender asks for
+  one, MailSpace asks first (bar above the message); the settings offer "Ask each time", "Never send"
+  and "Always send". Nothing is ever sent without that choice
 - Passwords and tokens encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
 - Hardened Electron setup: context isolation, sandboxed windows, a strict Content Security Policy,
   only MailSpace's own pages may talk to the main process, no `<webview>`s and no permission requests
@@ -192,6 +221,32 @@ Alternatively use an app password (requires 2-step verification).
 With browser sign-in, *Connection* can be set to "Gmail API" instead of IMAP/SMTP. Gmail labels are
 shown as folders; moving a message replaces its label. No new sign-in is needed for switching.
 
+## Address book
+
+The address book is stored in `contacts.json` in the user data folder (only readable by the user)
+and is part of MailSpace; there is no separate contacts program.
+
+**Take over contacts from accounts** (Address book → "From accounts"):
+
+- **Gmail**: the Google contacts and "other contacts" through the Google People API. A one-time
+  sign-in asks for read-only access (`contacts.readonly`, `contacts.other.readonly`); the permission
+  is not kept. The Google Cloud project of the client ID needs the *People API* enabled.
+- **Outlook.com / Microsoft 365**: the contacts through Microsoft Graph, with a one-time sign-in
+  for `Contacts.Read` (added to the app registration as a delegated permission).
+- **iCloud** and other servers with **CardDAV** (e.g. Nextcloud, Fastmail, mailbox.org): with the
+  account's (app) password; iCloud is found automatically, for others the CardDAV address is asked.
+  Only HTTPS addresses are accepted.
+- **Every account**: the recipients of the messages in its Sent folder.
+
+Existing contacts are completed rather than duplicated (matching e-mail address or name).
+
+**Synchronisation between installations** (Address book → "Synchronise"; account chosen in the
+settings): MailSpace keeps the address book as one message with the subject "MailSpace address
+book" in a folder "MailSpace" of the chosen mail account. Every installation that uses the same
+account merges its changes (newest change wins, deletions are kept) and writes the result back;
+MailSpace synchronises in the background every six hours and when asked. POP3 accounts cannot be
+used for this. The message contains the contacts as readable JSON, so choose an account you trust.
+
 ## Updates
 
 MailSpace checks the GitHub releases for new versions (can be turned off in the settings).
@@ -223,7 +278,7 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 ## Where is my data?
 
-All account data, settings, scheduled messages, the local cache (`mailcache`) and downloaded POP3
+All account data, settings, the address book (`contacts.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
 messages are stored in the per-user application data folder (e.g. `~/.config/MailSpace`,
 `%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory.
 

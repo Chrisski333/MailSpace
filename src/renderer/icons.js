@@ -115,7 +115,37 @@
     // Two stacked folders: search in all folders
     folders: ['M7 8h5l1.5 1.5H21V19H7z', 'M3 5h5l1.5 1.5H17', 'M3 5v11h4'],
     // Cloud with a slash: no connection
-    offline: ['M7 18h10a4 4 0 0 0 .8-7.9A6 6 0 0 0 6.3 9 4.5 4.5 0 0 0 7 18z', 'M4 4l16 16']
+    offline: ['M7 18h10a4 4 0 0 0 .8-7.9A6 6 0 0 0 6.3 9 4.5 4.5 0 0 0 7 18z', 'M4 4l16 16'],
+    // Exclamation mark: high priority
+    priorityHigh: ['M12 4v10', 'M12 19v.01'],
+    // Arrow down: low priority
+    priorityLow: ['M12 5v14', 'M7 14l5 5 5-5'],
+    // Open book with a person: address book
+    contacts: ['M5 3h13a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5z', 'M3 7h3', 'M3 12h3', 'M3 17h3', 'M12 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', 'M8 17c.6-2.2 2.1-3.3 4-3.3s3.4 1.1 4 3.3'],
+    // Person with a plus: add to the address book
+    personAdd: ['M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M3 21c.8-4 3.4-6 7-6 1.6 0 3 .4 4 1.1', 'M18 14v6', 'M15 17h6'],
+    // Circle with a slash: block a sender
+    block: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M5.6 5.6l12.8 12.8'],
+    // Arrow turning back: undo
+    undo: ['M9 14L4 9l5-5', 'M4 9h10a6 6 0 0 1 0 12h-3'],
+    // Funnel: rules / filters
+    rules: ['M3 4h18l-7 8.5V19l-4 2v-8.5z'],
+    // Sparkle: smart mailboxes
+    smart: ['M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z', 'M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z'],
+    // Sun: today
+    today: ['M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M12 2v2', 'M12 20v2', 'M4.9 4.9l1.4 1.4', 'M17.7 17.7l1.4 1.4', 'M2 12h2', 'M20 12h2', 'M4.9 19.1l1.4-1.4', 'M17.7 6.3l1.4-1.4'],
+    // Envelope with check mark: read receipt
+    receipt: ['M3 6h18v12H3z', 'M3 7l9 6 9-6', 'M14 17l2 2 4-4'],
+    // Two arrows in a circle: synchronise
+    sync: ['M4 12a8 8 0 0 1 13.7-5.7L20 8.5', 'M20 4v4.5h-4.5', 'M20 12a8 8 0 0 1-13.7 5.7L4 15.5', 'M4 20v-4.5h4.5'],
+    // Broom: clean up old messages
+    cleanup: ['M14 3l-4 8', 'M6 11h10l2 10H4z', 'M9 15v6', 'M13 15v6'],
+    // Magnifier with a plus: saved search
+    savedSearch: ['M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z', 'M15.5 15.5L21 21', 'M10.5 7.5v6', 'M7.5 10.5h6'],
+    // Person: a contact
+    person: ['M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21c.8-4 3.8-6 8-6s7.2 2 8 6'],
+    // Several persons: a contact list
+    people: ['M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M2 21c.8-4 3.4-6 7-6s6.2 2 7 6', 'M16 3.3a4 4 0 0 1 0 7.4', 'M19 15.5c1.6.9 2.6 2.7 3 5.5']
   };
 
   /**

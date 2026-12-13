@@ -17,7 +17,7 @@ const { pageSize } = require('./paging');
 const BASE = 'https://graph.microsoft.com/v1.0/me';
 /** Largest $top Graph accepts for messages. */
 const MAX_TOP = 1000;
-const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments';
+const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments,importance';
 
 /** Well-known folder names of Graph and the roles the UI uses. */
 const WELL_KNOWN = { inbox: 'inbox', sentitems: 'sent', drafts: 'drafts', deleteditems: 'trash', junkemail: 'junk', archive: 'archive' };
@@ -112,6 +112,7 @@ function summary(m) {
     answered: false,
     size: 0,
     hasAttachments: !!m.hasAttachments,
+    priority: m.importance === 'high' || m.importance === 'low' ? m.importance : '',
     messageId: m.internetMessageId || '',
     inReplyTo: '',
     threadId: m.conversationId || ''
@@ -208,6 +209,28 @@ async function send(account, message, raw) {
   await call(account, 'POST', '/sendMail', { mime: raw });
 }
 
+/** Delete messages received more than `days` days ago (permanently). */
+async function purgeOlder(account, folder, days) {
+  const before = new Date(Date.now() - days * 86400000).toISOString();
+  const filter = encodeURIComponent(`receivedDateTime lt ${before}`);
+  let url = `/mailFolders/${encodeURIComponent(folder)}/messages?$filter=${filter}&$select=id&$top=100`;
+  let count = 0;
+  while (url) {
+    const res = await call(account, 'GET', url);
+    for (const m of res.value || []) {
+      // permanentDelete skips "Recoverable Items"; plain DELETE as fallback.
+      await call(account, 'POST', `/messages/${encodeURIComponent(m.id)}/permanentDelete`)
+        .catch(() => call(account, 'DELETE', `/messages/${encodeURIComponent(m.id)}`));
+      count++;
+    }
+    url = res['@odata.nextLink'] || null;
+  }
+  return count;
+}
+
+/** Graph has no mailbox quota for delegated mail permissions. */
+async function quota() { return null; }
+
 async function test(account) {
   roleCache.delete(account.id);
   await call(account, 'GET', '/mailFolders/inbox?$select=id');
@@ -236,5 +259,5 @@ module.exports = {
   changes,
   name: 'graph', TRASH: 'deleteditems',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
-  findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
+  findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close
 };
