@@ -590,6 +590,19 @@ function buildMenu() {
 app.on('open-url', (e, url) => { e.preventDefault(); openMailto(url); });
 
 // Only one instance should access the local store at a time.
+/*
+ * Message bodies are shown in a sandboxed iframe (no scripts, own strict
+ * policy). Recent Chromium versions move such iframes into a process of
+ * their own. On macOS the content of that process was no longer painted
+ * after the reading pane had been hidden once (deleting or moving a
+ * message): every following message showed subject and sender but no
+ * text, until a restart. The iframe is therefore drawn in the window's
+ * own process again, as Chromium did by default until 2023; the sandbox
+ * and the content policy of the iframe are unchanged. (The renderer also
+ * creates a fresh iframe for every message, see MailRender.showInFrame.)
+ */
+app.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes');
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

@@ -229,5 +229,27 @@
       <hr class="ms-sep">${p.body}</body></html>`;
   }
 
-  root.MailRender = { body, senderInfo, printDocument, cleanUrl, isTracker, linkWarning, baseDomain, shownHost };
+  /**
+   * Show a message body in a FRESH iframe that replaces the old one.
+   *
+   * Chromium runs sandboxed iframes in a process of their own. When the
+   * reading pane was hidden (after a message was deleted or moved, nothing
+   * is selected for a moment) and is shown again, macOS could no longer
+   * paint the content of that iframe: subject and sender appeared, the text
+   * stayed blank - for every following message, until a restart. A new
+   * iframe element gets a new frame and is drawn afresh every time.
+   * Attributes (id, sandbox, title) are copied from the old element.
+   * @param {HTMLIFrameElement} old the iframe shown so far
+   * @param {string} html complete document for srcdoc
+   * @returns {HTMLIFrameElement} the new iframe
+   */
+  function showInFrame(old, html) {
+    const fresh = old.cloneNode(false);
+    fresh.removeAttribute('srcdoc');
+    fresh.srcdoc = html;
+    old.replaceWith(fresh);
+    return fresh;
+  }
+
+  root.MailRender = { body, senderInfo, printDocument, cleanUrl, isTracker, linkWarning, baseDomain, shownHost, showInFrame };
 })(typeof window !== 'undefined' ? window : globalThis);

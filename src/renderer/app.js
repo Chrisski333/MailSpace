@@ -929,7 +929,7 @@ function renderMessage() {
   // with tracking pixels and link trackers removed and suspicious links
   // marked (render.js).
   const body = MailRender.body(m, { remoteAllowed: state.remoteAllowed, protect: protectOn() });
-  $('#msg-body').srcdoc = body.html;
+  MailRender.showInFrame($('#msg-body'), body.html);
   $('#remote-banner').classList.toggle('hidden', !body.hasRemote || state.remoteAllowed);
 
   // Additions around the message. Each one on its own: a problem in one of

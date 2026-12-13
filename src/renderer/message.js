@@ -74,7 +74,7 @@ function render() {
 
   // Body with tracking protection and link checks
   const body = MailRender.body(m, { remoteAllowed, protect: protectOn() });
-  $('#msg-body').srcdoc = body.html;
+  MailRender.showInFrame($('#msg-body'), body.html);
   $('#remote-banner').classList.toggle('hidden', !body.hasRemote || remoteAllowed);
   const parts = [];
   if (body.warnings) parts.push(t('suspiciousLinks', { n: body.warnings }));

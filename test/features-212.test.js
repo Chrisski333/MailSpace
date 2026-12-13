@@ -94,3 +94,18 @@ test('preload passes errors as plain objects (the contextBridge drops properties
   assert.ok(!/new Error/.test(call), 'no Error object in call()');
   assert.ok(/code: res\.code/.test(call) && /vars: res\.vars/.test(call));
 });
+
+test('message bodies: a fresh sandboxed iframe for every message, no process of its own', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+  // Reusing one iframe left it blank on macOS after the pane had been hidden.
+  for (const f of ['src/renderer/app.js', 'src/renderer/message.js']) {
+    assert.ok(!/\.srcdoc\s*=/.test(read(f)), `${f} uses MailRender.showInFrame`);
+    assert.ok(/MailRender\.showInFrame\(/.test(read(f)), f);
+  }
+  assert.ok(/appendSwitch\('disable-features', 'IsolateSandboxedIframes'\)/.test(read('src/main/main.js')));
+  // The iframe stays sandboxed without scripts.
+  for (const f of ['src/renderer/index.html', 'src/renderer/message.html']) {
+    const tag = read(f).match(/<iframe id="msg-body"[^>]*>/)[0];
+    assert.ok(/sandbox="/.test(tag) && !/allow-scripts|allow-same-origin/.test(tag), f);
+  }
+});
