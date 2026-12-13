@@ -526,4 +526,4 @@ async function refreshAccessToken(account) {
   return tokens.access_token;
 }
 
-module.exports = { signIn, getAccessToken, invalidate, emailFromIdToken, resolveClient, builtInClients, scopeFor, ENDPOINTS, FORMATS };
+module.exports = { signIn, getAccessToken, invalidate, resolveClient, builtInClients, scopeFor, ENDPOINTS, FORMATS };

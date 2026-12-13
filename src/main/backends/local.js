@@ -14,10 +14,8 @@ const { simpleParser } = require('mailparser');
 const { Pop3Client } = require('../pop3');
 const smtp = require('./smtp');
 const { authFor } = require('./auth');
-const { DEFAULT_PAGE_SIZE, pageSize, pageRange } = require('./paging');
+const { pageSize, pageRange } = require('./paging');
 
-/** Default page size; the account's own choice comes in opts.pageSize. */
-const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 /** Folders every POP3 account has. User folders are kept in index.folders. */
 const BUILTIN = [
@@ -30,9 +28,18 @@ const BUILTIN = [
 
 /** Directory holding the downloaded messages of a POP3 account. */
 function localDir(accountId) {
-  const dir = path.join(env.userData(), 'cache', accountId);
-  fs.mkdirSync(dir, { recursive: true });
+  const dir = storeDir(accountId);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
+}
+
+/**
+ * Path of an account's store. The id becomes a folder name, so it must be
+ * a plain id (store.js only creates such ids) - never a path such as "../x".
+ */
+function storeDir(accountId) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(accountId))) throw new Error('Invalid account id');
+  return path.join(env.userData(), 'cache', accountId);
 }
 
 function readIndex(accountId) {
@@ -208,11 +215,11 @@ async function close() { /* POP3 connections are not kept open */ }
 
 /** Remove the local store of an account. */
 function purge(accountId) {
-  fs.rmSync(path.join(env.userData(), 'cache', accountId), { recursive: true, force: true });
+  fs.rmSync(storeDir(accountId), { recursive: true, force: true });
 }
 
 module.exports = {
-  name: 'pop3', PAGE_SIZE,
+  name: 'pop3',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close, purge
 };

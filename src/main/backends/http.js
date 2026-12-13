@@ -68,4 +68,4 @@ async function timedFetch(url, init = {}, { answer = ANSWER_TIMEOUT, idle = IDLE
   }
 }
 
-module.exports = { timedFetch, ANSWER_TIMEOUT, IDLE_TIMEOUT, UPLOAD_MIN_RATE };
+module.exports = { timedFetch };

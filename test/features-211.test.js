@@ -107,16 +107,21 @@ test('cache: sources and full-text search', async () => {
   assert.ok(cache.getRaw('s', 'INBOX', 'x1').equals(source));
   assert.deepStrictEqual(cache.missingRaw('s', 'INBOX', ['x1', 'x2']), ['x2']);
 
-  const uids = (q, opts) => cache.search(['s'], q, opts).map((m) => m.uid);
+  // The search runs in the search process, on a connection of its own.
+  const searcher = require('../src/main/workers/search-service').create({ inUtility: false });
+  const search = (ids, q, opts) => searcher.search(ids, q, opts);
+  const uids = (q, opts) => search(['s'], q, opts).map((m) => m.uid);
   assert.deepStrictEqual(uids('Größe liefer'), ['x1'], 'word beginnings match');
   assert.deepStrictEqual(uids('cafe'), ['x1'], 'accents are ignored');
   assert.deepStrictEqual(uids('invoice'), ['x2'], 'subjects of messages without cached source');
   assert.deepStrictEqual(uids('friend'), ['x1', 'x2'], 'sender names');
   assert.deepStrictEqual(uids('fragil', { folder: 'Other' }), [], 'folder filter');
-  assert.deepStrictEqual(cache.search(['s'], 'fragil')[0].accountId, 's');
+  assert.deepStrictEqual(search(['s'], 'fragil')[0].accountId, 's');
   // FTS5 syntax in the input is treated as text, never as a query.
-  for (const q of ['"', 'a OR b', 'NEAR(x y)', 'x*', '-x', 'col:x', '^x', '( ) "']) assert.doesNotThrow(() => cache.search(['s'], q), q);
+  assert.deepStrictEqual(uids('"fragil"'), ['x1'], 'quotes are only text');
+  for (const q of ['"', 'a OR b', 'NEAR(x y)', 'x*', '-x', 'col:x', '^x', '( ) "']) assert.doesNotThrow(() => search(['s'], q), q);
   assert.strictEqual(cache.ftsQuery('a "b" c'), '"a"* "b"* "c"*');
+  searcher.close();
 
   const st = cache.stats();
   assert.ok(st.messages >= 2 && st.offline >= 1 && st.bytes > 0);

@@ -32,6 +32,8 @@ const { EventEmitter } = require('node:events');
 const { Endpoint, childLink, memoryPair } = require('./rpc');
 
 const electron = require('electron');
+// MAILSPACE_IN_PROCESS=1 runs the services inside the main process even in
+// Electron (troubleshooting only).
 const utility = typeof electron?.utilityProcess?.fork === 'function' && !process.env.MAILSPACE_IN_PROCESS
   ? electron.utilityProcess : null;
 
@@ -73,6 +75,8 @@ class Worker {
     this.inner = null;     // the service's endpoint (in-process mode)
     this.stopped = false;  // stopped on purpose (account removed, quit)
     this.restarts = [];
+    this.generation = 0;   // counts the starts of the process
+    this.cacheGeneration = -1; // account: start of the cache process it is connected to
   }
 
   /** Endpoint of the running process (started when necessary). */
@@ -90,9 +94,16 @@ class Worker {
 
   start() {
     this.stopped = false;
+    this.generation++;
     if (utility) this.startProcess(); else this.startLocal();
     for (const name of ['newmail']) this.ep.on(name, (data) => events.emit(name, data, this));
-    if (this.kind === 'account') connectToCache(this);
+    if (this.kind === 'account') {
+      this.cacheGeneration = -1; // a new account process has no channel yet
+      connectToCache(this);
+    }
+    // A new cache process: every running account process needs a new
+    // channel to it, however the restart came about.
+    if (this.kind === 'cache') for (const w of accounts.values()) if (w.running) connectToCache(w);
   }
 
   startProcess() {
@@ -168,6 +179,9 @@ function connectToCache(worker) {
   if (!utility) return; // in-process: the account service asks localPeer()
   const cacheWorker = singles.cache;
   cacheWorker.endpoint();
+  // Starting the cache process may have connected this account already.
+  if (worker.cacheGeneration === cacheWorker.generation) return;
+  worker.cacheGeneration = cacheWorker.generation;
   const { port1, port2 } = new electron.MessageChannelMain();
   worker.postPort('cache', port1);
   cacheWorker.postPort('client', port2);
@@ -181,8 +195,7 @@ events.on('exit', (worker) => {
   worker.restarts = worker.restarts.filter((t) => now - t < RESTART_WINDOW);
   if (worker.restarts.length >= RESTART_MAX) return; // started again by the next request
   worker.restarts.push(now);
-  worker.endpoint();
-  for (const w of accounts.values()) if (w.running) connectToCache(w);
+  worker.endpoint(); // start() reconnects the account processes
 });
 
 /** The process of an account (created on first use). */
@@ -222,7 +235,5 @@ module.exports = {
   account, stopAccount, stopAll, setMainHandlers, events, processes,
   cache: () => singles.cache,
   search: () => singles.search,
-  impex: () => singles.impex,
-  /** Do the services run in utility processes (false: in this process)? */
-  separate: !!utility
+  impex: () => singles.impex
 };

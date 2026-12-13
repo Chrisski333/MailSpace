@@ -24,6 +24,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { safeFileName } = require('./filenames');
 const MailComposer = require('nodemailer/lib/mail-composer');
 const { EventEmitter } = require('node:events');
 const { simpleParser } = require('mailparser');
@@ -34,8 +35,6 @@ const { backendName, META } = require('./backends/names');
 const { DEFAULT_PAGE_SIZE, PAGE_SIZES } = require('./backends/paging');
 const { senderCheck } = require('./authresults');
 
-const PAGE_SIZE = DEFAULT_PAGE_SIZE;
-
 /** Name of the folder that holds snoozed messages until they return. */
 const SNOOZE_FOLDER = 'Snoozed';
 
@@ -44,7 +43,7 @@ const SNOOZE_FOLDER = 'Snoozed';
  * 200 or 'all'); the default for accounts created before 2.2.0.
  */
 function pageSizeOf(account) {
-  return PAGE_SIZES.includes(account?.pageSize) ? account.pageSize : PAGE_SIZE;
+  return PAGE_SIZES.includes(account?.pageSize) ? account.pageSize : DEFAULT_PAGE_SIZE;
 }
 
 /**
@@ -441,7 +440,7 @@ async function extractAttachments(accountId, folder, uid, dir) {
   const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
   fs.mkdirSync(dir, { recursive: true });
   return (parsed.attachments || []).filter((a) => !a.related).map((a, i) => {
-    const name = path.basename(a.filename || `attachment-${i + 1}`);
+    const name = safeFileName(a.filename, `attachment-${i + 1}`);
     const file = path.join(dir, `${i}-${name}`);
     fs.writeFileSync(file, a.content, { mode: 0o600 });
     return { path: file, name, size: a.size };
@@ -786,7 +785,7 @@ const api = {
 for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 
 module.exports = {
-  ...api, disconnect, purgeLocal, explain, backendName, isOffline, PAGE_SIZE, SNOOZE_FOLDER, pageSizeOf,
+  ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
   thunderbirdProfiles, thunderbirdAccounts
 };

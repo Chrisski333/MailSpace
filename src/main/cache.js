@@ -20,6 +20,10 @@
  * an account. POP3 accounts are not cached here: their messages are stored
  * locally anyway (backends/local.js).
  *
+ * Processes: the cache process (workers/cache-service.js) is the only
+ * writer; the search process (workers/search-service.js) reads through a
+ * connection of its own and calls searchIn().
+ *
  * Message identity: (account, folder, uid). IMAP uids are only unique
  * together with the folder's UIDVALIDITY, so a folder whose UIDVALIDITY
  * changed is emptied before new entries are stored. Uids are stored as JSON
@@ -345,19 +349,13 @@ function ftsQuery(text) {
 }
 
 /**
- * Search cached messages.
+ * Search cached messages on a given database connection: the search
+ * process (workers/search-service.js) uses its own read-only connection.
+ * @param {import('node:sqlite').DatabaseSync} d the connection
  * @param {string[]} accountIds accounts to search in
  * @param {string} text what the user typed
  * @param {{folder?: string, limit?: number}} [opts] restrict to one folder
  * @returns {Array<object>} summaries, each with accountId and folder, newest first
- */
-function search(accountIds, text, opts) {
-  return searchIn(database(), accountIds, text, opts);
-}
-
-/**
- * The search on a given database connection: the search process
- * (workers/search-service.js) uses its own read-only connection.
  */
 function searchIn(d, accountIds, text, { folder, limit = 200 } = {}) {
   const match = ftsQuery(text);
@@ -380,5 +378,5 @@ function directory() {
 module.exports = {
   directory, loadSqlite, searchIn,
   setDirectory, close, saveFolders, getFolders, saveList, getList, hasList, getRaw, missingRaw, saveRaw,
-  setFlags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, search, ftsQuery, MAX_RAW
+  setFlags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW
 };

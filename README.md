@@ -86,6 +86,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
   `Authentication-Results` header) is shown next to the sender ("Sender verified (domain)" or
   "Sender could not be verified"); headers further down are ignored because anyone can write them
 - Passwords and tokens encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
+- Hardened Electron setup: context isolation, sandboxed windows, a strict Content Security Policy,
+  only MailSpace's own pages may talk to the main process, no `<webview>`s and no permission requests
+  (camera, location, notifications from web content, …); links always open in the system browser
 
 ## Downloads
 
@@ -204,6 +207,10 @@ account), `cache-service.js`, `search-service.js` and `impex-service.js` do the 
 is the small request/answer protocol between them. Account processes send downloaded messages
 straight to the cache process. OAuth tokens and the encrypted secrets stay in the main process.
 
+Requirements: Node.js 22.13 or newer for the tools and tests (they use `node:sqlite`); the releases are
+built with the current LTS, Node.js 26.
+Electron itself is installed by `npm install`.
+
 ```bash
 npm install
 npm start          # run the app
@@ -216,9 +223,9 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 ## Where is my data?
 
-All account data, settings, scheduled messages and downloaded POP3 messages are stored in the per-user
-application data folder (e.g. `~/.config/MailSpace`, `%APPDATA%\MailSpace`,
-`~/Library/Application Support/MailSpace`) - never in the program directory.
+All account data, settings, scheduled messages, the local cache (`mailcache`) and downloaded POP3
+messages are stored in the per-user application data folder (e.g. `~/.config/MailSpace`,
+`%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory.
 
 ## License
 

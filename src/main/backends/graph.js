@@ -12,11 +12,9 @@
  */
 const env = require('./env');
 const { timedFetch } = require('./http');
-const { DEFAULT_PAGE_SIZE, pageSize } = require('./paging');
+const { pageSize } = require('./paging');
 
 const BASE = 'https://graph.microsoft.com/v1.0/me';
-/** Default page size; the account's own choice comes in opts.pageSize. */
-const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 /** Largest $top Graph accepts for messages. */
 const MAX_TOP = 1000;
 const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments';
@@ -236,7 +234,7 @@ async function changes(account, cursor) {
 
 module.exports = {
   changes,
-  name: 'graph', PAGE_SIZE, TRASH: 'deleteditems',
+  name: 'graph', TRASH: 'deleteditems',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
 };

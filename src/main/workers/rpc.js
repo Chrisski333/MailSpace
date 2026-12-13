@@ -213,4 +213,4 @@ function memoryPair() {
   return [link(a, b), link(b, a)];
 }
 
-module.exports = { Endpoint, portLink, parentLink, childLink, memoryPair, packError, unpackError, revive };
+module.exports = { Endpoint, portLink, parentLink, childLink, memoryPair };

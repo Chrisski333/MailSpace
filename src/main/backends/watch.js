@@ -90,4 +90,4 @@ function start(account, kind, notify) {
   };
 }
 
-module.exports = { start, API_INTERVAL };
+module.exports = { start };

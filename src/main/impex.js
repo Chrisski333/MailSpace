@@ -201,6 +201,5 @@ function thunderbirdAccounts(prefsText) {
 }
 
 module.exports = {
-  mboxDate, toMboxEntry, parseMbox, parseEmlx, readImport,
-  thunderbirdRoots, findThunderbirdProfiles, parsePrefs, thunderbirdAccounts
+  toMboxEntry, parseMbox, parseEmlx, readImport, findThunderbirdProfiles, thunderbirdAccounts
 };

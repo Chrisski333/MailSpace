@@ -158,7 +158,7 @@
   /** Content-Security-Policy for a rendered message. */
   function csp(remoteAllowed) {
     const imgSrc = remoteAllowed ? 'data: https: http:' : 'data:';
-    return `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline' ${remoteAllowed ? 'https:' : ''}; font-src data:`;
+    return `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline' ${remoteAllowed ? 'https:' : ''}; font-src data:; form-action 'none'`;
   }
 
   /**

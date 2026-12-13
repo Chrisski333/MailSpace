@@ -56,6 +56,45 @@ const DEFAULTS = {
 
 let cache = null;
 
+/**
+ * Account ids become folder names (POP3 store, see backends/local.js), so
+ * only UUID-like ids are accepted: an id such as "../.." in a restored
+ * backup must never point outside the user data folder.
+ */
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const validId = (id) => typeof id === 'string' && ID_PATTERN.test(id);
+
+const THEMES = ['system', 'light', 'dark'];
+
+/**
+ * Repair settings that would break MailSpace (from an edited file or a
+ * restored backup): e.g. an unknown theme makes Electron throw at start.
+ */
+function cleanSettings(settings) {
+  if (!THEMES.includes(settings.theme)) settings.theme = 'system';
+  if (!Array.isArray(settings.groups)) settings.groups = [];
+  settings.groups = settings.groups.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string');
+  if (!Array.isArray(settings.collapsed)) settings.collapsed = [];
+  const interval = Number(settings.checkInterval);
+  settings.checkInterval = Number.isFinite(interval) && interval >= 1 ? interval : DEFAULTS.settings.checkInterval;
+  if (typeof settings.language !== 'string') settings.language = 'auto';
+  if (!settings.oauth || typeof settings.oauth !== 'object') settings.oauth = { ...DEFAULTS.settings.oauth };
+  return settings;
+}
+
+/**
+ * Normalise the fields of an account that the program relies on: colour
+ * (only "#rrggbb") and messages per load (one of the offered choices).
+ */
+function cleanAccount(record) {
+  if ('color' in record && !/^#[0-9a-f]{6}$/i.test(record.color || '')) record.color = '';
+  if ('pageSize' in record) {
+    const size = record.pageSize === 'all' ? 'all' : Number(record.pageSize);
+    record.pageSize = PAGE_SIZES.includes(size) ? size : DEFAULT_PAGE_SIZE;
+  }
+  return record;
+}
+
 /** Load (and memoise) the data file, merging in defaults. */
 function load() {
   if (cache) return cache;
@@ -74,6 +113,7 @@ function load() {
     cache = { ...structuredClone(DEFAULTS), spamOrigins: {} };
   }
   migrate(cache);
+  cleanSettings(cache.settings);
   return cache;
 }
 
@@ -146,19 +186,14 @@ function getAccount(id) {
  */
 function saveAccount(account) {
   const data = load();
+  if (account.id != null && !validId(account.id)) throw new Error('Invalid account id');
   const id = account.id || crypto.randomUUID();
   const existing = data.accounts.find((a) => a.id === id);
   const record = { ...existing, ...account, id };
   if (account.secret !== undefined) record.secret = encryptSecret(account.secret);
   else if (existing) record.secret = existing.secret;
   delete record.hasSecret;
-  // Account colour: only a plain "#rrggbb" value (or none) is stored.
-  if ('color' in record && !/^#[0-9a-f]{6}$/i.test(record.color || '')) record.color = '';
-  // Messages per load: one of the choices of the account dialog.
-  if ('pageSize' in record) {
-    const size = record.pageSize === 'all' ? 'all' : Number(record.pageSize);
-    record.pageSize = PAGE_SIZES.includes(size) ? size : DEFAULT_PAGE_SIZE;
-  }
+  cleanAccount(record);
   if (existing) Object.assign(existing, record);
   else data.accounts.push(record);
   save();
@@ -236,7 +271,7 @@ function getSettings() { return load().settings; }
 
 function saveSettings(settings) {
   const data = load();
-  data.settings = { ...data.settings, ...settings };
+  data.settings = cleanSettings({ ...data.settings, ...settings });
   save();
   return data.settings;
 }
@@ -290,6 +325,7 @@ function importBackup(backup) {
     oauth: { ...DEFAULTS.settings.oauth, ...data.settings.oauth, ...(backup.settings.oauth || {}) }
   };
   if (!backup.settings.oauth?.googleClientSecret) data.settings.oauth.googleClientSecret = keep;
+  cleanSettings(data.settings);
   const key = (a) => `${a.email}|${a.incoming?.host || ''}|${a.api || ''}`.toLowerCase();
   const ids = new Set(data.accounts.map((a) => a.id));
   const known = new Set(data.accounts.map(key));
@@ -298,8 +334,9 @@ function importBackup(backup) {
   for (const raw of backup.accounts) {
     if (!raw || typeof raw !== 'object' || !raw.email) { skipped++; continue; }
     const { secret, hasSecret, ...acc } = raw;
-    if (!acc.id || ids.has(acc.id) || known.has(key(acc))) { skipped++; continue; }
-    data.accounts.push({ ...acc, secret: '', restored: true });
+    // The id names the account's local folder: only safe ids are taken over.
+    if (!validId(acc.id) || ids.has(acc.id) || known.has(key(acc))) { skipped++; continue; }
+    data.accounts.push(cleanAccount({ ...acc, secret: '', restored: true }));
     ids.add(acc.id);
     known.add(key(acc));
     accounts++;
@@ -314,6 +351,6 @@ function importBackup(backup) {
 module.exports = {
   exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
-  getSettings, saveSettings, encryptSecret, decryptSecret, rememberSpamOrigin, takeSpamOrigin,
+  getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

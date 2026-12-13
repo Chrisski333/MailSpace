@@ -12,13 +12,11 @@
  */
 const env = require('./env');
 const { timedFetch } = require('./http');
-const { DEFAULT_PAGE_SIZE, pageSize } = require('./paging');
+const { pageSize } = require('./paging');
 const addressparser = require('nodemailer/lib/addressparser');
 const libmime = require('libmime');
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
-/** Default page size; the account's own choice comes in opts.pageSize. */
-const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 /** Largest maxResults Gmail accepts for a message list. */
 const MAX_RESULTS = 500;
 
@@ -265,7 +263,7 @@ async function changes(account, cursor) {
 
 module.exports = {
   changes,
-  name: 'gmail', PAGE_SIZE, TRASH: 'TRASH',
+  name: 'gmail', TRASH: 'TRASH',
   listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
 };

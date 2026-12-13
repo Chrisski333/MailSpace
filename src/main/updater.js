@@ -24,8 +24,8 @@ const RELEASES_URL = `https://github.com/${REPO.owner}/${REPO.repo}/releases/lat
 
 let autoUpdater = null;     // electron-updater instance, if usable here
 let send = () => {};        // pushes status events to the renderer
-let latestInfo = null;      // { version, notes } of the newest release found
 let checking = false;
+let quiet = false;          // an automatic check is running: errors stay silent
 
 /** Can this installation update itself in place? */
 function canSelfUpdate() {
@@ -56,7 +56,7 @@ async function latestRelease() {
   if (res.status === 404) return null; // no release published yet
   if (!res.ok) throw Object.assign(new Error(`GitHub returned ${res.status}`), { code: 'UPDATE_CHECK', vars: { detail: `GitHub ${res.status}` } });
   const json = await res.json();
-  return { version: json.tag_name.replace(/^v/, ''), notes: json.body || '' };
+  return json.tag_name ? { version: String(json.tag_name).replace(/^v/, '') } : null;
 }
 
 /**
@@ -73,7 +73,8 @@ function init(notify) {
   autoUpdater.logger = null; // keep logs out of the user's disk
   autoUpdater.on('download-progress', (p) => send({ state: 'downloading', percent: Math.round(p.percent) }));
   autoUpdater.on('update-downloaded', (info) => send({ state: 'ready', version: info.version }));
-  autoUpdater.on('error', (err) => send({ state: 'error', error: err?.message || String(err) }));
+  // electron-updater also reports failed checks here: not for automatic ones.
+  autoUpdater.on('error', (err) => { if (!quiet) send({ state: 'error', error: err?.message || String(err) }); });
 }
 
 /**
@@ -84,16 +85,16 @@ function init(notify) {
 async function check(manual = false) {
   if (checking) return;
   checking = true;
+  quiet = !manual;
   try {
     let info;
     if (autoUpdater) {
       const result = await autoUpdater.checkForUpdates();
-      info = result?.updateInfo ? { version: result.updateInfo.version, notes: String(result.updateInfo.releaseNotes || '') } : null;
+      info = result?.updateInfo ? { version: result.updateInfo.version } : null;
     } else {
       info = await latestRelease();
     }
     if (info && compareVersions(info.version, app.getVersion()) > 0) {
-      latestInfo = info;
       send({ state: 'available', version: info.version, canInstall: !!autoUpdater });
     } else if (manual) {
       send({ state: 'current', version: app.getVersion() });
@@ -102,6 +103,7 @@ async function check(manual = false) {
     if (manual) send({ state: 'error', error: err.message });
   } finally {
     checking = false;
+    quiet = false;
   }
 }
 
@@ -124,4 +126,4 @@ function install() {
   if (autoUpdater) autoUpdater.quitAndInstall(false, true);
 }
 
-module.exports = { init, check, download, install, compareVersions, latest: () => latestInfo, RELEASES_URL };
+module.exports = { init, check, download, install, compareVersions };

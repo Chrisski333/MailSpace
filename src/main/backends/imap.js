@@ -5,6 +5,7 @@
  * Every backend in this folder implements the same interface, so that
  * mail.js can treat them alike:
  *
+ *   name                                         -> 'imap' | 'pop3' | 'graph' | 'gmail'
  *   listFolders(account)                         -> [{ path, name, role, unseen, depth }]
  *   listMessages(account, folder, page, query, { pageSize })
  *                                                -> { total, messages: [summary] }
@@ -21,6 +22,7 @@
  *   close(accountId)                             -> drop cached connections
  *   rawMany(account, folder, uids, onMessage)    -> optional: bulk download for the cache
  *   changes(account, cursor)                     -> Graph/Gmail only: cheap change check (watch.js)
+ *   purge(accountId)                             -> POP3 only: remove the local store
  *
  * The backends run in a separate process per account (see
  * workers/account-service.js); OAuth tokens and the user data directory
@@ -34,10 +36,8 @@ const { ImapFlow } = require('imapflow');
 const smtp = require('./smtp');
 const { authFor } = require('./auth');
 const env = require('./env');
-const { DEFAULT_PAGE_SIZE, pageSize, pageRange } = require('./paging');
+const { pageSize, pageRange } = require('./paging');
 
-/** Default page size; the account's own choice comes in opts.pageSize. */
-const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 /** Uids per FETCH command when a page is large. */
 const FETCH_CHUNK = 500;
 
@@ -438,7 +438,7 @@ async function close(accountId) {
 }
 
 module.exports = {
-  name: 'imap', PAGE_SIZE, createClient,
+  name: 'imap', createClient,
   listFolders, listMessages, rawMessage, rawMany, setFlags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, test, close
 };

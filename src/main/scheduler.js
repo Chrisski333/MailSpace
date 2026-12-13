@@ -17,6 +17,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { app } = require('electron');
 const mail = require('./mail');
+const { safeFileName } = require('./filenames');
 
 const file = () => path.join(app.getPath('userData'), 'scheduled.json');
 const outbox = (id) => path.join(app.getPath('userData'), 'outbox', id);
@@ -50,7 +51,7 @@ function scheduleSend(accountId, message, at) {
   const attachments = (message.attachments || []).map((a, i) => {
     fs.mkdirSync(dir, { recursive: true });
     const name = a.name || path.basename(a.path);
-    const copy = path.join(dir, `${i}-${path.basename(name)}`);
+    const copy = path.join(dir, `${i}-${safeFileName(name)}`);
     fs.copyFileSync(a.path, copy);
     return { path: copy, name };
   });
@@ -142,4 +143,4 @@ function init(onEvent) {
   setTimeout(runDue, 5000); // let the window start first
 }
 
-module.exports = { init, list, scheduleSend, snooze, cancel, runDue };
+module.exports = { init, list, scheduleSend, snooze, cancel };

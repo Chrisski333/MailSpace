@@ -6,6 +6,7 @@
  *  - create the application window with a hardened configuration
  *    (context isolation, sandbox, no Node.js in the renderer),
  *  - expose a small, explicit IPC API to the renderer (see preload.js),
+ *    answered only for MailSpace's own pages (ownPage()),
  *  - delegate all mail work to mail.js and all storage to store.js;
  *    mail.js has the work done in background processes (workers/host.js:
  *    one per account, plus cache, search and import/export),
@@ -17,7 +18,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard } = require('electron');
+const { fileURLToPath } = require('node:url');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard, session } = require('electron');
 const store = require('./store');
 const mail = require('./mail');
 const oauth = require('./oauth');
@@ -29,6 +31,7 @@ const scheduler = require('./scheduler');
 const tray = require('./tray');
 const host = require('./workers/host');
 const { parseMailto, fromArgv } = require('./mailto');
+const { safeFileName } = require('./filenames');
 
 /** Translation function for native UI, following the UI language. */
 function translator() {
@@ -73,9 +76,9 @@ function createWindow() {
     openLink(url, mainWindow);
     return { action: 'deny' };
   });
-  mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('file://')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); }
-  });
+  // The window never navigates itself (not even to another local file):
+  // links are passed to openLink (browser, composer or warning).
+  mainWindow.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, mainWindow); });
 
   // "Keep running in the tray": closing the window only hides it.
   mainWindow.on('close', (e) => {
@@ -118,7 +121,6 @@ function setDefaultMail() {
   return ok;
 }
 
-/** Wrap an IPC handler so that errors reach the renderer as plain messages. */
 /**
  * Dialog with the diagnostics of a failed Microsoft sign-in and a button
  * that copies them to the clipboard.
@@ -141,8 +143,34 @@ async function showSignInDiagnostics(err, api) {
   if (response === 0) clipboard.writeText(text);
 }
 
+/** Folder of MailSpace's own pages (index.html, message.html). */
+const RENDERER_DIR = path.join(__dirname, '..', 'renderer');
+const OWN_PAGES = new Set(['index.html', 'message.html']);
+
+/**
+ * Was an IPC request sent by one of MailSpace's own pages? Only those have
+ * the preload script, but the check makes sure that no other page (the
+ * sign-in window, the PDF viewer, a message's iframe) can ever use the
+ * API. The URL is compared as a file path, which also works for paths
+ * with spaces, umlauts or another drive-letter case on Windows.
+ */
+function ownPage(event) {
+  const frame = event.senderFrame;
+  if (!frame || frame.parent) return false;
+  try {
+    return OWN_PAGES.has(path.relative(RENDERER_DIR, fileURLToPath(frame.url)));
+  } catch {
+    return false; // not a file: URL
+  }
+}
+
+/**
+ * Register an IPC handler. Errors reach the renderer as plain data
+ * ({ ok: false, error, code, vars }, see preload.js).
+ */
 function handle(channel, fn, withEvent = false) {
   ipcMain.handle(channel, async (event, ...args) => {
+    if (!ownPage(event)) return { ok: false, error: 'Not allowed', code: null, vars: null };
     try {
       // withEvent: the handler gets the IPC event first (to find the window).
       return { ok: true, data: await (withEvent ? fn(event, ...args) : fn(...args)) };
@@ -260,7 +288,7 @@ function openMessageWindow(accountId, folder, uid) {
     query: { account: String(accountId), folder: String(folder), uid: JSON.stringify(uid) }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openLink(url, win); return { action: 'deny' }; });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) { e.preventDefault(); openLink(url, win); } });
+  win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, win); });
   // The message may have been read, deleted or answered: refresh the list.
   win.on('closed', () => { messageWindows.delete(win); toWindow('mail:changed', { accountId }); });
 }
@@ -276,7 +304,10 @@ function showPdf(file, title) {
     webPreferences: { plugins: true, sandbox: true, contextIsolation: true, nodeIntegration: false }
   });
   win.setMenuBarVisibility(false);
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  // Links in the PDF open in the browser; the window itself stays on the PDF.
+  const external = (url) => { if (/^https?:/i.test(url)) shell.openExternal(url); };
+  win.webContents.setWindowOpenHandler(({ url }) => { external(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); external(url); });
   win.loadFile(file);
 }
 
@@ -458,7 +489,7 @@ function registerIpc() {
   handle('mail:saveAttachment', async (id, folder, uid, index) => {
     const att = await mail.getAttachment(id, folder, uid, index);
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: path.join(app.getPath('downloads'), path.basename(att.filename))
+      defaultPath: path.join(app.getPath('downloads'), safeFileName(att.filename))
     });
     if (canceled || !filePath) return false;
     fs.writeFileSync(filePath, att.content);
@@ -473,7 +504,7 @@ function registerIpc() {
       return { kind: 'image', filename: att.filename, url: `data:${type};base64,${att.content.toString('base64')}` };
     }
     if (type === 'application/pdf' || /\.pdf$/i.test(att.filename)) {
-      const file = path.join(freshTempDir(), path.basename(att.filename).replace(/[^\w.\- ]/g, '_') || 'document.pdf');
+      const file = path.join(freshTempDir(), safeFileName(att.filename, 'document.pdf'));
       fs.writeFileSync(file, att.content, { mode: 0o600 });
       showPdf(file, att.filename);
       return { kind: 'pdf' };
@@ -587,6 +618,16 @@ function buildMenu() {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
+
+// Hardening for every window: no <webview> tags, and no web permissions
+// (camera, microphone, location, notifications, ...) - MailSpace's pages
+// need none of them; notifications are shown by the main process.
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('will-attach-webview', (e) => e.preventDefault());
+});
+app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+});
 
 // macOS delivers mailto: links through "open-url" (also before "ready").
 app.on('open-url', (e, url) => { e.preventDefault(); openMailto(url); });
