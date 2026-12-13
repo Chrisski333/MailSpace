@@ -65,7 +65,7 @@ function scheduleSend(accountId, message, at) {
  * should come back.
  */
 async function snooze(accountId, folder, uid, at, { messageId, subject } = {}) {
-  if (!messageId) throw new Error('This message has no Message-ID and cannot be snoozed.');
+  if (!messageId) throw Object.assign(new Error('This message has no Message-ID and cannot be snoozed.'), { code: 'NO_MESSAGE_ID' });
   const target = await mail.ensureFolder(accountId, mail.SNOOZE_FOLDER);
   await mail.moveMessage(accountId, folder, uid, target);
   load().push({ id: crypto.randomUUID(), type: 'snooze', accountId, at, messageId, folder: target, returnTo: folder, subject: subject || '' });

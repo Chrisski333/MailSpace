@@ -54,7 +54,7 @@ async function latestRelease() {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MailSpace-Updater' }
   });
   if (res.status === 404) return null; // no release published yet
-  if (!res.ok) throw new Error(`GitHub returned ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`GitHub returned ${res.status}`), { code: 'UPDATE_CHECK', vars: { detail: `GitHub ${res.status}` } });
   const json = await res.json();
   return { version: json.tag_name.replace(/^v/, ''), notes: json.body || '' };
 }

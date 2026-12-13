@@ -46,7 +46,10 @@ async function call(account, method, url, { json, mime, binary } = {}, attempt =
   if (!res.ok) {
     const info = await res.json().catch(() => ({}));
     const err = new Error(`Microsoft Graph: ${info.error?.message || res.statusText} (${res.status})`);
-    err.code = res.status === 401 || res.status === 403 ? 'REAUTH' : 'GRAPH';
+    // Codes with a translated text in the window (ERROR_TEXTS in app.js).
+    err.code = res.status === 401 || res.status === 403 ? 'REAUTH'
+      : res.status === 404 ? 'NOT_FOUND' : res.status === 429 || res.status === 503 ? 'THROTTLED' : 'GRAPH';
+    err.vars = { email: account.email || '', detail: ` (${info.error?.message || res.statusText})` };
     err.explained = true;
     throw err;
   }

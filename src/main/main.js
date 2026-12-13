@@ -146,7 +146,8 @@ function handle(channel, fn, withEvent = false) {
       return { ok: true, data: await (withEvent ? fn(event, ...args) : fn(...args)) };
     } catch (err) {
       // `code` lets the renderer show a translated, more helpful message.
-      return { ok: false, error: err?.message || String(err), code: err?.code || '' };
+      // `vars` fill in the translated message (names, server answers).
+      return { ok: false, error: err?.message || String(err), code: err?.code || '', vars: err?.vars || null };
     }
   });
 }

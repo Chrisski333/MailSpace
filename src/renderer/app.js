@@ -106,14 +106,11 @@ function toast(msg, isError = false) {
  * Error codes from the main process that have a translated, more helpful
  * explanation (see explain() in src/main/mail.js).
  */
-const ERROR_TEXTS = { NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile', SIGNIN_CANCELLED: 'signInCancelled', NO_BACKUP: 'noBackup', OFFLINE: 'errOffline', NO_JUNK: 'noJunk' };
-
-/** Text to show for an error: the translated explanation if there is one. */
-const errorText = (err) => {
-  // The Microsoft sign-in page failed: name the server and status.
-  if (err?.code === 'SIGNIN_PAGE_ERROR') return t('signInPageError', { detail: err.message });
-  return ERROR_TEXTS[err?.code] ? t(ERROR_TEXTS[err.code]) : err?.message || String(err);
-};
+/**
+ * Text to show for an error: the translated explanation if there is one
+ * (I18N.errorText in src/shared/i18n.js, shared with the message windows).
+ */
+const errorText = (err) => window.I18N.errorText(t, err);
 
 /** Run an async action and report errors as toast. */
 async function guard(fn) {
@@ -611,10 +608,13 @@ async function cachedPage() {
 
 /** Show a page of messages (see loadMessages). */
 function showPage(res, append) {
+  // Messages removed here meanwhile stay removed (see removedKeys).
+  const gone = res.messages.filter(wasRemoved).length;
+  const fresh = gone ? res.messages.filter((m) => !wasRemoved(m)) : res.messages;
   // Search results of the local index may repeat on later server pages.
   const known = append ? new Set(state.messages.map(msgKey)) : null;
-  state.messages = append ? state.messages.concat(res.messages.filter((m) => !known.has(msgKey(m)))) : res.messages;
-  state.total = res.total;
+  state.messages = append ? state.messages.concat(fresh.filter((m) => !known.has(msgKey(m)))) : fresh;
+  state.total = Math.max(0, res.total - gone);
   // The open message may have disappeared (moved, deleted or sent elsewhere).
   if (!append && state.selected && !state.messages.some((m) => sameMsg(m, state.selected.summary))) {
     state.selected = null;
@@ -664,6 +664,22 @@ function renderOfflineNote() {
 
 /** Identity of a message across accounts. */
 const msgKey = (m) => `${m.accountId}|${m.folder}|${m.uid}`;
+
+/**
+ * Messages deleted or moved away in this window, with the time. A list
+ * that was requested before the server had carried out the change (the
+ * automatic refresh, push, a slow page) still contains them - with their
+ * old identity, which no longer exists on the server (Outlook gives a
+ * moved message a new id). Such answers must not bring them back.
+ */
+const removedKeys = new Map();
+const REMOVED_TTL = 5 * 60 * 1000;
+function rememberRemoved(list) {
+  const now = Date.now();
+  for (const m of list) removedKeys.set(msgKey(m), now);
+  for (const [k, at] of removedKeys) if (now - at > REMOVED_TTL) removedKeys.delete(k);
+}
+const wasRemoved = (m) => removedKeys.has(msgKey(m)) && Date.now() - removedKeys.get(msgKey(m)) <= REMOVED_TTL;
 const sameMsg = (a, b) => a && b && msgKey(a) === msgKey(b);
 
 /** Is the conversation view switched on? */
@@ -848,19 +864,46 @@ function openMessage(summary) {
 }
 
 async function loadAndShow(summary, ticket) {
-  const msg = await guard(() => api.get(summary.accountId, summary.folder, summary.uid));
+  let msg;
+  try {
+    msg = await api.get(summary.accountId, summary.folder, summary.uid);
+  } catch (err) {
+    if (ticket !== openTicket) return;
+    // The message no longer exists on the server (deleted or moved in
+    // another program or window): take it out of the list instead of
+    // leaving an entry that can never be opened.
+    if (err?.code === 'NOT_FOUND') {
+      toast(t('messageGone'), true);
+      removeMessages([summary]);
+      return;
+    }
+    toast(errorText(err), true);
+    return;
+  }
   // Another message was chosen meanwhile, or this one was deleted: an
   // answer that arrives late must not replace what is shown now.
   if (ticket !== openTicket || !msg) return;
-  if (!state.messages.some((m) => sameMsg(m, summary)) && !state.rows.some((r) => r.messages.some((m) => sameMsg(m, summary)))) return;
-  if (!summary.seen) { summary.seen = true; changeUnread(summary.accountId, summary.folder, -1); }
+  if (wasRemoved(summary)) return;
+  if (!summary.seen) {
+    summary.seen = true;
+    // The unread badge is cosmetic: a problem there must never keep the
+    // message from being shown.
+    try { changeUnread(summary.accountId, summary.folder, -1); } catch (err) { console.error(err); }
+  }
   state.selected = { ...msg, summary };
   state.remoteAllowed = state.settings.loadRemoteImages;
   // Keep the selection in step with the open message.
   const row = rowOf(summary);
   if (row && !state.sel.has(row.key)) { state.sel = new Set([row.key]); }
-  renderList();
-  renderMessage();
+  // The message is shown even if the list cannot be redrawn, and an error
+  // while showing it is reported instead of leaving the pane silently empty.
+  try { renderList(); } catch (err) { console.error(err); }
+  try {
+    renderMessage();
+  } catch (err) {
+    console.error(err);
+    toast(`${t('displayError')} (${err?.message || err})`, true);
+  }
 }
 
 /** Adjust an unread badge locally without reloading all folders. */
@@ -882,23 +925,27 @@ function renderMessage() {
   $('#msg-from').textContent = fmtAddrs(m.from);
   $('#msg-to').textContent = `${t('to')}: ${fmtAddrs(m.to)}` + (m.cc.length ? `   ${t('cc')}: ${fmtAddrs(m.cc)}` : '');
   $('#msg-date').textContent = fmtLong(m.date);
-  // Drafts can be opened in the composer.
-  const isDraft = state.folders[accountId]?.find((f) => f.path === folder)?.role === 'drafts';
-  $('#btn-edit-draft').classList.toggle('hidden', !isDraft);
-  // "Spam" or, in the spam folder, "Not spam".
-  showSpamButtons($('#reader-content .toolbar'), [m.summary]);
-
-  renderThreadPanel(m);
-
-  renderSenderCheck(m);
-
-  // Body: sanitised HTML or plain text, inside the sandboxed iframe, with
-  // tracking pixels and link trackers removed and suspicious links marked
-  // (render.js).
+  // Body first: sanitised HTML or plain text, inside the sandboxed iframe,
+  // with tracking pixels and link trackers removed and suspicious links
+  // marked (render.js).
   const body = MailRender.body(m, { remoteAllowed: state.remoteAllowed, protect: protectOn() });
   $('#msg-body').srcdoc = body.html;
   $('#remote-banner').classList.toggle('hidden', !body.hasRemote || state.remoteAllowed);
-  renderPrivacyNote(body);
+
+  // Additions around the message. Each one on its own: a problem in one of
+  // them must not keep the message from being shown (it is reported in the
+  // developer console).
+  const extra = (fn) => { try { fn(); } catch (err) { console.error(err); } };
+  // Drafts can be opened in the composer.
+  extra(() => {
+    const isDraft = state.folders[accountId]?.find((f) => f.path === folder)?.role === 'drafts';
+    $('#btn-edit-draft').classList.toggle('hidden', !isDraft);
+  });
+  // "Spam" or, in the spam folder, "Not spam".
+  extra(() => showSpamButtons($('#reader-content .toolbar'), [m.summary]));
+  extra(() => renderThreadPanel(m));
+  extra(() => renderSenderCheck(m));
+  extra(() => renderPrivacyNote(body));
 
   // Attachments: images and PDFs can be previewed, everything can be saved.
   const box = $('#msg-attachments');
@@ -1277,6 +1324,7 @@ async function restoreSettings() {
 
 /** Remove messages from the list and open the next one. */
 function removeMessages(list) {
+  rememberRemoved(list);
   const keys = new Set(list.map(msgKey));
   const index = Math.max(0, currentRowIndex());
   state.messages = state.messages.filter((x) => !keys.has(msgKey(x)));

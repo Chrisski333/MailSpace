@@ -279,6 +279,9 @@ async function rawMany(account, folder, uids, onMessage) {
 async function rawMessage(account, folder, uid) {
   return readRetry(() => withBox(account, folder, async (client) => {
     const { content } = await withTimeout(client.download(String(uid), undefined, { uid: true }), COMMAND_TIMEOUT);
+    // ImapFlow answers an unknown uid (message deleted or moved meanwhile)
+    // with an empty result instead of an error.
+    if (!content) throw Object.assign(new Error('Message not found'), { code: 'NOT_FOUND', explained: true });
     const chunks = [];
     for await (const c of content) chunks.push(c);
     return Buffer.concat(chunks);

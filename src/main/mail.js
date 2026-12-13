@@ -65,31 +65,35 @@ function open(accountId) {
 function explain(err, account) {
   const server = err.responseText || err.response || '';
   if (err.explained || err.code === 'NO_CLIENT_ID' || err.code === 'REAUTH') return err;
-  const make = (message, code) => Object.assign(new Error(message), { code, explained: true });
+  // `code` and `vars` let the window show the message in the user's
+  // language (ERROR_TEXTS in app.js); the English text is the fallback.
+  const make = (message, code, vars) => Object.assign(new Error(message), { code, vars, explained: true });
 
   // Outlook.com: the sign-in was accepted, but the mailbox refuses the IMAP
   // session. Known causes: IMAP is switched off in the Outlook.com settings,
   // Microsoft wants the new sign-in confirmed on account.live.com/activity,
   // or the XOAUTH2 user name differs from the account chosen in the browser.
   if (/authenticated but not connected/i.test(server + err.message)) {
-    return make(`Outlook.com accepted the sign-in for ${account.email} but refused the mailbox connection.`, 'NOT_CONNECTED');
+    return make(`Outlook.com accepted the sign-in for ${account.email} but refused the mailbox connection.`, 'NOT_CONNECTED', { email: account.email });
   }
   const authFailed = err.authenticationFailed || err.code === 'EAUTH' || /AUTHENTICATE failed|LOGIN failed|535/i.test(server + err.message);
   // Outlook.com with a password / app password: Microsoft rejects these for
   // IMAP/SMTP since basic authentication was switched off (16 Sept 2024).
   if (authFailed && account.provider === 'outlook' && account.authType !== 'oauth2') {
-    return make(`Outlook.com rejected the password for ${account.email}` + (server ? ` (${String(server).trim()})` : '') + '.', 'OUTLOOK_PASSWORD');
+    return make(`Outlook.com rejected the password for ${account.email}` + (server ? ` (${String(server).trim()})` : '') + '.', 'OUTLOOK_PASSWORD', { email: account.email });
   }
   if (authFailed) {
-    const e = new Error(`Authentication failed for ${account.email}` + (server ? ` (${String(server).trim()})` : '') +
-      (account.authType === 'oauth2' ? ' – please sign in again.' : ' – please check user name and password.'));
-    e.code = account.authType === 'oauth2' ? 'REAUTH' : 'AUTH';
-    e.explained = true;
-    return e;
+    const detail = server ? ` (${String(server).trim()})` : '';
+    return make(`Authentication failed for ${account.email}${detail}` +
+      (account.authType === 'oauth2' ? ' – please sign in again.' : ' – please check user name and password.'),
+    account.authType === 'oauth2' ? 'REAUTH' : 'AUTH', { email: account.email, detail });
   }
-  if (err.code === 'ENOTFOUND') return new Error(`Server not found: ${err.hostname || ''}`);
+  // Time limit of MailSpace itself (a command got no answer), not a failed
+  // connection attempt (those carry the system call, e.g. "connect").
+  if (err.code === 'ETIMEDOUT' && !err.syscall) return make(err.message, 'ETIMEDOUT');
+  if (err.code === 'ENOTFOUND') return make(`Server not found: ${err.hostname || ''}`, 'SERVER_NOT_FOUND', { host: err.hostname || '' });
   if (err.code === 'ECONNREFUSED' || err.code === 'ETIMEDOUT' || err.code === 'ESOCKET') {
-    return new Error(`Cannot connect to the server (${err.code}). Please check host, port and encryption.`);
+    return make(`Cannot connect to the server (${err.code}). Please check host, port and encryption.`, 'CONNECT', { detail: err.code });
   }
   return err;
 }
@@ -238,11 +242,21 @@ function clearCache() {
 }
 
 /**
+ * Folder lists fetched recently, per account. Looking up the trash or spam
+ * folder for every deleted message must not list all folders on the
+ * server again each time: with Outlook/Gmail that costs several requests
+ * per message and quickly runs into the API's request limits.
+ */
+const knownFolders = new Map();
+const FOLDERS_FRESH = 10 * 60 * 1000;
+
+/**
  * An account was edited. When it now points to another mailbox (address,
  * server, user name or API), its cached messages no longer belong to it.
  */
 function accountChanged(before, after) {
   const id = (a) => [a?.email, a?.incoming?.host, a?.username, a?.api, a?.protocol].join('|').toLowerCase();
+  knownFolders.delete(after.id);
   if (before && id(before) !== id(after)) safe(() => cache.purge(after.id));
 }
 
@@ -269,6 +283,7 @@ async function listFolders(accountId) {
   for (const f of folders) {
     if (f.role === 'folder' && !f.depth && f.name === SNOOZE_FOLDER) f.role = 'snoozed';
   }
+  knownFolders.set(accountId, { at: Date.now(), folders });
   if (cacheOn(account)) {
     safe(() => cache.saveFolders(accountId, folders));
     safe(() => cache.pruneFolders(accountId, folders.map((f) => f.path)));
@@ -377,7 +392,7 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
 async function getAttachment(accountId, folder, uid, index) {
   const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
   const a = parsed.attachments[index];
-  if (!a) throw new Error('Attachment not found');
+  if (!a) throw Object.assign(new Error('Attachment not found'), { code: 'ATTACHMENT_GONE' });
   return { filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, content: a.content };
 }
 
@@ -469,7 +484,9 @@ async function unmarkSpam(accountId, folder, uid, info = {}) {
 
 /** Folder with a given role ('trash', 'drafts', ...) or undefined. */
 async function folderByRole(accountId, role) {
-  return (await listFolders(accountId)).find((f) => f.role === role);
+  const known = knownFolders.get(accountId);
+  const recent = known && Date.now() - known.at < FOLDERS_FRESH ? known.folders.find((f) => f.role === role) : null;
+  return recent || (await listFolders(accountId)).find((f) => f.role === role);
 }
 
 /**
@@ -544,7 +561,7 @@ async function sendMail(accountId, mail) {
 async function saveDraft(accountId, mail, previous) {
   const { account, backend } = open(accountId);
   const drafts = await folderByRole(accountId, 'drafts');
-  if (!drafts) throw Object.assign(new Error('No drafts folder'), { code: 'NO_DRAFTS' });
+  if (!drafts) throw Object.assign(new Error('This account has no drafts folder.'), { code: 'NO_DRAFTS' });
   const message = buildMessage(account, mail);
   message.messageId = `<${require('node:crypto').randomUUID()}@mailspace.draft>`;
   const raw = await compile(message);
@@ -574,6 +591,7 @@ async function renameFolder(accountId, folder, name) {
   const { account, backend } = open(accountId);
   const target = await backend.renameFolder(account, folder, name);
   safe(() => cache.removeFolder(accountId, folder));
+  knownFolders.delete(accountId);
   return target;
 }
 
@@ -581,6 +599,7 @@ async function deleteFolder(accountId, folder) {
   const { account, backend } = open(accountId);
   await backend.deleteFolder(account, folder);
   safe(() => cache.removeFolder(accountId, folder));
+  knownFolders.delete(accountId);
 }
 
 /** Return the path of a top-level folder with this name, creating it if needed. */

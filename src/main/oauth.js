@@ -130,8 +130,10 @@ function builtInClients() {
 function clientFor(provider) {
   const client = resolveClient(provider);
   if (!client.id) {
-    const err = new Error(`No OAuth2 client ID configured for ${provider === 'google' ? 'Google' : 'Microsoft'}.`);
+    const name = provider === 'google' ? 'Google' : 'Microsoft';
+    const err = new Error(`No OAuth2 client ID configured for ${name}.`);
     err.code = 'NO_CLIENT_ID';
+    err.vars = { provider: name };
     throw err;
   }
   return client;
@@ -211,7 +213,7 @@ function codeFromRedirect(url, state) {
     throw new Error(url.searchParams.get('error_description') || url.searchParams.get('error'));
   }
   const code = url.searchParams.get('code');
-  if (!code) throw new Error('The provider returned no authorization code.');
+  if (!code) throw Object.assign(new Error('The provider returned no authorization code.'), { code: 'NO_AUTH_CODE' });
   return code;
 }
 
@@ -452,7 +454,7 @@ async function signIn(provider, loginHint, api = '', options = {}) {
       code_verifier: verifier,
       scope
     });
-    if (!tokens.refresh_token) throw new Error('The provider did not return a refresh token.');
+    if (!tokens.refresh_token) throw Object.assign(new Error('The provider did not return a refresh token.'), { code: 'NO_REFRESH_TOKEN' });
     return {
       refreshToken: tokens.refresh_token,
       accessToken: tokens.access_token,
@@ -504,6 +506,7 @@ async function refreshAccessToken(account) {
   if (!refreshToken) {
     const err = new Error('This account is not signed in. Please sign in again.');
     err.code = 'REAUTH';
+    err.vars = { email: account.email || '', detail: '' };
     throw err;
   }
   const client = clientFor(account.oauthProvider);

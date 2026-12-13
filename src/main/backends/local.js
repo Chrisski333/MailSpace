@@ -108,7 +108,12 @@ async function listMessages(account, folder, page = 0, query = '') {
 }
 
 async function rawMessage(account, folder, uid) {
-  return fs.readFileSync(path.join(localDir(account.id), `${Number(uid)}.eml`));
+  try {
+    return fs.readFileSync(path.join(localDir(account.id), `${Number(uid)}.eml`));
+  } catch (err) {
+    if (err.code === 'ENOENT') throw Object.assign(new Error('Message not found'), { code: 'NOT_FOUND', explained: true });
+    throw err;
+  }
 }
 
 /** Change one indexed message. */
@@ -151,7 +156,7 @@ async function findByMessageId(account, folder, messageId) {
 async function createFolder(account, parent, name) {
   const index = readIndex(account.id);
   const p = parent ? `${parent}/${name}` : name;
-  if (BUILTIN.some((f) => f.path === p) || index.folders.includes(p)) throw new Error('Folder exists');
+  if (BUILTIN.some((f) => f.path === p) || index.folders.includes(p)) throw Object.assign(new Error('Folder exists'), { code: 'FOLDER_EXISTS' });
   index.folders.push(p);
   writeIndex(account.id, index);
   return p;

@@ -57,3 +57,40 @@ test('account colour palette: names exist in every language', () => {
     }
   }
 });
+
+test('error messages: every code has a text in every language, values are filled in', () => {
+  const i18n = require('../src/shared/i18n');
+  for (const [code, key] of Object.entries(i18n.ERROR_TEXTS)) {
+    for (const lang of Object.keys(i18n.STRINGS)) assert.ok(i18n.STRINGS[lang][key], `${lang}.${key} (${code})`);
+  }
+  const de = i18n.translator('de');
+  assert.strictEqual(i18n.errorText(de, { code: 'CONNECT', vars: { detail: 'ESOCKET' }, message: 'Cannot connect' }),
+    'Keine Verbindung zum Server möglich (ESOCKET). Bitte Server, Port und Verschlüsselung prüfen.');
+  // No placeholder is left over when the main process sends no values.
+  assert.ok(!/[{}]/.test(i18n.errorText(de, { code: 'REAUTH', message: 'x' })));
+  // Unknown codes keep the message of the main process.
+  assert.strictEqual(i18n.errorText(de, { code: 'X', message: 'Server says no' }), 'Server says no');
+});
+
+test('error codes thrown in the main process have a translation', () => {
+  const i18n = require('../src/shared/i18n');
+  const dir = path.join(__dirname, '../src/main');
+  const files = [...fs.readdirSync(dir).map((f) => path.join(dir, f)), ...fs.readdirSync(path.join(dir, 'backends')).map((f) => path.join(dir, 'backends', f))]
+    .filter((f) => f.endsWith('.js'));
+  const codes = new Set();
+  for (const f of files) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const m of src.matchAll(/code: '([A-Z_]+)'/g)) codes.add(m[1]);
+    for (const m of src.matchAll(/make\([^;]*?, '([A-Z_]+)'/g)) codes.add(m[1]);
+  }
+  // Codes the window handles itself or that are internal.
+  const internal = new Set(['SIGNIN_PAGE_ERROR']);
+  for (const c of codes) if (!internal.has(c)) assert.ok(i18n.ERROR_TEXTS[c], `translation for ${c}`);
+});
+
+test('preload passes errors as plain objects (the contextBridge drops properties of Error objects)', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/preload/preload.js'), 'utf8');
+  const call = src.slice(src.indexOf('async function call('), src.indexOf('return res.data;'));
+  assert.ok(!/new Error/.test(call), 'no Error object in call()');
+  assert.ok(/code: res\.code/.test(call) && /vars: res\.vars/.test(call));
+});

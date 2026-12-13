@@ -6,13 +6,20 @@
  */
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-/** Invoke an IPC channel and unwrap the {ok, data, error} envelope. */
+/**
+ * Invoke an IPC channel and unwrap the {ok, data, error} envelope.
+ *
+ * A failure is passed on as a plain object { message, code, vars }, not as
+ * an Error: the contextBridge copies only the message of an Error into the
+ * window and drops every other property - the window would then never see
+ * the code it needs for a translated message (I18N.errorText) or for its
+ * own handling (e.g. NOT_FOUND, NO_DRAFTS).
+ */
 async function call(channel, ...args) {
   const res = await ipcRenderer.invoke(channel, ...args);
   if (!res.ok) {
-    const err = new Error(res.error);
-    err.code = res.code;
-    throw err;
+    // eslint-disable-next-line no-throw-literal
+    throw { name: 'MailSpaceError', message: res.error, code: res.code || '', vars: res.vars || null };
   }
   return res.data;
 }

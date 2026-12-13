@@ -42,7 +42,7 @@ class Pop3Client {
   /** Wire up socket events to the response parser. */
   _attach() {
     this.socket.setEncoding('latin1'); // keep raw bytes 1:1
-    this.socket.setTimeout(60000, () => this.socket.destroy(new Error('POP3 timeout')));
+    this.socket.setTimeout(60000, () => this.socket.destroy(Object.assign(new Error('POP3 timeout'), { code: 'ETIMEDOUT' })));
     this.socket.on('data', (d) => { this.buffer += d; this._process(); });
     this.socket.on('error', (e) => { if (this.pending) { this.pending.reject(e); this.pending = null; } });
   }

@@ -40,7 +40,10 @@ async function call(account, method, url, json, attempt = 0) {
   if (!res.ok) {
     const info = await res.json().catch(() => ({}));
     const err = new Error(`Gmail API: ${info.error?.message || res.statusText} (${res.status})`);
-    err.code = res.status === 401 ? 'REAUTH' : 'GMAIL';
+    // Codes with a translated text in the window (ERROR_TEXTS in app.js).
+    err.code = res.status === 401 ? 'REAUTH'
+      : res.status === 404 ? 'NOT_FOUND' : res.status === 429 || res.status === 503 ? 'THROTTLED' : 'GMAIL';
+    err.vars = { email: account.email || '', detail: ` (${info.error?.message || res.statusText})` };
     err.explained = true;
     throw err;
   }

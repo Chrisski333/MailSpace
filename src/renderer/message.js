@@ -48,7 +48,7 @@ function toast(msg, isError = false) {
 }
 
 async function guard(fn) {
-  try { return await fn(); } catch (err) { toast(err?.message || String(err), true); return undefined; }
+  try { return await fn(); } catch (err) { toast(window.I18N.errorText(t, err), true); return undefined; }
 }
 
 /* --- Rendering ---------------------------------------------------------- */
