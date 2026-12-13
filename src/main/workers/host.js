@@ -141,6 +141,9 @@ class Worker {
     // In-process: there is no process to end, so stop what keeps running.
     if (this.inner) {
       try { this.inner.handlers.watchStop?.(); } catch { /* nothing to stop */ }
+      // Close the database connections of the cache and search services:
+      // Windows cannot delete (or replace) a file that is still open.
+      try { this.inner.handlers.close?.(); } catch { /* already closed */ }
       this.inner.fail(exitError(this.kind));
       this.inner = null;
     }

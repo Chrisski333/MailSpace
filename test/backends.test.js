@@ -35,6 +35,8 @@ const raw = (n) => `From: Friend <f@example.invalid>\r\nTo: me@example.invalid\r
 // cannot delete files that are still open.
 test.after(async () => {
   await Promise.all(Object.keys(accounts).map((id) => mail.prefetchDone(id)));
+  // End the services (in-process here): they close their database connections.
+  require('../src/main/workers/host').stopAll();
   require('../src/main/cache').close();
   fs.rmSync(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });

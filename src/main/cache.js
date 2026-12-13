@@ -308,7 +308,11 @@ function purge(accountId) {
 function clear() {
   const dir = dbDir || defaultDir();
   close();
-  for (const f of ['mailcache.db', 'mailcache.db-wal', 'mailcache.db-shm']) fs.rmSync(path.join(dir, f), { force: true });
+  // Retries: on Windows a file can stay locked for a moment after it was
+  // closed (e.g. by a virus scanner).
+  for (const f of ['mailcache.db', 'mailcache.db-wal', 'mailcache.db-shm']) {
+    fs.rmSync(path.join(dir, f), { force: true, maxRetries: 5, retryDelay: 100 });
+  }
 }
 
 /** Number of cached messages / sources and the size on disk (bytes). */

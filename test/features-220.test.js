@@ -209,10 +209,12 @@ test('cache and search services: storing, searching from a second connection, cl
   // The search process has its own connection and sees the stored text.
   assert.deepStrictEqual(s.search(['x'], 'kolibri').map((m) => m.uid), [9]);
   assert.deepStrictEqual(s.search(['other'], 'kolibri'), []);
-  // Clearing: the search connection is closed first (Windows), then reopened.
+  // Clearing: every connection to the file must be closed first (Windows
+  // cannot delete an open file). mail.clearCache() closes the search
+  // service's connection itself; this second one belongs to the test.
+  s.close();
   await mail.clearCache();
   assert.strictEqual((await mail.cacheStats()).messages, 0);
-  s.close();
   assert.deepStrictEqual(s.search(['x'], 'kolibri'), []);
 });
 
@@ -240,4 +242,24 @@ test('"Load more" is the last entry of the message list', () => {
     for (const key of ['pageSize', 'pageSizeAll', 'errWorker', 'loadMore']) assert.ok(i18n.STRINGS[lang][key], `${lang}.${key}`);
   }
   assert.strictEqual(i18n.ERROR_TEXTS.WORKER_EXIT, 'errWorker');
+});
+
+/** Database files this process still has open (Linux: /proc/self/fd). */
+function openDbFiles() {
+  if (process.platform !== 'linux') return null;
+  return fs.readdirSync('/proc/self/fd').map((fd) => { try { return fs.readlinkSync(`/proc/self/fd/${fd}`); } catch { return ''; } })
+    .filter((p) => p.includes('mailcache.db'));
+}
+
+test('stopping the services closes every database connection (Windows can then delete the files)', async () => {
+  // Open connections in the cache and in the search service.
+  await host.cache().call('saveFolders', 'ms', [{ path: 'IN', role: 'inbox' }]);
+  await mail.searchAll(['ms'], 'anything');
+  await mail.cacheStats();
+  const before = openDbFiles();
+  if (before) assert.ok(before.length > 0, 'connections are open');
+  host.stopAll();
+  cache.close();
+  const after = openDbFiles();
+  if (after) assert.deepStrictEqual(after, []);
 });
