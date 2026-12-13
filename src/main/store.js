@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { app, safeStorage } = require('electron');
+const { PAGE_SIZES, DEFAULT_PAGE_SIZE } = require('./backends/paging');
 
 /** Absolute path of the JSON file holding all non-message data. */
 function dataFile() {
@@ -153,6 +154,11 @@ function saveAccount(account) {
   delete record.hasSecret;
   // Account colour: only a plain "#rrggbb" value (or none) is stored.
   if ('color' in record && !/^#[0-9a-f]{6}$/i.test(record.color || '')) record.color = '';
+  // Messages per load: one of the choices of the account dialog.
+  if ('pageSize' in record) {
+    const size = record.pageSize === 'all' ? 'all' : Number(record.pageSize);
+    record.pageSize = PAGE_SIZES.includes(size) ? size : DEFAULT_PAGE_SIZE;
+  }
   if (existing) Object.assign(existing, record);
   else data.accounts.push(record);
   save();

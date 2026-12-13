@@ -1,104 +1,56 @@
 'use strict';
 /**
- * Fast notification of new mail.
+ * Fast notification of new mail - which accounts are watched.
  *
- *  - IMAP: push through IMAP IDLE. For every IMAP account one extra
- *    connection is kept open with the inbox selected. ImapFlow
- *    automatically enters IDLE when the connection is not busy; the server
- *    then announces new messages immediately ("EXISTS"), and the window is
- *    told to refresh. Lost connections are rebuilt with an increasing
- *    delay (30 s ... 10 min).
- *  - Microsoft Graph and Gmail API: a desktop program cannot receive push
- *    messages from these services, so every 30 seconds it asks only
- *    WHETHER something changed (backend.changes: a Gmail history id, or
- *    two tiny Graph requests) - not for the message list. Only when
- *    something changed, the window reloads the list.
+ * The watching itself runs in each account's own process
+ * (backends/watch.js, started through workers/account-service.js):
+ *  - IMAP: push through IMAP IDLE on an extra connection;
+ *  - Microsoft Graph and Gmail API: every 30 seconds a cheap check
+ *    WHETHER something changed;
  *  - POP3 has neither; the regular check interval of the settings applies
  *    (it also remains the fallback for all other accounts).
+ * The account process reports new mail with a 'newmail' event, which is
+ * passed on to the window. When an account process ended unexpectedly,
+ * its watching is started again after a pause.
  */
 const store = require('./store');
-const imap = require('./backends/imap');
-const graph = require('./backends/graph');
-const gmail = require('./backends/gmail');
+const host = require('./workers/host');
+const { backendName } = require('./backends/names');
 
-/** Pause between two change checks of API accounts (30 seconds). */
-const API_INTERVAL = 30 * 1000;
-const API_BACKENDS = { graph, gmail };
-const mail = require('./mail');
+/** Pause before watching again after an account process ended unexpectedly. */
+const RESTART_DELAY = 30 * 1000;
 
-/** accountId -> { client, timer, delay, stopped, cursor, kind } */
-const watchers = new Map();
+/** accountId -> kind of the watched backend ('imap', 'graph', 'gmail'). */
+const watched = new Map();
+const restartTimers = new Map();
 let notify = () => {};
 
-/**
- * One change check of a Graph/Gmail account, then the next one is planned.
- * Errors (offline, expired sign-in) only lengthen the pause up to 10 min;
- * the regular mail check reports them to the user.
- */
-async function poll(accountId) {
-  const w = watchers.get(accountId);
-  if (!w || w.stopped) return;
-  let account;
-  try { account = store.getAccount(accountId); } catch { return stop(accountId); }
-  let wait = API_INTERVAL;
-  try {
-    const res = await API_BACKENDS[w.kind].changes(account, w.cursor);
-    w.cursor = res.cursor;
-    w.delay = API_INTERVAL;
-    if (res.changed && !w.stopped) notify({ accountId, folder: 'INBOX' });
-  } catch {
-    w.delay = Math.min(w.delay * 2, 10 * 60 * 1000);
-    wait = w.delay;
-  }
-  if (!w.stopped) w.timer = setTimeout(() => { w.timer = null; poll(accountId); }, wait);
-  return undefined;
-}
+host.events.on('newmail', (event) => { if (watched.has(event?.accountId)) notify(event); });
+host.events.on('exit', (worker) => {
+  if (worker.kind !== 'account' || !watched.has(worker.key) || restartTimers.has(worker.key)) return;
+  restartTimers.set(worker.key, setTimeout(() => {
+    restartTimers.delete(worker.key);
+    if (watched.has(worker.key)) begin(worker.key);
+  }, RESTART_DELAY));
+});
 
-/** Connect one account's watcher. */
-async function connect(accountId) {
-  const w = watchers.get(accountId);
-  if (!w || w.stopped) return;
-  if (w.kind !== 'imap') { poll(accountId); return; }
+/** Start watching one account in its process. */
+function begin(accountId) {
   let account;
-  try { account = store.getAccount(accountId); } catch { return stop(accountId); }
-  try {
-    // The connection is used for nothing else, so it may enter IDLE after
-    // one second instead of ImapFlow's default of 15 seconds.
-    const client = await imap.createClient(account, { autoIdleDelay: 1000 });
-    w.client = client;
-    client.on('exists', (info) => {
-      if (info.count > info.prevCount) notify({ accountId, folder: 'INBOX' });
-    });
-    client.on('close', () => schedule(accountId));
-    client.on('error', () => { /* followed by "close" */ });
-    await client.connect();
-    await client.mailboxOpen('INBOX', { readOnly: true });
-    w.delay = 30 * 1000; // connected: reset the back-off
-  } catch {
-    schedule(accountId);
-  }
-}
-
-/** Reconnect later, doubling the delay up to ten minutes. */
-function schedule(accountId) {
-  const w = watchers.get(accountId);
-  if (!w || w.stopped || w.timer) return;
-  w.client = null;
-  w.timer = setTimeout(() => { w.timer = null; connect(accountId); }, w.delay);
-  w.delay = Math.min(w.delay * 2, 10 * 60 * 1000);
+  try { account = store.getAccount(accountId); } catch { stop(accountId); return; }
+  host.account(accountId).call('watchStart', account).catch(() => {});
 }
 
 function stop(accountId) {
-  const w = watchers.get(accountId);
-  if (!w) return;
-  w.stopped = true;
-  clearTimeout(w.timer);
-  w.client?.logout().catch(() => {});
-  watchers.delete(accountId);
+  watched.delete(accountId);
+  clearTimeout(restartTimers.get(accountId));
+  restartTimers.delete(accountId);
+  const worker = host.account(accountId);
+  if (worker.running) worker.call('watchStop').catch(() => {});
 }
 
 /**
- * Start watchers for all IMAP, Graph and Gmail accounts and stop those of
+ * Start watching all IMAP, Graph and Gmail accounts and stop watching
  * removed or changed accounts. Called at start-up and whenever accounts or
  * settings change.
  */
@@ -107,21 +59,21 @@ function sync() {
   const wanted = new Map();
   if (enabled) {
     for (const a of store.listAccounts()) {
-      const kind = mail.backendName(a);
-      if (kind === 'imap' || API_BACKENDS[kind]) wanted.set(a.id, kind);
+      const kind = backendName(a);
+      if (kind !== 'pop3') wanted.set(a.id, kind);
     }
   }
-  // Stop watchers of removed accounts and of accounts whose connection
-  // type changed (e.g. from IMAP to Graph).
-  for (const [id, w] of [...watchers]) if (wanted.get(id) !== w.kind) stop(id);
+  // Stop watching removed accounts and accounts whose connection type
+  // changed (e.g. from IMAP to Graph).
+  for (const [id, kind] of [...watched]) if (wanted.get(id) !== kind) stop(id);
   for (const [id, kind] of wanted) {
-    if (watchers.has(id)) continue;
-    watchers.set(id, { client: null, timer: null, delay: kind === 'imap' ? 30 * 1000 : API_INTERVAL, stopped: false, cursor: null, kind });
-    connect(id);
+    if (watched.has(id)) continue;
+    watched.set(id, kind);
+    begin(id);
   }
 }
 
-/** Rebuild one account's watcher (after its settings changed). */
+/** Watch one account anew (after its settings changed). */
 function restart(accountId) {
   stop(accountId);
   sync();
@@ -132,6 +84,6 @@ function init(onNewMail) {
   sync();
 }
 
-function stopAll() { for (const id of [...watchers.keys()]) stop(id); }
+function stopAll() { for (const id of [...watched.keys()]) stop(id); }
 
 module.exports = { init, sync, restart, stopAll };

@@ -9,13 +9,15 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { app } = require('electron');
+const env = require('./env');
 const { simpleParser } = require('mailparser');
 const { Pop3Client } = require('../pop3');
 const smtp = require('./smtp');
 const { authFor } = require('./auth');
+const { DEFAULT_PAGE_SIZE, pageSize, pageRange } = require('./paging');
 
-const PAGE_SIZE = 50;
+/** Default page size; the account's own choice comes in opts.pageSize. */
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 /** Folders every POP3 account has. User folders are kept in index.folders. */
 const BUILTIN = [
@@ -28,7 +30,7 @@ const BUILTIN = [
 
 /** Directory holding the downloaded messages of a POP3 account. */
 function localDir(accountId) {
-  const dir = path.join(app.getPath('userData'), 'cache', accountId);
+  const dir = path.join(env.userData(), 'cache', accountId);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -97,14 +99,15 @@ async function listFolders(account) {
   return [...BUILTIN.map((f) => ({ ...f, depth: 0 })), ...own].map((f) => ({ ...f, unseen: unseen(f.path), delimiter: '/' }));
 }
 
-async function listMessages(account, folder, page = 0, query = '') {
+async function listMessages(account, folder, page = 0, query = '', opts = {}) {
   if (folder === 'INBOX' && page === 0 && !query) await sync(account);
   const q = query.toLowerCase();
   const all = readIndex(account.id).messages
     .filter((m) => m.folder === folder)
     .filter((m) => !q || `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(q))
     .sort((a, b) => b.date.localeCompare(a.date));
-  return { total: all.length, messages: all.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE) };
+  const [start, end] = pageRange(page, pageSize(opts));
+  return { total: all.length, messages: all.slice(start, end) };
 }
 
 async function rawMessage(account, folder, uid) {
@@ -205,7 +208,7 @@ async function close() { /* POP3 connections are not kept open */ }
 
 /** Remove the local store of an account. */
 function purge(accountId) {
-  fs.rmSync(path.join(app.getPath('userData'), 'cache', accountId), { recursive: true, force: true });
+  fs.rmSync(path.join(env.userData(), 'cache', accountId), { recursive: true, force: true });
 }
 
 module.exports = {

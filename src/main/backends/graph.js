@@ -10,11 +10,15 @@
  *
  * Folder "paths" are Graph folder ids, message "uids" are Graph message ids.
  */
-const oauth = require('../oauth');
+const env = require('./env');
 const { timedFetch } = require('./http');
+const { DEFAULT_PAGE_SIZE, pageSize } = require('./paging');
 
 const BASE = 'https://graph.microsoft.com/v1.0/me';
-const PAGE_SIZE = 50;
+/** Default page size; the account's own choice comes in opts.pageSize. */
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
+/** Largest $top Graph accepts for messages. */
+const MAX_TOP = 1000;
 const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments';
 
 /** Well-known folder names of Graph and the roles the UI uses. */
@@ -26,7 +30,7 @@ const WELL_KNOWN = { inbox: 'inbox', sentitems: 'sent', drafts: 'drafts', delete
  * @returns {Promise<any>} parsed JSON, a Buffer (binary) or null (no content)
  */
 async function call(account, method, url, { json, mime, binary } = {}, attempt = 0) {
-  const token = await oauth.getAccessToken(account);
+  const token = await env.getAccessToken(account);
   const headers = { Authorization: `Bearer ${token}` };
   let body;
   if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
@@ -34,7 +38,7 @@ async function call(account, method, url, { json, mime, binary } = {}, attempt =
   // Time limits for hanging connections, never for slow ones (see http.js).
   const res = await timedFetch(url.startsWith('http') ? url : BASE + url, { method, headers, body });
   if (res.status === 401 && attempt === 0) {
-    oauth.invalidate(account.id);
+    await env.invalidate(account.id);
     return call(account, method, url, { json, mime, binary }, 1);
   }
   if ((res.status === 429 || res.status === 503) && attempt === 0) {
@@ -116,8 +120,13 @@ function summary(m) {
   };
 }
 
-async function listMessages(account, folder, page = 0, query = '') {
+/**
+ * One page of a folder, newest first.
+ * @param {{pageSize?: number|'all'}} [opts] messages per page (see paging.js)
+ */
+async function listMessages(account, folder, page = 0, query = '', opts = {}) {
   const f = encodeURIComponent(folder);
+  const size = pageSize(opts);
   if (query) {
     // $search does not support $skip or $orderby; only one page is offered.
     if (page > 0) return { total: 0, messages: [] };
@@ -126,9 +135,17 @@ async function listMessages(account, folder, page = 0, query = '') {
     const messages = (res.value || []).map(summary).sort((a, b) => b.date.localeCompare(a.date));
     return { total: messages.length, messages };
   }
+  const order = `$orderby=receivedDateTime desc&$select=${SELECT}`;
+  if (size === Infinity) {
+    // "All": Graph returns at most 1000 messages per request; the
+    // following parts are fetched through @odata.nextLink.
+    if (page > 0) return { total: 0, messages: [] };
+    const list = await all(account, `/mailFolders/${f}/messages?$top=${MAX_TOP}&${order}`);
+    return { total: list.length, messages: list.map(summary) };
+  }
   const [box, res] = await Promise.all([
     call(account, 'GET', `/mailFolders/${f}?$select=totalItemCount`),
-    call(account, 'GET', `/mailFolders/${f}/messages?$top=${PAGE_SIZE}&$skip=${page * PAGE_SIZE}&$orderby=receivedDateTime desc&$select=${SELECT}`)
+    call(account, 'GET', `/mailFolders/${f}/messages?$top=${size}&$skip=${page * size}&${order}`)
   ]);
   return { total: box.totalItemCount || 0, messages: (res.value || []).map(summary) };
 }

@@ -90,6 +90,12 @@ const ACCOUNT_COLORS = [
   ['#d6409f', 'colorPink'], ['#8b8d98', 'colorGray']
 ];
 /** Colour of an account, or '' (only values of the palette are used). */
+/**
+ * Messages per load, chosen per account (see backends/paging.js in the
+ * main process; 50 for accounts created before the setting existed).
+ */
+const PAGE_SIZES = [25, 50, 100, 200, 'all'];
+const pageSizeOf = (acc) => (PAGE_SIZES.includes(acc?.pageSize) ? acc.pageSize : 50);
 const accountColor = (acc) => (ACCOUNT_COLORS.some(([c]) => c && c === acc?.color) ? acc.color : '');
 
 /** Show a short notification at the bottom of the window. */
@@ -757,7 +763,18 @@ function renderList() {
     ul.append(li);
   });
   $('#folder-count').textContent = state.total ? ` ${state.total}` : '';
-  $('#list-more').classList.toggle('hidden', state.messages.length >= state.total);
+  // "Load more" is the last entry of the list: it only comes into view
+  // when the list has been scrolled to its end (or is shorter than the pane).
+  if (state.messages.length < state.total) {
+    const more = document.createElement('li');
+    more.id = 'list-more';
+    const btn = document.createElement('button');
+    btn.id = 'btn-more';
+    btn.textContent = t('loadMore');
+    btn.onclick = () => { btn.disabled = true; state.page++; loadMessages(true); };
+    more.append(btn);
+    ul.append(more);
+  }
 }
 
 /** "Account" or "Account · Folder" for the tag below a list row. */
@@ -1388,6 +1405,8 @@ function openAccountDialog(existing) {
       <div class="field"><span>${esc(t('accountColor'))}</span><div class="swatches" role="radiogroup" aria-label="${esc(t('accountColor'))}">
         ${ACCOUNT_COLORS.map(([c, name]) => `<label class="swatch${c ? '' : ' default'}" title="${esc(t(name))}">
           <input type="radio" name="color" value="${c}" aria-label="${esc(t(name))}"><span></span></label>`).join('')}</div></div>
+      <label class="field">${esc(t('pageSize'))} <select name="pageSize">
+        ${PAGE_SIZES.map((n) => `<option value="${n}">${n === 'all' ? esc(t('pageSizeAll')) : n}</option>`).join('')}</select></label>
       <label class="field">${esc(t('group'))} <select name="groupId">
         <option value="">${esc(t('noGroup'))}</option>
         ${groups().map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
@@ -1488,6 +1507,7 @@ function openAccountDialog(existing) {
   // Colour swatches: each shows its colour (set through the DOM, see above).
   dlg.querySelectorAll('.swatch input').forEach((r) => { if (r.value) r.nextElementSibling.style.background = r.value; });
   (dlg.querySelector(`.swatch input[value="${accountColor(acc)}"]`) || dlg.querySelector('.swatch input')).checked = true;
+  f('pageSize').value = String(pageSizeOf(acc));
   if (existing) {
     f('label').value = acc.label || '';
     f('groupId').value = acc.groupId || '';
@@ -1539,6 +1559,7 @@ function openAccountDialog(existing) {
       label: f('label').value.trim(),
       color: dlg.querySelector('.swatch input:checked')?.value || '',
       groupId: f('groupId').value || null,
+      pageSize: f('pageSize').value === 'all' ? 'all' : Number(f('pageSize').value),
       name: f('name').value.trim(),
       email: f('email').value.trim(),
       username: f('username').value.trim(),
@@ -1586,6 +1607,10 @@ function openAccountDialog(existing) {
     });
     forceSignIn = false;
     btn.disabled = false; btn.textContent = existing ? t('save') : t('add');
+    // A changed number of messages per load applies to the open list at
+    // once (it was saved even when the connection test failed).
+    const sizeChanged = () => existing && state.current?.type === 'folder' && state.current.accountId === record.id &&
+      pageSizeOf(existing) !== record.pageSize;
     if (ok) {
       dlg.close();
       toast(t('accountReady'));
@@ -1593,6 +1618,7 @@ function openAccountDialog(existing) {
       // The account may have joined or left the group that is shown, so the
       // unified inbox may have appeared or disappeared.
       if (!state.current || state.current.type === 'unified' || !hasUnified(activeGroup())) await openGroupStart(activeGroup());
+      else if (sizeChanged()) await loadMessages();
     }
     else if (record.id) {
       // Keep the account so the user can fix the settings, but tell them
@@ -1600,6 +1626,7 @@ function openAccountDialog(existing) {
       // sidebar is reloaded either way: the password may have been saved.
       if (!existing) { acc.id = record.id; toast(t('testFailed'), true); }
       await loadSidebar();
+      if (sizeChanged()) await loadMessages();
     }
   };
   dlg.showModal();
@@ -2207,7 +2234,6 @@ async function init() {
   $('#btn-groups').onclick = () => openGroupsDialog();
   $('#group-select').onchange = (e) => switchGroup(e.target.value);
   api.onUpdate(onUpdateEvent);
-  $('#btn-more').onclick = () => { state.page++; loadMessages(true); };
   $('#btn-load-remote').onclick = () => { state.remoteAllowed = true; renderMessage(); };
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   $('#btn-edit-draft').onclick = () => messageAction('editDraft');

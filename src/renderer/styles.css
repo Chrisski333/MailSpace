@@ -102,7 +102,7 @@ body.darwin .list-header { padding-top: 32px; }
 #message-list .subject { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
 #message-list .flag-mark { width: 14px; height: 14px; color: var(--flag); }
 #message-list .account-tag { font-size: 11px; color: var(--accent); margin-top: 3px; }
-#list-more { padding: 8px; text-align: center; }
+#message-list li#list-more { padding: 10px 8px; text-align: center; cursor: default; border-bottom: none; }
 
 /* Reader */
 #reader { display: flex; flex-direction: column; min-width: 0; }

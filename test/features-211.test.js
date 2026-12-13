@@ -165,8 +165,8 @@ test('mail + cache: offline folders, lists, reading and search', async (t) => {
   await mail.listMessages('ms', 'IN', 0);
   await mail.prefetchDone('ms');
   assert.ok(net.calls.some((c) => c.key === 'GET /v1.0/me/messages/M1/$value'), 'downloaded in the background');
-  assert.deepStrictEqual(mail.cachedList('ms', 'IN').messages.map((m) => m.uid), ['M1']);
-  assert.deepStrictEqual(mail.cachedFolders('ms').map((f) => f.path), ['IN', 'JU', 'P']);
+  assert.deepStrictEqual((await mail.cachedList('ms', 'IN')).messages.map((m) => m.uid), ['M1']);
+  assert.deepStrictEqual((await mail.cachedFolders('ms')).map((f) => f.path), ['IN', 'JU', 'P']);
 
   // No connection: everything comes from the cache.
   net.online = false;
@@ -192,7 +192,7 @@ test('mail + cache: offline folders, lists, reading and search', async (t) => {
 
   // Cache switched off: nothing is read from it any more.
   settings.offlineCache = false;
-  assert.strictEqual(mail.cachedList('ms', 'IN'), null);
+  assert.strictEqual(await mail.cachedList('ms', 'IN'), null);
   net.online = false;
   await assert.rejects(mail.listMessages('ms', 'IN', 0));
   net.online = true;

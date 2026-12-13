@@ -10,26 +10,30 @@
  * Folder "paths" are label ids (INBOX, SENT, Label_123, ...), message "uids"
  * are Gmail message ids.
  */
-const oauth = require('../oauth');
+const env = require('./env');
 const { timedFetch } = require('./http');
+const { DEFAULT_PAGE_SIZE, pageSize } = require('./paging');
 const addressparser = require('nodemailer/lib/addressparser');
 const libmime = require('libmime');
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
-const PAGE_SIZE = 50;
+/** Default page size; the account's own choice comes in opts.pageSize. */
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
+/** Largest maxResults Gmail accepts for a message list. */
+const MAX_RESULTS = 500;
 
 /** System labels shown as folders, with the role the UI uses. */
 const SYSTEM = { INBOX: 'inbox', STARRED: 'flagged', SENT: 'sent', DRAFT: 'drafts', SPAM: 'junk', TRASH: 'trash' };
 
 /** Call the Gmail API (retries once after 401 and after rate limiting). */
 async function call(account, method, url, json, attempt = 0) {
-  const token = await oauth.getAccessToken(account);
+  const token = await env.getAccessToken(account);
   const headers = { Authorization: `Bearer ${token}` };
   if (json !== undefined) headers['Content-Type'] = 'application/json';
   // Time limits for hanging connections, never for slow ones (see http.js).
   const res = await timedFetch(BASE + url, { method, headers, body: json !== undefined ? JSON.stringify(json) : undefined });
   if (res.status === 401 && attempt === 0) {
-    oauth.invalidate(account.id);
+    await env.invalidate(account.id);
     return call(account, method, url, json, 1);
   }
   if ((res.status === 429 || res.status === 503) && attempt === 0) {
@@ -110,26 +114,47 @@ function summary(msg) {
  */
 const pageTokens = new Map();
 
-async function listMessages(account, folder, page = 0, query = '') {
-  const key = `${account.id}|${folder}|${query}`;
-  const tokens = pageTokens.get(key) || [''];
-  pageTokens.set(key, tokens);
-  const base = `/messages?maxResults=${PAGE_SIZE}&labelIds=${encodeURIComponent(folder)}` +
+/**
+ * One page of a folder (label), newest first.
+ * @param {{pageSize?: number|'all'}} [opts] messages per page (see paging.js)
+ */
+async function listMessages(account, folder, page = 0, query = '', opts = {}) {
+  const size = pageSize(opts);
+  const all = size === Infinity;
+  if (all && page > 0) return { total: 0, messages: [] };
+  const base = `/messages?maxResults=${all ? MAX_RESULTS : Math.min(size, MAX_RESULTS)}&labelIds=${encodeURIComponent(folder)}` +
     (query ? `&q=${encodeURIComponent(query)}` : '') +
     (folder === 'TRASH' || folder === 'SPAM' ? '&includeSpamTrash=true' : '');
   let res;
-  // Walk forward to the requested page if its token is not known yet.
-  for (let p = page === 0 ? 0 : Math.min(page, tokens.length - 1); p <= page; p++) {
-    if (p > 0 && !tokens[p]) return { total: 0, messages: [] };
-    res = await call(account, 'GET', base + (tokens[p] ? `&pageToken=${tokens[p]}` : ''));
-    tokens[p + 1] = res.nextPageToken || '';
+  let ids = [];
+  if (all) {
+    // "All": follow the page tokens to the end.
+    let token = '';
+    do {
+      res = await call(account, 'GET', base + (token ? `&pageToken=${token}` : ''));
+      ids.push(...(res.messages || []).map((m) => m.id));
+      token = res.nextPageToken || '';
+    } while (token);
+  } else {
+    // The page tokens depend on the page size, so it is part of the key.
+    const key = `${account.id}|${folder}|${query}|${size}`;
+    const tokens = pageTokens.get(key) || [''];
+    pageTokens.set(key, tokens);
+    // Walk forward to the requested page if its token is not known yet.
+    for (let p = page === 0 ? 0 : Math.min(page, tokens.length - 1); p <= page; p++) {
+      if (p > 0 && !tokens[p]) return { total: 0, messages: [] };
+      res = await call(account, 'GET', base + (tokens[p] ? `&pageToken=${tokens[p]}` : ''));
+      tokens[p + 1] = res.nextPageToken || '';
+    }
+    ids = (res.messages || []).map((m) => m.id);
   }
-  const ids = (res.messages || []).map((m) => m.id);
   const meta = '?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To' +
     '&metadataHeaders=Message-ID&metadataHeaders=In-Reply-To';
   const messages = await mapLimit(ids, 8, (id) => call(account, 'GET', `/messages/${id}${meta}`));
   let total = res.resultSizeEstimate || messages.length;
-  if (!query) {
+  if (all) {
+    total = messages.length;
+  } else if (!query) {
     const label = await call(account, 'GET', `/labels/${encodeURIComponent(folder)}`).catch(() => null);
     if (label?.messagesTotal != null) total = label.messagesTotal;
   }

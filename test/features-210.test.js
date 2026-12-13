@@ -141,20 +141,58 @@ test('render.js helpers: tracking parameters, look-alike links, trackers', () =>
   assert.ok(!R.isTracker(img({ src: 'data:image/png;base64,AAAA', width: '1', height: '1' })));
 });
 
-test('watcher asks Graph/Gmail accounts every 30 seconds for changes', async (t) => {
+test('watch.js asks Graph/Gmail accounts every 30 seconds for changes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = [];
   let fingerprint = 'a';
   const fakeApi = (name) => ({ changes: async (account, cursor) => { calls.push([name, account.id, cursor]); return { cursor: fingerprint, changed: cursor != null && cursor !== fingerprint }; } });
-  const accounts = [{ id: 'g', api: 'graph', protocol: 'imap' }, { id: 'm', api: 'gmail', protocol: 'imap' }, { id: 'p', protocol: 'pop3' }];
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (parent?.filename?.endsWith('watch.js')) {
+      if (request === './imap') return { createClient: async () => { throw new Error('no IMAP here'); } };
+      if (request === './graph') return fakeApi('graph');
+      if (request === './gmail') return fakeApi('gmail');
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+  const watch = require('../src/main/backends/watch');
+  Module._load = origLoad;
+  const events = [];
+  const g = watch.start({ id: 'g' }, 'graph', () => events.push('g'));
+  const m = watch.start({ id: 'm' }, 'gmail', () => events.push('m'));
+  const flush = () => new Promise((r) => setImmediate(r));
+  await flush();
+  assert.deepStrictEqual(calls.map((c) => c[0]).sort(), ['gmail', 'graph']);
+  fingerprint = 'b';
+  t.mock.timers.tick(30 * 1000);
+  await flush();
+  assert.strictEqual(calls.length, 4);
+  assert.deepStrictEqual(events.sort(), ['g', 'm']);
+  g.stop();
+  m.stop();
+  t.mock.timers.tick(60 * 1000);
+  await flush();
+  assert.strictEqual(calls.length, 4, 'stopped watchers do not poll');
+});
+
+test('watcher.js watches every account except POP3 in the account processes', async () => {
+  const accounts = [{ id: 'g', api: 'graph', protocol: 'imap' }, { id: 'i', protocol: 'imap' }, { id: 'p', protocol: 'pop3' }];
+  const { EventEmitter } = require('node:events');
+  const hostEvents = new EventEmitter();
+  const calls = [];
+  const workers = new Map();
+  const fakeHost = {
+    events: hostEvents,
+    account: (id) => {
+      if (!workers.has(id)) workers.set(id, { running: true, call: async (method, arg) => { calls.push([id, method, arg?.id]); return true; } });
+      return workers.get(id);
+    }
+  };
   const origLoad = Module._load;
   Module._load = function (request, parent, isMain) {
     if (parent?.filename?.endsWith('watcher.js')) {
       if (request === './store') return { getSettings: () => ({ push: true }), listAccounts: () => accounts, getAccount: (id) => accounts.find((a) => a.id === id) };
-      if (request === './backends/imap') return { createClient: async () => { throw new Error('no IMAP here'); } };
-      if (request === './backends/graph') return fakeApi('graph');
-      if (request === './backends/gmail') return fakeApi('gmail');
-      if (request === './mail') return { backendName: (a) => a.api || (a.protocol === 'pop3' ? 'pop3' : 'imap') };
+      if (request === './workers/host') return fakeHost;
     }
     return origLoad.call(this, request, parent, isMain);
   };
@@ -162,16 +200,15 @@ test('watcher asks Graph/Gmail accounts every 30 seconds for changes', async (t)
   Module._load = origLoad;
   const events = [];
   watcher.init((e) => events.push(e));
-  const flush = () => new Promise((r) => setImmediate(r));
-  await flush();
-  assert.deepStrictEqual(calls.map((c) => c[0]).sort(), ['gmail', 'graph'], 'POP3 is not polled');
-  fingerprint = 'b';
-  t.mock.timers.tick(30 * 1000);
-  await flush();
-  assert.strictEqual(calls.length, 4);
-  assert.deepStrictEqual(events.map((e) => e.accountId).sort(), ['g', 'm']);
+  assert.deepStrictEqual(calls.map((c) => c.join(' ')).sort(), ['g watchStart g', 'i watchStart i'], 'POP3 is not watched');
+  // New mail reported by an account process reaches the window.
+  hostEvents.emit('newmail', { accountId: 'i', folder: 'INBOX' });
+  assert.deepStrictEqual(events, [{ accountId: 'i', folder: 'INBOX' }]);
+  // A removed account is no longer watched; its reports are ignored.
+  accounts.splice(1, 1);
+  watcher.sync();
+  assert.ok(calls.some((c) => c.join(' ') === 'i watchStop '));
+  hostEvents.emit('newmail', { accountId: 'i', folder: 'INBOX' });
+  assert.strictEqual(events.length, 1);
   watcher.stopAll();
-  t.mock.timers.tick(60 * 1000);
-  await flush();
-  assert.strictEqual(calls.length, 4, 'stopped watchers do not poll');
 });

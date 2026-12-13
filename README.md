@@ -50,6 +50,14 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Account colours**: give every account its own colour (account settings → Colour). The folder
   icons of the account and its name in unified inboxes and search results use that colour; the
   selected folder keeps white icons.
+- **Messages per load** per account (account settings: 25, 50, 100, 200 or all). The message list
+  loads that many messages at a time; the "Load more" button is the last entry of the list, so it only
+  appears once the list has been scrolled to its end
+- **Separate background processes**: every account runs its connections, requests and downloads in
+  its own process (a Gmail account downloads in a different process than an Outlook account or a
+  second Gmail account), and the cache, the full-text search and import/export have one process
+  each. A slow or hanging server or a crash affects only that process, never the window or the other
+  accounts; a process that stopped is started again automatically
 - **Collapsible sidebar** like Thunderbird: the arrow (or a click on the name) collapses the folder
   list of an account, folders with subfolders have their own arrow; collapsed entries show their
   unread messages and are remembered
@@ -189,6 +197,12 @@ installed from within the app; Linux packages ask for the administrator password
 On macOS and with the Windows portable version, MailSpace opens the download page.
 
 ## Development
+
+The main process (`src/main/main.js`) runs the windows and menus; the mail work runs in Electron
+utility processes (`src/main/workers/`): `host.js` starts them, `account-service.js` (one per
+account), `cache-service.js`, `search-service.js` and `impex-service.js` do the work, and `rpc.js`
+is the small request/answer protocol between them. Account processes send downloaded messages
+straight to the cache process. OAuth tokens and the encrypted secrets stay in the main process.
 
 ```bash
 npm install

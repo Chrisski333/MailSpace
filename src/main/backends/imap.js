@@ -6,7 +6,9 @@
  * mail.js can treat them alike:
  *
  *   listFolders(account)                         -> [{ path, name, role, unseen, depth }]
- *   listMessages(account, folder, page, query)   -> { total, messages: [summary] }
+ *   listMessages(account, folder, page, query, { pageSize })
+ *                                                -> { total, messages: [summary] }
+ *                                                   (pageSize: see paging.js, 'all' = one page)
  *   rawMessage(account, folder, uid)             -> Buffer (RFC 822 source)
  *   setFlags(account, folder, uid, flags)        -> flags: { seen?, flagged?, answered? }
  *   moveMessage(account, folder, uid, target)
@@ -18,6 +20,11 @@
  *   test(account)                                -> throws when the account does not work
  *   close(accountId)                             -> drop cached connections
  *   rawMany(account, folder, uids, onMessage)    -> optional: bulk download for the cache
+ *   changes(account, cursor)                     -> Graph/Gmail only: cheap change check (watch.js)
+ *
+ * The backends run in a separate process per account (see
+ * workers/account-service.js); OAuth tokens and the user data directory
+ * come through env.js.
  *
  * A "summary" is { uid, subject, from, to, date, seen, flagged, answered,
  * size, messageId, inReplyTo, threadId }. `uid` is a number for IMAP and
@@ -26,9 +33,13 @@
 const { ImapFlow } = require('imapflow');
 const smtp = require('./smtp');
 const { authFor } = require('./auth');
-const oauth = require('../oauth');
+const env = require('./env');
+const { DEFAULT_PAGE_SIZE, pageSize, pageRange } = require('./paging');
 
-const PAGE_SIZE = 50;
+/** Default page size; the account's own choice comes in opts.pageSize. */
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
+/** Uids per FETCH command when a page is large. */
+const FETCH_CHUNK = 500;
 
 /** Open IMAP connections, keyed by account id. */
 const pool = new Map();
@@ -101,7 +112,7 @@ async function connection(account) {
   } catch (err) {
     // An expired or revoked access token: drop it so the next attempt
     // fetches a fresh one with the refresh token.
-    if (account.authType === 'oauth2') oauth.invalidate(account.id);
+    if (account.authType === 'oauth2') await env.invalidate(account.id);
     throw err;
   }
   client.lastUse = Date.now();
@@ -234,7 +245,12 @@ async function listFolders(account) {
     }));
 }
 
-async function listMessages(account, folder, page = 0, query = '') {
+/**
+ * One page of a folder, newest first.
+ * @param {{pageSize?: number|'all'}} [opts] messages per page (see paging.js)
+ */
+async function listMessages(account, folder, page = 0, query = '', opts = {}) {
+  const [start, end] = pageRange(page, pageSize(opts));
   return readRetry(() => withBox(account, folder, async (client) => {
     // NOOP collects the server's pending updates for the open mailbox (new
     // messages announced by EXISTS). Without it a cached connection may still
@@ -244,11 +260,13 @@ async function listMessages(account, folder, page = 0, query = '') {
       ? await client.search({ or: [{ subject: query }, { from: query }, { body: query }] }, { uid: true })
       : await client.search({ all: true }, { uid: true });
     uids = (uids || []).sort((a, b) => b - a);
-    const slice = uids.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+    const slice = uids.slice(start, end);
     const messages = [];
-    if (slice.length) {
-      const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true };
-      for await (const msg of client.fetch(slice, fields, { uid: true })) messages.push(summary(msg));
+    const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true };
+    // Large pages ("all") are fetched in parts: a FETCH command listing
+    // thousands of uids could exceed the line length servers accept.
+    for (let i = 0; i < slice.length; i += FETCH_CHUNK) {
+      for await (const msg of client.fetch(slice.slice(i, i + FETCH_CHUNK), fields, { uid: true })) messages.push(summary(msg));
     }
     messages.sort((a, b) => b.uid - a.uid);
     // UIDVALIDITY: uids are only valid together with it (see cache.js).

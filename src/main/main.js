@@ -6,7 +6,9 @@
  *  - create the application window with a hardened configuration
  *    (context isolation, sandbox, no Node.js in the renderer),
  *  - expose a small, explicit IPC API to the renderer (see preload.js),
- *  - delegate all mail work to mail.js and all storage to store.js,
+ *  - delegate all mail work to mail.js and all storage to store.js;
+ *    mail.js has the work done in background processes (workers/host.js:
+ *    one per account, plus cache, search and import/export),
  *  - run the background services: IMAP IDLE push (watcher.js), "send later"
  *    and snooze (scheduler.js), tray icon and unread badge (tray.js),
  *  - act as the system's mail program for mailto: links (mailto.js).
@@ -25,7 +27,7 @@ const updater = require('./updater');
 const watcher = require('./watcher');
 const scheduler = require('./scheduler');
 const tray = require('./tray');
-const impex = require('./impex');
+const host = require('./workers/host');
 const { parseMailto, fromArgv } = require('./mailto');
 
 /** Translation function for native UI, following the UI language. */
@@ -286,8 +288,8 @@ function freshTempDir() {
 }
 
 /** Create MailSpace accounts from a Thunderbird profile. Passwords are not imported. */
-function importThunderbirdAccounts(profilePath) {
-  const drafts = impex.thunderbirdAccounts(fs.readFileSync(path.join(profilePath, 'prefs.js'), 'utf8'));
+async function importThunderbirdAccounts(profilePath) {
+  const drafts = await mail.thunderbirdAccounts(profilePath);
   const known = new Set(store.listAccounts().map((a) => `${a.email}|${a.incoming?.host}`.toLowerCase()));
   let added = 0;
   for (const d of drafts) {
@@ -339,14 +341,14 @@ function registerIpc() {
     const before = account.id ? store.listAccounts().find((a) => a.id === account.id) : null;
     const id = store.saveAccount(account);
     // Cached messages of the old mailbox must not appear under a new one.
-    mail.accountChanged(before, store.listAccounts().find((a) => a.id === id));
+    await mail.accountChanged(before, store.listAccounts().find((a) => a.id === id));
     await mail.disconnect(id);
     watcher.restart(id);
     return id;
   });
   handle('accounts:delete', async (id) => {
     await mail.disconnect(id);
-    mail.purgeLocal(id);
+    await mail.purgeLocal(id);
     store.deleteAccount(id);
     watcher.sync();
   });
@@ -370,7 +372,7 @@ function registerIpc() {
     }
     return { secret: JSON.stringify({ refreshToken: tokens.refreshToken }), email: tokens.email };
   });
-  handle('accounts:thunderbirdProfiles', () => impex.findThunderbirdProfiles());
+  handle('accounts:thunderbirdProfiles', () => mail.thunderbirdProfiles());
   handle('accounts:importThunderbird', async (profilePath) => {
     let p = profilePath;
     if (!p) {
@@ -379,7 +381,7 @@ function registerIpc() {
       p = filePaths[0];
     }
     if (!fs.existsSync(path.join(p, 'prefs.js'))) throw Object.assign(new Error('No Thunderbird profile'), { code: 'NO_PROFILE' });
-    const added = importThunderbirdAccounts(p);
+    const added = await importThunderbirdAccounts(p);
     watcher.sync();
     return added;
   });
@@ -645,6 +647,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('will-quit', () => {
     watcher.stopAll();
+    // End the background processes (accounts, cache, search, import/export).
+    host.stopAll();
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 }

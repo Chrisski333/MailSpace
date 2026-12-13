@@ -136,6 +136,8 @@ test('Microsoft Graph backend', async (t) => {
   });
   const m = await mail.getMessage('ms', 'IN', 'M1');
   assert.strictEqual(m.subject, 'Hi 1');
+  // Marking as read runs in the background (in the account's process).
+  for (let i = 0; i < 100 && !calls.some((c) => c.key === 'PATCH /v1.0/me/messages/M1'); i++) await new Promise((r) => setTimeout(r, 10));
   assert.deepStrictEqual(JSON.parse(calls.find((c) => c.key === 'PATCH /v1.0/me/messages/M1').init.body), { isRead: true });
   assert.strictEqual(await mail.moveMessage('ms', 'IN', 'M1', 'P'), 'M1b');
 

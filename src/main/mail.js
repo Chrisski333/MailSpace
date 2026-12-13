@@ -13,6 +13,14 @@
  * MIME, trash handling, drafts, spam, folder helpers, import/export,
  * helpful error messages and the local cache (cache.js) that makes the
  * start fast, keeps messages readable offline and powers full-text search.
+ *
+ * Since 2.2.0 the work itself runs in background processes (see
+ * workers/host.js): every account has its own process for its
+ * connections, requests and downloads; the cache, the search and
+ * import/export have one process each. This module stays in the main
+ * process, decides what to do and talks to those processes. The backends
+ * are reached through a small stand-in object per account (backendFor),
+ * so the logic below reads as before.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,30 +28,24 @@ const MailComposer = require('nodemailer/lib/mail-composer');
 const { EventEmitter } = require('node:events');
 const { simpleParser } = require('mailparser');
 const store = require('./store');
-const cache = require('./cache');
 const oauth = require('./oauth');
-const impex = require('./impex');
+const host = require('./workers/host');
+const { backendName, META } = require('./backends/names');
+const { DEFAULT_PAGE_SIZE, PAGE_SIZES } = require('./backends/paging');
 const { senderCheck } = require('./authresults');
 
-const BACKENDS = {
-  imap: require('./backends/imap'),
-  pop3: require('./backends/local'),
-  graph: require('./backends/graph'),
-  gmail: require('./backends/gmail')
-};
-
-const PAGE_SIZE = 50;
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 /** Name of the folder that holds snoozed messages until they return. */
 const SNOOZE_FOLDER = 'Snoozed';
 
-/** Backend name of an account: the API it uses, else its protocol. */
-function backendName(account) {
-  return account.api === 'graph' || account.api === 'gmail' ? account.api : (account.protocol === 'pop3' ? 'pop3' : 'imap');
+/**
+ * Messages per page of an account's lists (account dialog: 25, 50, 100,
+ * 200 or 'all'); the default for accounts created before 2.2.0.
+ */
+function pageSizeOf(account) {
+  return PAGE_SIZES.includes(account?.pageSize) ? account.pageSize : PAGE_SIZE;
 }
-
-/** Messages larger than this are not downloaded in the background. */
-const PREFETCH_MAX = 10 * 1024 * 1024;
 
 /**
  * Events for the main process: 'offline' (accountId, isOffline) when an
@@ -51,10 +53,35 @@ const PREFETCH_MAX = 10 * 1024 * 1024;
  */
 const events = new EventEmitter();
 
+// What the account processes may ask the main process: OAuth access
+// tokens (refresh tokens and secrets never leave the main process).
+host.setMainHandlers({
+  token: (accountId) => oauth.getAccessToken(store.getAccount(accountId)),
+  invalidate: (accountId) => { oauth.invalidate(accountId); return true; }
+});
+
+/** Backend methods, carried out in the account's own process. */
+const BACKEND_METHODS = ['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'moveMessage', 'expunge', 'append',
+  'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'test', 'close'];
+
+/**
+ * Stand-in for an account's backend: every method is sent to the
+ * account's process (workers/account-service.js) together with the
+ * account's current settings.
+ */
+function backendFor(account) {
+  const kind = backendName(account);
+  const backend = { ...META[kind] };
+  for (const m of BACKEND_METHODS) {
+    backend[m] = (acc, ...args) => host.account(account.id).call('backend', m, acc, ...args);
+  }
+  return backend;
+}
+
 /** Load an account (with secret) and its backend. */
 function open(accountId) {
   const account = store.getAccount(accountId);
-  return { account, backend: BACKENDS[backendName(account)] };
+  return { account, backend: backendFor(account) };
 }
 
 /**
@@ -110,9 +137,12 @@ function cacheOn(account) {
   return store.getSettings().offlineCache !== false && backendName(account) !== 'pop3';
 }
 
-/** Run a cache operation; a broken cache must never break mail access. */
-function safe(fn, fallback = null) {
-  try { return fn(); } catch { return fallback; }
+/**
+ * Call the cache process (workers/cache-service.js). A broken cache must
+ * never break mail access, so failures give `fallback`.
+ */
+function cached(method, args, fallback = null) {
+  return host.cache().call(method, ...args).then((v) => v ?? fallback, () => fallback);
 }
 
 /** Errors that mean "no connection" (as opposed to a refused login etc.). */
@@ -137,31 +167,20 @@ function offlineError() {
   return Object.assign(new Error('No connection - this message is not available offline.'), { code: 'OFFLINE', explained: true });
 }
 
-/** Parse a message source and store it (with its text) in the cache. */
-async function storeRaw(accountId, folder, uid, raw) {
-  const parsed = await simpleParser(raw).catch(() => null);
-  if (parsed) safe(() => cache.saveRaw(accountId, folder, uid, raw, parsed));
+/** Store a message source in the cache (parsed and indexed by the cache process). */
+function storeRaw(accountId, folder, uid, raw) {
+  return cached('storeRaw', [accountId, folder, uid, raw], false);
 }
 
 /**
  * Download the sources of listed messages in the background, so they can
- * be read offline and searched in full. One queue per account; messages
- * already cached or very large ones are skipped.
+ * be read offline and searched in full. The account's process does it
+ * (one queue per account; cached and very large messages are skipped) and
+ * hands the sources directly to the cache process.
  */
-const prefetchQueues = new Map();
-function prefetch(account, backend, folder, messages) {
-  if (store.getSettings().offlineDownload === false) return;
-  const wanted = messages.filter((m) => !m.size || m.size <= PREFETCH_MAX).map((m) => m.uid);
-  if (!wanted.length) return;
-  const run = async () => {
-    const missing = safe(() => cache.missingRaw(account.id, folder, wanted), []);
-    if (!missing.length) return;
-    const save = (uid, raw) => storeRaw(account.id, folder, uid, raw);
-    if (backend.rawMany) await backend.rawMany(account, folder, missing, save);
-    else for (const uid of missing) await save(uid, await backend.rawMessage(account, folder, uid));
-  };
-  const chain = (prefetchQueues.get(account.id) || Promise.resolve()).then(run).catch(() => {});
-  prefetchQueues.set(account.id, chain);
+function prefetch(account, folder, messages) {
+  if (store.getSettings().offlineDownload === false || !messages.length) return null;
+  return host.account(account.id).call('prefetch', account, folder, messages).catch(() => {});
 }
 
 /** Minimum time between two background syncs of all folders of an account. */
@@ -174,42 +193,50 @@ const lastSync = new Map();
  * background queue of the account, at most every SYNC_INTERVAL. Gmail's
  * "All Mail" is skipped (it repeats all other folders).
  */
-function syncFolders(account, backend, folders) {
-  if (store.getSettings().offlineDownload === false) return;
-  if (Date.now() - (lastSync.get(account.id) || 0) < SYNC_INTERVAL) return;
+function syncFolders(account, folders) {
+  if (store.getSettings().offlineDownload === false) return null;
+  if (Date.now() - (lastSync.get(account.id) || 0) < SYNC_INTERVAL) return null;
   lastSync.set(account.id, Date.now());
-  const run = async () => {
-    for (const f of folders) {
-      if (f.role === 'all') continue;
-      try {
-        const res = await backend.listMessages(account, f.path, 0, '');
-        safe(() => cache.saveList(account.id, f.path, 0, res));
-        prefetch(account, backend, f.path, res.messages);
-      } catch (err) {
-        if (isOffline(err)) return; // try again with the next sync
-      }
-    }
-  };
-  const chain = (prefetchQueues.get(account.id) || Promise.resolve()).then(run).catch(() => {});
-  prefetchQueues.set(account.id, chain);
+  return host.account(account.id).call('syncFolders', account, folders).catch(() => {});
+}
+
+/**
+ * Background steps started here that have not reached the account's
+ * process yet (storing a list, then asking for the downloads).
+ */
+const starting = new Map();
+function background(accountId, promise) {
+  if (!starting.has(accountId)) starting.set(accountId, new Set());
+  const set = starting.get(accountId);
+  const p = promise.catch(() => {}).finally(() => set.delete(p));
+  set.add(p);
 }
 
 /** Wait until the background downloads of an account are done (tests). */
-function prefetchDone(accountId) {
-  return prefetchQueues.get(accountId) || Promise.resolve();
+async function prefetchDone(accountId) {
+  while (starting.get(accountId)?.size) await Promise.all([...starting.get(accountId)]);
+  await host.account(accountId).call('idle').catch(() => {});
 }
 
 /** Cached folder list of an account (instant start), or null. */
-function cachedFolders(accountId) {
+async function cachedFolders(accountId) {
   const account = store.getAccount(accountId);
-  return cacheOn(account) ? safe(() => cache.getFolders(accountId)) : null;
+  return cacheOn(account) ? cached('getFolders', [accountId]) : null;
 }
 
+/** Number for the cache's LIMIT: -1 means no limit ("all"). */
+const limitOf = (size) => (size === 'all' ? -1 : size);
+
 /** Cached first page of a folder (instant start), or null. */
-function cachedList(accountId, folder) {
+async function cachedList(accountId, folder) {
   const account = store.getAccount(accountId);
-  if (!cacheOn(account) || !safe(() => cache.hasList(accountId, folder), false)) return null;
-  return safe(() => cache.getList(accountId, folder, 0, PAGE_SIZE));
+  if (!cacheOn(account)) return null;
+  return cached('getList', [accountId, folder, 0, limitOf(pageSizeOf(account))]);
+}
+
+/** Full-text search in the cache, in the search process (workers/search-service.js). */
+function searchCache(accountIds, query, opts) {
+  return host.search().call('search', accountIds, query, opts).catch(() => []);
 }
 
 /**
@@ -217,13 +244,15 @@ function cachedList(accountId, folder) {
  * POP3 accounts are searched in their local store instead.
  */
 async function searchAll(accountIds, query) {
-  const ids = accountIds.filter((id) => safe(() => !!store.getAccount(id), false));
-  const accounts = ids.map((id) => store.getAccount(id));
-  const results = safe(() => cache.search(accounts.filter(cacheOn).map((a) => a.id), query), []);
+  const accounts = [];
+  for (const id of accountIds) {
+    try { accounts.push(store.getAccount(id)); } catch { /* removed meanwhile */ }
+  }
+  const results = await searchCache(accounts.filter(cacheOn).map((a) => a.id), query);
   for (const account of accounts.filter((a) => backendName(a) === 'pop3')) {
-    const backend = BACKENDS.pop3;
+    const backend = backendFor(account);
     for (const f of await backend.listFolders(account)) {
-      const res = await backend.listMessages(account, f.path, 0, query).catch(() => ({ messages: [] }));
+      const res = await backend.listMessages(account, f.path, 0, query, { pageSize: 'all' }).catch(() => ({ messages: [] }));
       results.push(...res.messages.map((m) => ({ ...m, accountId: account.id, folder: f.path })));
     }
   }
@@ -233,12 +262,16 @@ async function searchAll(accountIds, query) {
 
 /** Size of the cache and number of messages in it (settings dialog). */
 function cacheStats() {
-  return safe(() => cache.stats(), { messages: 0, offline: 0, bytes: 0 });
+  return cached('stats', [], { messages: 0, offline: 0, bytes: 0 });
 }
 
-/** Delete the whole cache. */
-function clearCache() {
-  cache.clear();
+/**
+ * Delete the whole cache. The search process closes its connection first:
+ * Windows cannot delete a database file that is still open.
+ */
+async function clearCache() {
+  await host.search().call('close').catch(() => {});
+  await host.cache().call('clear');
 }
 
 /**
@@ -257,7 +290,8 @@ const FOLDERS_FRESH = 10 * 60 * 1000;
 function accountChanged(before, after) {
   const id = (a) => [a?.email, a?.incoming?.host, a?.username, a?.api, a?.protocol].join('|').toLowerCase();
   knownFolders.delete(after.id);
-  if (before && id(before) !== id(after)) safe(() => cache.purge(after.id));
+  if (before && id(before) !== id(after)) return cached('purge', [after.id]);
+  return Promise.resolve();
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,7 +308,7 @@ async function listFolders(accountId) {
   try {
     folders = await backend.listFolders(account);
   } catch (err) {
-    const saved = cacheOn(account) && isOffline(err) ? safe(() => cache.getFolders(accountId)) : null;
+    const saved = cacheOn(account) && isOffline(err) ? await cached('getFolders', [accountId]) : null;
     if (!saved) throw err;
     setOffline(accountId, true);
     return saved;
@@ -285,9 +319,10 @@ async function listFolders(accountId) {
   }
   knownFolders.set(accountId, { at: Date.now(), folders });
   if (cacheOn(account)) {
-    safe(() => cache.saveFolders(accountId, folders));
-    safe(() => cache.pruneFolders(accountId, folders.map((f) => f.path)));
-    syncFolders(account, backend, folders);
+    // In the background: the folder list is shown without waiting for the cache.
+    background(accountId, cached('saveFolders', [accountId, folders])
+      .then(() => cached('pruneFolders', [accountId, folders.map((f) => f.path)]))
+      .then(() => syncFolders(account, folders)));
   }
   return folders;
 }
@@ -303,36 +338,41 @@ async function listFolders(accountId) {
  * @param {string} folder folder path (or id)
  * @param {number} page 0-based page number
  * @param {string} [query] optional search text (subject/from/body)
+ * The number of messages per page is the account's choice (pageSizeOf).
  */
 async function listMessages(accountId, folder, page = 0, query = '') {
   const { account, backend } = open(accountId);
   const useCache = cacheOn(account);
+  const pageSize = pageSizeOf(account);
   let res;
   try {
-    res = await backend.listMessages(account, folder, page, query);
+    res = await backend.listMessages(account, folder, page, query, { pageSize });
   } catch (err) {
     if (!useCache || !isOffline(err)) throw err;
     setOffline(accountId, true);
     if (query) {
-      const found = page === 0 ? safe(() => cache.search([accountId], query, { folder }), []) : [];
+      const found = page === 0 ? await searchCache([accountId], query, { folder }) : [];
       return { total: found.length, messages: found, offline: true };
     }
-    return { ...safe(() => cache.getList(accountId, folder, page, PAGE_SIZE), { total: 0, messages: [] }), offline: true };
+    const empty = { total: 0, messages: [] };
+    const saved = page > 0 && pageSize === 'all' ? empty : await cached('getList', [accountId, folder, page, limitOf(pageSize)], empty);
+    return { ...saved, offline: true };
   }
   setOffline(accountId, false);
   if (!useCache) return res;
   if (query) {
     if (page === 0) {
       const known = new Set(res.messages.map((m) => String(m.uid)));
-      const extra = safe(() => cache.search([accountId], query, { folder }), []).filter((m) => !known.has(String(m.uid)));
+      const extra = (await searchCache([accountId], query, { folder })).filter((m) => !known.has(String(m.uid)));
       if (extra.length) {
         res.messages = res.messages.concat(extra).sort((a, b) => b.date.localeCompare(a.date));
         res.total += extra.length;
       }
     }
   } else {
-    safe(() => cache.saveList(accountId, folder, page, res));
-    if (page === 0) prefetch(account, backend, folder, res.messages);
+    // Stored first, so the downloads find the messages in the cache.
+    background(accountId, cached('saveList', [accountId, folder, page, res])
+      .then(() => { if (page === 0) return prefetch(account, folder, res.messages); return null; }));
   }
   return res;
 }
@@ -342,7 +382,7 @@ async function rawMessage(accountId, folder, uid) {
   const { account, backend } = open(accountId);
   const useCache = cacheOn(account);
   if (useCache) {
-    const hit = safe(() => cache.getRaw(accountId, folder, uid));
+    const hit = await cached('getRaw', [accountId, folder, uid]);
     if (hit) return hit;
   }
   let raw;
@@ -416,7 +456,7 @@ async function extractAttachments(accountId, folder, uid, dir) {
 async function setFlags(accountId, folder, uid, flags) {
   const { account, backend } = open(accountId);
   await backend.setFlags(account, folder, uid, flags);
-  safe(() => cache.setFlags(accountId, folder, uid, flags));
+  await cached('setFlags', [accountId, folder, uid, flags]);
 }
 
 /**
@@ -427,14 +467,14 @@ async function moveMessage(accountId, folder, uid, target) {
   const { account, backend } = open(accountId);
   if (folder === target) return uid;
   const newUid = await backend.moveMessage(account, folder, uid, target);
-  safe(() => cache.moveMessage(accountId, folder, uid, target, newUid ?? null));
+  await cached('moveMessage', [accountId, folder, uid, target, newUid ?? null]);
   return newUid;
 }
 
 /** Delete permanently (also from the cache). */
 async function expungeMessage(account, backend, folder, uid) {
   await backend.expunge(account, folder, uid);
-  safe(() => cache.removeMessage(account.id, folder, uid));
+  await cached('removeMessage', [account.id, folder, uid]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -590,7 +630,7 @@ async function createFolder(accountId, parent, name) {
 async function renameFolder(accountId, folder, name) {
   const { account, backend } = open(accountId);
   const target = await backend.renameFolder(account, folder, name);
-  safe(() => cache.removeFolder(accountId, folder));
+  await cached('removeFolder', [accountId, folder]);
   knownFolders.delete(accountId);
   return target;
 }
@@ -598,7 +638,7 @@ async function renameFolder(accountId, folder, name) {
 async function deleteFolder(accountId, folder) {
   const { account, backend } = open(accountId);
   await backend.deleteFolder(account, folder);
-  safe(() => cache.removeFolder(accountId, folder));
+  await cached('removeFolder', [accountId, folder]);
   knownFolders.delete(accountId);
 }
 
@@ -613,43 +653,66 @@ async function ensureFolder(accountId, name) {
 /* ------------------------------------------------------------------ */
 
 /**
- * Export a folder into an mbox file.
+ * Export a folder into an mbox file. The messages come from the account's
+ * process (or the cache); the file is written by the import/export process.
  * @param {(done:number, total:number) => void} [progress]
  * @returns {Promise<number>} number of exported messages
  */
 async function exportFolder(accountId, folder, file, progress = () => {}) {
-  const out = fs.openSync(file, 'w', 0o600);
+  const impex = host.impex();
+  const handle = await impex.call('exportOpen', file);
   let count = 0;
   try {
     for (let page = 0; ; page++) {
       const { total, messages } = await listMessages(accountId, folder, page);
       for (const m of messages) {
         const raw = await rawMessage(accountId, folder, m.uid);
-        fs.writeSync(out, impex.toMboxEntry(raw, { from: m.from?.address, date: m.date }));
+        await impex.call('exportWrite', handle, [{ raw, from: m.from?.address, date: m.date }]);
         progress(++count, total);
       }
-      if (messages.length < PAGE_SIZE || count >= total) break;
+      if (!messages.length || count >= total) break;
     }
   } finally {
-    fs.closeSync(out);
+    await impex.call('exportClose', handle).catch(() => {});
   }
   return count;
 }
 
 /**
  * Import messages from files or folders (.eml, .emlx, mbox, Apple Mail
- * export folders) into a folder of an account.
+ * export folders) into a folder of an account. The import/export process
+ * reads the files; the messages are handed over in small portions and
+ * uploaded by the account's process.
  * @returns {Promise<number>} number of imported messages
  */
 async function importFiles(accountId, folder, files, progress = () => {}) {
   const { account, backend } = open(accountId);
-  const raws = files.flatMap((f) => impex.readImport(f));
+  const impex = host.impex();
+  const { handle, count: total } = await impex.call('importOpen', files);
   let count = 0;
-  for (const raw of raws) {
-    await backend.append(account, folder, raw, { seen: true });
-    progress(++count, raws.length);
+  try {
+    for (;;) {
+      const raws = await impex.call('importNext', handle);
+      if (!raws.length) break;
+      for (const raw of raws) {
+        await backend.append(account, folder, raw, { seen: true });
+        progress(++count, total);
+      }
+    }
+  } finally {
+    await impex.call('importClose', handle).catch(() => {});
   }
   return count;
+}
+
+/** Thunderbird profile folders on this computer (read by the import/export process). */
+function thunderbirdProfiles() {
+  return host.impex().call('thunderbirdProfiles');
+}
+
+/** Account settings found in a Thunderbird profile (no passwords). */
+function thunderbirdAccounts(profilePath) {
+  return host.impex().call('thunderbirdAccounts', profilePath);
 }
 
 /* ------------------------------------------------------------------ */
@@ -668,15 +731,23 @@ async function testAccount(accountId) {
   return true;
 }
 
-/** Close the connections of an account (e.g. after editing it). */
+/**
+ * Close the connections of an account (e.g. after editing it). A process
+ * that is not running has no connections - none is started for this.
+ */
 async function disconnect(accountId) {
-  await Promise.all(Object.values(BACKENDS).map((b) => b.close(accountId).catch(() => {})));
+  const worker = host.account(accountId);
+  if (worker.running) await worker.call('closeAll', accountId).catch(() => {});
 }
 
-/** Remove the local data of an account (POP3 store and message cache). */
-function purgeLocal(accountId) {
-  BACKENDS.pop3.purge(accountId);
-  safe(() => cache.purge(accountId));
+/**
+ * Remove the local data of an account (POP3 store and message cache) and
+ * end its process (the account was removed).
+ */
+async function purgeLocal(accountId) {
+  await host.account(accountId).call('purgeLocal', accountId).catch(() => {});
+  host.stopAccount(accountId);
+  await cached('purge', [accountId]);
 }
 
 /**
@@ -715,6 +786,7 @@ const api = {
 for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 
 module.exports = {
-  ...api, disconnect, purgeLocal, explain, backendName, isOffline, PAGE_SIZE, SNOOZE_FOLDER,
-  events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone
+  ...api, disconnect, purgeLocal, explain, backendName, isOffline, PAGE_SIZE, SNOOZE_FOLDER, pageSizeOf,
+  events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
+  thunderbirdProfiles, thunderbirdAccounts
 };
