@@ -11,11 +11,10 @@
  * Folder "paths" are Graph folder ids, message "uids" are Graph message ids.
  */
 const oauth = require('../oauth');
+const { timedFetch } = require('./http');
 
 const BASE = 'https://graph.microsoft.com/v1.0/me';
 const PAGE_SIZE = 50;
-/** Longest time an API request may take (large messages included). */
-const REQUEST_TIMEOUT = 120 * 1000;
 const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments';
 
 /** Well-known folder names of Graph and the roles the UI uses. */
@@ -32,8 +31,8 @@ async function call(account, method, url, { json, mime, binary } = {}, attempt =
   let body;
   if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
   if (mime !== undefined) { headers['Content-Type'] = 'text/plain'; body = Buffer.from(mime).toString('base64'); }
-  // A request that gets no answer must not hang forever (see mail.js isOffline).
-  const res = await fetch(url.startsWith('http') ? url : BASE + url, { method, headers, body, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
+  // Time limits for hanging connections, never for slow ones (see http.js).
+  const res = await timedFetch(url.startsWith('http') ? url : BASE + url, { method, headers, body });
   if (res.status === 401 && attempt === 0) {
     oauth.invalidate(account.id);
     return call(account, method, url, { json, mime, binary }, 1);

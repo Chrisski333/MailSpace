@@ -109,3 +109,28 @@ test('message bodies: a fresh sandboxed iframe for every message, no process of 
     assert.ok(/sandbox="/.test(tag) && !/allow-scripts|allow-same-origin/.test(tag), f);
   }
 });
+
+test('API requests: slow transfers complete, only stalled ones are given up', async () => {
+  const http = require('node:http');
+  const { timedFetch } = require('../src/main/backends/http');
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    if (req.url === '/slow') {
+      // 8 pieces, one every 100 ms: 0.8 s in all, longer than the idle limit.
+      let n = 0;
+      const t = setInterval(() => { res.write(`part${n} `); if (++n === 8) { clearInterval(t); res.end(); } }, 100);
+    } else {
+      res.write('start '); // then nothing more: a stalled connection
+    }
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const slow = await timedFetch(`${base}/slow`, {}, { answer: 1000, idle: 400 });
+    assert.strictEqual((await slow.text()).trim().split(' ').length, 8);
+    await assert.rejects(timedFetch(`${base}/stalled`, {}, { answer: 1000, idle: 300 }), (err) => err.name === 'TimeoutError');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

@@ -234,7 +234,7 @@
    *
    * Chromium runs sandboxed iframes in a process of their own. When the
    * reading pane was hidden (after a message was deleted or moved, nothing
-   * is selected for a moment) and is shown again, macOS could no longer
+   * is selected for a moment) and is shown again, macOS and Windows could no longer
    * paint the content of that iframe: subject and sender appeared, the text
    * stayed blank - for every following message, until a restart. A new
    * iframe element gets a new frame and is drawn afresh every time.

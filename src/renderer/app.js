@@ -607,10 +607,12 @@ async function cachedPage() {
 }
 
 /** Show a page of messages (see loadMessages). */
-function showPage(res, append) {
-  // Messages removed here meanwhile stay removed (see removedKeys).
-  const gone = res.messages.filter(wasRemoved).length;
-  const fresh = gone ? res.messages.filter((m) => !wasRemoved(m)) : res.messages;
+function showPage(res, append, requestedAt = -Infinity) {
+  // Messages removed after this list was requested stay removed (see
+  // removedKeys); the others exist on the server, whatever happened before.
+  const fresh = res.messages.filter((m) => !wasRemoved(m, requestedAt));
+  const gone = res.messages.length - fresh.length;
+  for (const m of fresh) removedKeys.delete(msgKey(m));
   // Search results of the local index may repeat on later server pages.
   const known = append ? new Set(state.messages.map(msgKey)) : null;
   state.messages = append ? state.messages.concat(fresh.filter((m) => !known.has(msgKey(m)))) : fresh;
@@ -635,15 +637,17 @@ async function loadMessages(append = false, quiet = false) {
   renderOfflineNote();
   if (!append) {
     state.page = 0;
+    const cachedAt = Date.now();
     const early = !quiet && !state.query ? await cachedPage() : null;
-    if (early && state.current === current) showPage(early, false);
+    if (early && state.current === current) showPage(early, false, cachedAt);
     else if (!quiet) $('#message-list').innerHTML = `<li class="muted">${esc(t('loading'))}</li>`;
   }
+  const requestedAt = Date.now();
   const res = await guard(() => fetchPage(state.page));
   // The user may have opened another mailbox in the meantime.
   if (state.current !== current) return;
   if (!res) { if (!quiet && !state.messages.length) $('#message-list').innerHTML = ''; return; }
-  showPage(res, append);
+  showPage(res, append, requestedAt);
   if (append) return;
   // POP3 accounts download new mail while listing; refresh their (local,
   // therefore cheap) folder counts so the sidebar badges are up to date.
@@ -666,20 +670,25 @@ function renderOfflineNote() {
 const msgKey = (m) => `${m.accountId}|${m.folder}|${m.uid}`;
 
 /**
- * Messages deleted or moved away in this window, with the time. A list
- * that was requested before the server had carried out the change (the
- * automatic refresh, push, a slow page) still contains them - with their
- * old identity, which no longer exists on the server (Outlook gives a
- * moved message a new id). Such answers must not bring them back.
+ * Messages deleted or moved away in this window, with the time the server
+ * had carried out the change. A list that was requested BEFORE that time
+ * (the automatic refresh, push, a slow page) may still contain them - with
+ * their old identity, which no longer exists on the server (Outlook gives
+ * a moved message a new id). Such answers must not bring them back.
+ * A list requested afterwards shows the server's real state and is taken
+ * as it is - also when a message came back under the same identity (e.g.
+ * "Not spam" in a POP3 account, whose messages keep their number).
  */
 const removedKeys = new Map();
-const REMOVED_TTL = 5 * 60 * 1000;
+const REMOVED_MAX = 2000;
 function rememberRemoved(list) {
   const now = Date.now();
-  for (const m of list) removedKeys.set(msgKey(m), now);
-  for (const [k, at] of removedKeys) if (now - at > REMOVED_TTL) removedKeys.delete(k);
+  for (const m of list) { removedKeys.delete(msgKey(m)); removedKeys.set(msgKey(m), now); }
+  // Oldest entries first (insertion order): keep the map small.
+  for (const k of removedKeys.keys()) { if (removedKeys.size <= REMOVED_MAX) break; removedKeys.delete(k); }
 }
-const wasRemoved = (m) => removedKeys.has(msgKey(m)) && Date.now() - removedKeys.get(msgKey(m)) <= REMOVED_TTL;
+/** Was the message removed after `since` (time a list was requested)? Without `since`: removed at all. */
+const wasRemoved = (m, since = -Infinity) => (removedKeys.get(msgKey(m)) ?? -Infinity) > since;
 const sameMsg = (a, b) => a && b && msgKey(a) === msgKey(b);
 
 /** Is the conversation view switched on? */

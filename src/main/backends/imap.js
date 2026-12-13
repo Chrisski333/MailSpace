@@ -55,8 +55,11 @@ async function createClient(account, extra = {}) {
 
 /** A pooled connection unused for longer than this is checked before use. */
 const IDLE_CHECK = 30 * 1000;
-/** How long the check (NOOP) may take before the connection counts as dead. */
-const CHECK_TIMEOUT = 15 * 1000;
+/**
+ * How long the check (NOOP) may take before the connection counts as dead.
+ * Generous: on a slow or mobile connection a NOOP can take several seconds.
+ */
+const CHECK_TIMEOUT = 30 * 1000;
 
 /** Reject when a promise takes longer than `ms`. */
 function withTimeout(promise, ms) {
@@ -106,18 +109,27 @@ async function connection(account) {
   return client;
 }
 
-/** Longest wait for a mailbox lock before the connection counts as stuck. */
-const LOCK_TIMEOUT = 30 * 1000;
-
 /** Drop a connection from the pool and close it (its pending commands fail). */
 function drop(accountId, client) {
   if (pool.get(accountId) === client) pool.delete(accountId);
   try { client.close(); } catch { /* already closed */ }
 }
 
-/** Longest time a command may take; downloads get DOWNLOAD_TIMEOUT. */
-const COMMAND_TIMEOUT = 30 * 1000;
-const DOWNLOAD_TIMEOUT = 120 * 1000;
+/*
+ * Time limits. They only catch connections that hang (no answer at all) -
+ * they must never cut off work that is merely slow (bad mobile connection,
+ * large mailbox, big attachment):
+ *  - COMMAND_TIMEOUT: a normal command (list, flags, move, delete, ...).
+ *  - SEARCH_TIMEOUT: a full-text search, which the server may need long for.
+ *  - IDLE_TIMEOUT: a download is cancelled only when NO data arrived for
+ *    this long; there is no limit for the whole download.
+ *  - Uploads (APPEND) get a limit that grows with the size of the message
+ *    (UPLOAD_MIN_RATE bytes per second, at least COMMAND_TIMEOUT).
+ */
+const COMMAND_TIMEOUT = 60 * 1000;
+const SEARCH_TIMEOUT = 180 * 1000;
+const IDLE_TIMEOUT = 60 * 1000;
+const UPLOAD_MIN_RATE = 10 * 1024;
 
 /**
  * Run a reading operation; when its connection hung (ETIMEDOUT) or was
@@ -149,32 +161,30 @@ async function limited(account, client, promise, timeout = COMMAND_TIMEOUT) {
 /**
  * Run `fn` with the given mailbox selected (and locked against other calls).
  *
- * When a command hangs (the server or the network stopped answering), it
- * keeps the mailbox lock, and every later call - e.g. opening the next
- * message after a deletion - would wait for it forever: mail could only be
- * read again after a restart. So both are limited in time:
- *  - the command itself (COMMAND_TIMEOUT, downloads DOWNLOAD_TIMEOUT): the
- *    connection is replaced and the call fails with ETIMEDOUT (mail.js
- *    then uses the local cache);
- *  - waiting for the lock (LOCK_TIMEOUT): the connection is replaced and the
- *    call is tried once more on a new one.
+ * A command that hangs (the server or the network stopped answering) would
+ * keep the mailbox lock forever. So the command is limited in time
+ * (`timeout`, 0 = the caller watches it itself, see rawMessage): the
+ * connection is then replaced and the call fails with ETIMEDOUT (mail.js
+ * uses the local cache, reads are tried once more).
+ *
+ * Waiting for the lock has no limit of its own: the holder is limited
+ * itself, and when its connection is dropped ImapFlow rejects every waiting
+ * lock request ("NoConnection"). A slow but working command of another
+ * call is therefore never cut off just because this one waits. The waiting
+ * call was never sent, so it is safely tried again on a new connection.
  * @param {{timeout?: number, retry?: boolean}} [opts]
  */
 async function withBox(account, folder, fn, { timeout = COMMAND_TIMEOUT, retry = true } = {}) {
   const client = await connection(account);
-  const pending = client.getMailboxLock(folder);
   let lock;
   try {
-    lock = await withTimeout(pending, LOCK_TIMEOUT);
+    lock = await client.getMailboxLock(folder);
   } catch (err) {
-    // A lock granted after the timeout must not stay held.
-    pending.then((l) => l.release()).catch(() => {});
-    drop(account.id, client);
-    if (retry && err.code === 'ETIMEDOUT') return withBox(account, folder, fn, { timeout, retry: false });
+    if (retry && err.code === 'NoConnection') return withBox(account, folder, fn, { timeout, retry: false });
     throw err;
   }
   try {
-    return await withTimeout(fn(client), timeout);
+    return await (timeout ? withTimeout(fn(client), timeout) : fn(client));
   } catch (err) {
     if (err.code === 'ETIMEDOUT') drop(account.id, client);
     throw err;
@@ -244,7 +254,7 @@ async function listMessages(account, folder, page = 0, query = '') {
     // UIDVALIDITY: uids are only valid together with it (see cache.js).
     const validity = client.mailbox?.uidValidity != null ? String(client.mailbox.uidValidity) : null;
     return { total: uids.length, messages, validity };
-  }));
+  }, { timeout: query ? SEARCH_TIMEOUT : COMMAND_TIMEOUT }));
 }
 
 /**
@@ -272,20 +282,36 @@ async function rawMany(account, folder, uids, onMessage) {
 }
 
 /**
- * Download a message. The answer must start within COMMAND_TIMEOUT (the
- * whole download may take DOWNLOAD_TIMEOUT); a stuck connection is
- * replaced and the download tried once more on a new one.
+ * Download a message. The server must start answering within
+ * COMMAND_TIMEOUT, and the download is only given up when no data arrived
+ * for IDLE_TIMEOUT - however long the whole download takes on a slow
+ * connection. A stuck connection is replaced and the download tried once
+ * more on a new one.
  */
 async function rawMessage(account, folder, uid) {
   return readRetry(() => withBox(account, folder, async (client) => {
-    const { content } = await withTimeout(client.download(String(uid), undefined, { uid: true }), COMMAND_TIMEOUT);
+    const { content } = await limited(account, client, client.download(String(uid), undefined, { uid: true }), COMMAND_TIMEOUT);
     // ImapFlow answers an unknown uid (message deleted or moved meanwhile)
     // with an empty result instead of an error.
     if (!content) throw Object.assign(new Error('Message not found'), { code: 'NOT_FOUND', explained: true });
     const chunks = [];
-    for await (const c of content) chunks.push(c);
+    let timer;
+    // Watchdog: restarted with every piece of data that arrives.
+    const watch = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        drop(account.id, client);
+        content.destroy(Object.assign(new Error('Connection timed out'), { code: 'ETIMEDOUT' }));
+      }, IDLE_TIMEOUT);
+    };
+    try {
+      watch();
+      for await (const c of content) { chunks.push(c); watch(); }
+    } finally {
+      clearTimeout(timer);
+    }
     return Buffer.concat(chunks);
-  }, { timeout: DOWNLOAD_TIMEOUT }));
+  }, { timeout: 0 }));
 }
 
 const FLAG_NAMES = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' };
@@ -334,7 +360,8 @@ async function append(account, folder, raw, flags = {}) {
   if (flags.draft) list.push('\\Draft');
   if (flags.flagged) list.push('\\Flagged');
   const client = await connection(account);
-  const res = await limited(account, client, client.append(folder, raw, list, flags.date), DOWNLOAD_TIMEOUT);
+  const timeout = Math.max(COMMAND_TIMEOUT, Math.round((raw.length / UPLOAD_MIN_RATE) * 1000));
+  const res = await limited(account, client, client.append(folder, raw, list, flags.date), timeout);
   return { uid: res?.uid ?? null };
 }
 
