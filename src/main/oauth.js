@@ -480,6 +480,9 @@ const accessTokens = new Map();
 /** Forget a cached access token (e.g. after the server rejected it). */
 function invalidate(accountId) { accessTokens.delete(accountId); }
 
+/** Token refreshes in progress, so that parallel requests share one. */
+const refreshing = new Map();
+
 /**
  * Return a valid access token for an OAuth2 account, refreshing it with the
  * stored refresh token when necessary.
@@ -488,6 +491,14 @@ function invalidate(accountId) { accessTokens.delete(accountId); }
 async function getAccessToken(account) {
   const cached = accessTokens.get(account.id);
   if (cached && cached.expires > Date.now()) return cached.token;
+  if (!refreshing.has(account.id)) {
+    refreshing.set(account.id, refreshAccessToken(account).finally(() => refreshing.delete(account.id)));
+  }
+  return refreshing.get(account.id);
+}
+
+/** Get a new access token with the stored refresh token. */
+async function refreshAccessToken(account) {
   let refreshToken;
   try { ({ refreshToken } = JSON.parse(account.secret || '{}')); } catch { /* stored value is not JSON */ }
   if (!refreshToken) {

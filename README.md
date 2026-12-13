@@ -47,6 +47,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
   spam folder of the account, "Not spam" moves it back to the folder it came from (else to the
   inbox). IMAP servers also get the keywords `$Junk`/`Junk` or `$NotJunk`/`NonJunk`, so server-side
   spam filters can learn from them
+- **Account colours**: give every account its own colour (account settings → Colour). The folder
+  icons of the account and its name in unified inboxes and search results use that colour; the
+  selected folder keeps white icons.
 - **Collapsible sidebar** like Thunderbird: the arrow (or a click on the name) collapses the folder
   list of an account, folders with subfolders have their own arrow; collapsed entries show their
   unread messages and are remembered

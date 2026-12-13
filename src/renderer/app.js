@@ -79,6 +79,19 @@ const fmtSize = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math
 const accountLabel = (acc) => acc?.label || acc?.email || '';
 const accountById = (id) => state.accounts.find((a) => a.id === id);
 
+/**
+ * Colours an account can have (folder icons in the sidebar, account name
+ * in unified inboxes). Mid tones that are readable on light and dark
+ * backgrounds; '' is the default (accent colour).
+ */
+const ACCOUNT_COLORS = [
+  ['', 'colorDefault'], ['#e5484d', 'colorRed'], ['#f76b15', 'colorOrange'], ['#c99a06', 'colorYellow'],
+  ['#30a46c', 'colorGreen'], ['#12a594', 'colorTeal'], ['#0090ff', 'colorBlue'], ['#8e4ec6', 'colorPurple'],
+  ['#d6409f', 'colorPink'], ['#8b8d98', 'colorGray']
+];
+/** Colour of an account, or '' (only values of the palette are used). */
+const accountColor = (acc) => (ACCOUNT_COLORS.some(([c]) => c && c === acc?.color) ? acc.color : '');
+
 /** Show a short notification at the bottom of the window. */
 let toastTimer;
 function toast(msg, isError = false) {
@@ -392,6 +405,8 @@ function renderSidebar() {
     const block = document.createElement('div');
     block.className = 'account-block';
     block.dataset.id = acc.id;
+    // The account's colour for its folder icons (see styles.css).
+    if (accountColor(acc)) block.style.setProperty('--account-color', accountColor(acc));
     const collapsed = collapsedKeys().has(accountKey(acc.id));
     const head = sectionHead(accountLabel(acc), 'edit', t('editAccount'), () => openAccountDialog(acc));
     head.classList.add('drag-handle');
@@ -695,6 +710,10 @@ function renderList() {
     li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
       <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${row.flagged ? icon('flag', 'flag-mark') : ''}</div>
       ${showAccount || showFolder ? `<div class="account-tag">${esc(locationOf(m, showFolder))}</div>` : ''}`;
+    // Account name in the account's colour (set through the DOM: the CSP
+    // allows no inline style attributes).
+    const tag = $('.account-tag', li);
+    if (tag && accountColor(accountById(m.accountId))) tag.style.color = accountColor(accountById(m.accountId));
     li.onclick = (e) => clickRow(row, index, e);
     li.ondblclick = () => openMessageWindow(row.latest);
     li.addEventListener('contextmenu', (e) => rowMenu(e, row, index));
@@ -820,14 +839,20 @@ async function refreshCounts(list) {
 /* Reading pane                                                        */
 /* ------------------------------------------------------------------ */
 
+/** Number of the latest request to open a message (older answers are ignored). */
+let openTicket = 0;
+
 function openMessage(summary) {
-  state.opening = loadAndShow(summary);
+  state.opening = loadAndShow(summary, ++openTicket);
   return state.opening;
 }
 
-async function loadAndShow(summary) {
+async function loadAndShow(summary, ticket) {
   const msg = await guard(() => api.get(summary.accountId, summary.folder, summary.uid));
-  if (!msg) return;
+  // Another message was chosen meanwhile, or this one was deleted: an
+  // answer that arrives late must not replace what is shown now.
+  if (ticket !== openTicket || !msg) return;
+  if (!state.messages.some((m) => sameMsg(m, summary)) && !state.rows.some((r) => r.messages.some((m) => sameMsg(m, summary)))) return;
   if (!summary.seen) { summary.seen = true; changeUnread(summary.accountId, summary.folder, -1); }
   state.selected = { ...msg, summary };
   state.remoteAllowed = state.settings.loadRemoteImages;
@@ -1024,7 +1049,8 @@ async function messageAction(act) {
     default: break;
   }
   // A message opened from the context menu may still be loading.
-  if (state.opening) await state.opening;
+  // (Waits at most a few seconds, so a slow server never blocks the actions.)
+  if (state.opening) await Promise.race([state.opening.catch(() => {}), new Promise((r) => setTimeout(r, 4000))]);
   const list = selectedMessages();
   const m = state.selected;
   if (!list.length) return undefined;
@@ -1302,6 +1328,9 @@ function openAccountDialog(existing) {
       <label class="field">${esc(t('email'))} <input name="email" type="email" placeholder="name@example.com"></label>
       <label class="field">${esc(t('accountName'))} <input name="label" placeholder="${esc(t('accountNamePh'))}"></label>
       <label class="field">${esc(t('senderName'))} <input name="name" placeholder="${esc(t('senderNamePh'))}"></label>
+      <div class="field"><span>${esc(t('accountColor'))}</span><div class="swatches" role="radiogroup" aria-label="${esc(t('accountColor'))}">
+        ${ACCOUNT_COLORS.map(([c, name]) => `<label class="swatch${c ? '' : ' default'}" title="${esc(t(name))}">
+          <input type="radio" name="color" value="${c}" aria-label="${esc(t(name))}"><span></span></label>`).join('')}</div></div>
       <label class="field">${esc(t('group'))} <select name="groupId">
         <option value="">${esc(t('noGroup'))}</option>
         ${groups().map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
@@ -1399,6 +1428,9 @@ function openAccountDialog(existing) {
   if (!existing && activeGroup() !== 'all') f('groupId').value = activeGroup();
   f('provider').value = acc.provider;
   fill(acc.provider, !!existing);
+  // Colour swatches: each shows its colour (set through the DOM, see above).
+  dlg.querySelectorAll('.swatch input').forEach((r) => { if (r.value) r.nextElementSibling.style.background = r.value; });
+  (dlg.querySelector(`.swatch input[value="${accountColor(acc)}"]`) || dlg.querySelector('.swatch input')).checked = true;
   if (existing) {
     f('label').value = acc.label || '';
     f('groupId').value = acc.groupId || '';
@@ -1448,6 +1480,7 @@ function openAccountDialog(existing) {
       protocol: p.protocol,
       oauthProvider: p.oauthProvider,
       label: f('label').value.trim(),
+      color: dlg.querySelector('.swatch input:checked')?.value || '',
       groupId: f('groupId').value || null,
       name: f('name').value.trim(),
       email: f('email').value.trim(),

@@ -16,6 +16,8 @@ const libmime = require('libmime');
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const PAGE_SIZE = 50;
+/** Longest time an API request may take (large messages included). */
+const REQUEST_TIMEOUT = 120 * 1000;
 
 /** System labels shown as folders, with the role the UI uses. */
 const SYSTEM = { INBOX: 'inbox', STARRED: 'flagged', SENT: 'sent', DRAFT: 'drafts', SPAM: 'junk', TRASH: 'trash' };
@@ -25,7 +27,8 @@ async function call(account, method, url, json, attempt = 0) {
   const token = await oauth.getAccessToken(account);
   const headers = { Authorization: `Bearer ${token}` };
   if (json !== undefined) headers['Content-Type'] = 'application/json';
-  const res = await fetch(BASE + url, { method, headers, body: json !== undefined ? JSON.stringify(json) : undefined });
+  // A request that gets no answer must not hang forever (see mail.js isOffline).
+  const res = await fetch(BASE + url, { method, headers, body: json !== undefined ? JSON.stringify(json) : undefined, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
   if (res.status === 401 && attempt === 0) {
     oauth.invalidate(account.id);
     return call(account, method, url, json, 1);

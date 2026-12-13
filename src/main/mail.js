@@ -116,7 +116,7 @@ const OFFLINE_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNR
   'EHOSTUNREACH', 'ENETDOWN', 'EPIPE', 'ESOCKET', 'ETIMEOUT', 'NoConnection', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 function isOffline(err) {
   const code = err?.code || err?.cause?.code;
-  return OFFLINE_CODES.has(code) ||
+  return OFFLINE_CODES.has(code) || err?.name === 'TimeoutError' ||
     /fetch failed|getaddrinfo|socket hang up|network is unreachable|connection (?:closed|not available|timed out)/i.test(`${err?.message || ''} ${err?.cause?.message || ''}`);
 }
 
@@ -347,7 +347,9 @@ async function rawMessage(accountId, folder, uid) {
  */
 async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
   const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
-  if (markSeen) await setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
+  // Marking as read runs in the background: the message must be shown even
+  // when the server is slow to confirm it (or its connection hangs).
+  if (markSeen) setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
   return {
     uid,
     subject: parsed.subject || '',

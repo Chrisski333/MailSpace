@@ -151,6 +151,8 @@ function saveAccount(account) {
   if (account.secret !== undefined) record.secret = encryptSecret(account.secret);
   else if (existing) record.secret = existing.secret;
   delete record.hasSecret;
+  // Account colour: only a plain "#rrggbb" value (or none) is stored.
+  if ('color' in record && !/^#[0-9a-f]{6}$/i.test(record.color || '')) record.color = '';
   if (existing) Object.assign(existing, record);
   else data.accounts.push(record);
   save();

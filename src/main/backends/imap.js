@@ -78,7 +78,9 @@ function withTimeout(promise, ms) {
 async function connection(account) {
   const existing = pool.get(account.id);
   if (existing && existing.usable) {
-    if (Date.now() - (existing.lastUse || 0) < IDLE_CHECK) { existing.lastUse = Date.now(); return existing; }
+    // `lastUse` is only updated when a command has completed, so a hung
+    // connection is checked even while the user keeps clicking.
+    if (Date.now() - (existing.lastUse || 0) < IDLE_CHECK) return existing;
     try {
       await withTimeout(existing.noop(), CHECK_TIMEOUT);
       existing.lastUse = Date.now();
@@ -104,11 +106,82 @@ async function connection(account) {
   return client;
 }
 
-/** Run `fn` with the given mailbox selected (and locked against other calls). */
-async function withBox(account, folder, fn) {
+/** Longest wait for a mailbox lock before the connection counts as stuck. */
+const LOCK_TIMEOUT = 30 * 1000;
+
+/** Drop a connection from the pool and close it (its pending commands fail). */
+function drop(accountId, client) {
+  if (pool.get(accountId) === client) pool.delete(accountId);
+  try { client.close(); } catch { /* already closed */ }
+}
+
+/** Longest time a command may take; downloads get DOWNLOAD_TIMEOUT. */
+const COMMAND_TIMEOUT = 30 * 1000;
+const DOWNLOAD_TIMEOUT = 120 * 1000;
+
+/**
+ * Run a reading operation; when its connection hung (ETIMEDOUT) or was
+ * closed meanwhile (NoConnection, e.g. replaced because another command
+ * hung), try once more on a new connection. Only for reading: a change
+ * could otherwise be applied twice.
+ */
+async function readRetry(op) {
+  try {
+    return await op();
+  } catch (err) {
+    if (err.code === 'ETIMEDOUT' || err.code === 'NoConnection') return op();
+    throw err;
+  }
+}
+
+/** Run a command outside a mailbox lock with a time limit (see withBox). */
+async function limited(account, client, promise, timeout = COMMAND_TIMEOUT) {
+  try {
+    return await withTimeout(promise, timeout);
+  } catch (err) {
+    if (err.code === 'ETIMEDOUT') drop(account.id, client);
+    throw err;
+  } finally {
+    client.lastUse = Date.now();
+  }
+}
+
+/**
+ * Run `fn` with the given mailbox selected (and locked against other calls).
+ *
+ * When a command hangs (the server or the network stopped answering), it
+ * keeps the mailbox lock, and every later call - e.g. opening the next
+ * message after a deletion - would wait for it forever: mail could only be
+ * read again after a restart. So both are limited in time:
+ *  - the command itself (COMMAND_TIMEOUT, downloads DOWNLOAD_TIMEOUT): the
+ *    connection is replaced and the call fails with ETIMEDOUT (mail.js
+ *    then uses the local cache);
+ *  - waiting for the lock (LOCK_TIMEOUT): the connection is replaced and the
+ *    call is tried once more on a new one.
+ * @param {{timeout?: number, retry?: boolean}} [opts]
+ */
+async function withBox(account, folder, fn, { timeout = COMMAND_TIMEOUT, retry = true } = {}) {
   const client = await connection(account);
-  const lock = await client.getMailboxLock(folder);
-  try { return await fn(client); } finally { lock.release(); client.lastUse = Date.now(); }
+  const pending = client.getMailboxLock(folder);
+  let lock;
+  try {
+    lock = await withTimeout(pending, LOCK_TIMEOUT);
+  } catch (err) {
+    // A lock granted after the timeout must not stay held.
+    pending.then((l) => l.release()).catch(() => {});
+    drop(account.id, client);
+    if (retry && err.code === 'ETIMEDOUT') return withBox(account, folder, fn, { timeout, retry: false });
+    throw err;
+  }
+  try {
+    return await withTimeout(fn(client), timeout);
+  } catch (err) {
+    if (err.code === 'ETIMEDOUT') drop(account.id, client);
+    throw err;
+  } finally {
+    lock.release();
+    client.lastUse = Date.now();
+  }
 }
 
 /** Map special-use flags to a stable role name the UI can use for icons. */
@@ -139,8 +212,10 @@ function summary(msg) {
 }
 
 async function listFolders(account) {
-  const client = await connection(account);
-  const boxes = await client.list({ statusQuery: { unseen: true } });
+  const boxes = await readRetry(async () => {
+    const client = await connection(account);
+    return limited(account, client, client.list({ statusQuery: { unseen: true } }));
+  });
   return boxes
     .filter((b) => !b.flags?.has('\\Noselect'))
     .map((b) => ({
@@ -150,7 +225,7 @@ async function listFolders(account) {
 }
 
 async function listMessages(account, folder, page = 0, query = '') {
-  return withBox(account, folder, async (client) => {
+  return readRetry(() => withBox(account, folder, async (client) => {
     // NOOP collects the server's pending updates for the open mailbox (new
     // messages announced by EXISTS). Without it a cached connection may still
     // believe the mailbox is empty and answer without asking the server.
@@ -169,7 +244,7 @@ async function listMessages(account, folder, page = 0, query = '') {
     // UIDVALIDITY: uids are only valid together with it (see cache.js).
     const validity = client.mailbox?.uidValidity != null ? String(client.mailbox.uidValidity) : null;
     return { total: uids.length, messages, validity };
-  });
+  }));
 }
 
 /**
@@ -196,13 +271,18 @@ async function rawMany(account, folder, uids, onMessage) {
   }
 }
 
+/**
+ * Download a message. The answer must start within COMMAND_TIMEOUT (the
+ * whole download may take DOWNLOAD_TIMEOUT); a stuck connection is
+ * replaced and the download tried once more on a new one.
+ */
 async function rawMessage(account, folder, uid) {
-  return withBox(account, folder, async (client) => {
-    const { content } = await client.download(String(uid), undefined, { uid: true });
+  return readRetry(() => withBox(account, folder, async (client) => {
+    const { content } = await withTimeout(client.download(String(uid), undefined, { uid: true }), COMMAND_TIMEOUT);
     const chunks = [];
     for await (const c of content) chunks.push(c);
     return Buffer.concat(chunks);
-  });
+  }, { timeout: DOWNLOAD_TIMEOUT }));
 }
 
 const FLAG_NAMES = { seen: '\\Seen', flagged: '\\Flagged', answered: '\\Answered' };
@@ -250,7 +330,8 @@ async function append(account, folder, raw, flags = {}) {
   if (flags.seen) list.push('\\Seen');
   if (flags.draft) list.push('\\Draft');
   if (flags.flagged) list.push('\\Flagged');
-  const res = await (await connection(account)).append(folder, raw, list, flags.date);
+  const client = await connection(account);
+  const res = await limited(account, client, client.append(folder, raw, list, flags.date), DOWNLOAD_TIMEOUT);
   return { uid: res?.uid ?? null };
 }
 
