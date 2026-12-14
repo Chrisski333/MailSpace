@@ -64,7 +64,7 @@ host.setMainHandlers({
 });
 
 /** Backend methods, carried out in the account's own process. */
-const BACKEND_METHODS = ['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'moveMessage', 'expunge', 'append',
+const BACKEND_METHODS = ['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'setTags', 'moveMessage', 'expunge', 'append',
   'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'purgeOlder', 'quota', 'test', 'close'];
 
 /**
@@ -468,6 +468,32 @@ async function setFlags(accountId, folder, uid, flags) {
 }
 
 /**
+ * Add and remove tags of a message. A tag is {name, keyword}: IMAP servers
+ * keep the keyword, Gmail, Outlook and Microsoft 365 the name (as label or
+ * category). See the backends' setTags.
+ * @returns {Promise<string[]>} the message's tags afterwards (as the server has them)
+ */
+async function setTags(accountId, folder, uid, add = [], remove = []) {
+  const { account, backend } = open(accountId);
+  const clean = (list) => (Array.isArray(list) ? list : []).filter((x) => x && typeof x === 'object')
+    .map((x) => ({ name: String(x.name || '').slice(0, 100), keyword: cleanKeyword(x.keyword) }))
+    .filter((x) => x.name || x.keyword);
+  const tags = await backend.setTags(account, folder, uid, clean(add), clean(remove));
+  await cached('setTags', [accountId, folder, uid, tags]);
+  return tags;
+}
+
+/**
+ * An IMAP keyword is an atom: printable ASCII without spaces, brackets,
+ * quotes, % or *, and without a backslash (that would make it a system
+ * flag such as \Deleted).
+ */
+function cleanKeyword(k) {
+  // Only printable ASCII; atom-specials and the backslash become "_".
+  return String(k || '').replace(/[^\x21-\x7e]|[(){}%*"\\\]]/g, '_').slice(0, 64);
+}
+
+/**
  * Move a message to another folder of the same account. Returns its uid in
  * the target folder when the server reports it (else null/undefined).
  */
@@ -752,6 +778,7 @@ function ruleOps(accountId, folder) {
   return {
     move: (uid, target) => moveMessage(accountId, folder, uid, target),
     flags: (uid, flags) => setFlags(accountId, folder, uid, flags),
+    tag: (uid, tag) => setTags(accountId, folder, uid, [{ name: tag.name || tag.keyword, keyword: tag.keyword }], []),
     trash: (uid) => deleteMessage(accountId, folder, uid),
     junk: (uid, msg) => markSpam(accountId, folder, uid, { messageId: msg.messageId })
   };
@@ -767,7 +794,7 @@ async function runRulesOn(account, folder, res, all = false) {
   if ((inbox?.path || 'INBOX') !== folder) return 0;
   const settings = store.getSettings();
   const seen = store.getRuleSeen(account.id);
-  const config = { rules: settings.rules, blocked: settings.blockedSenders };
+  const config = { rules: settings.rules, blocked: settings.blockedSenders, tags: settings.tags };
   const result = await rules.apply(account.id, folder, res.messages, config, ruleOps(account.id, folder), { seen, all });
   if (result.checked.length || !seen) store.addRuleSeen(account.id, result.checked);
   if (result.removed.size) {
@@ -793,12 +820,16 @@ async function applyRules(accountId) {
 /* Smart mailboxes                                                     */
 /* ------------------------------------------------------------------ */
 
-const SMART_KINDS = ['unread', 'flagged', 'today', 'attachments'];
+const SMART_KINDS = ['unread', 'flagged', 'today', 'attachments', 'tag'];
 /** Roles of folders a smart mailbox leaves out. */
 const SMART_SKIP = new Set(['trash', 'junk', 'drafts', 'sent', 'snoozed']);
 
 /** Does a summary belong in a smart mailbox? (POP3 accounts, see smartList) */
-function smartMatch(kind, m, since) {
+function smartMatch(kind, m, since, tag) {
+  if (kind === 'tag') {
+    const want = [tag?.keyword, tag?.name].filter(Boolean).map((x) => String(x).toLowerCase());
+    return (m.tags || []).some((x) => want.includes(String(x).toLowerCase()));
+  }
   if (kind === 'unread') return !m.seen;
   if (kind === 'flagged') return !!m.flagged;
   if (kind === 'today') return m.date >= since;
@@ -814,8 +845,9 @@ function smartMatch(kind, m, since) {
  * @param {string[]} accountIds
  * @param {string} kind one of SMART_KINDS
  * @param {string} [since] ISO time of the start of "today" (the window's time zone)
+ * @param {{name:string, keyword:string}} [tag] for kind 'tag': the tag to look for
  */
-async function smartList(accountIds, kind, since = '') {
+async function smartList(accountIds, kind, since = '', tag = null) {
   if (!SMART_KINDS.includes(kind)) return [];
   const cachedAccounts = [];
   const results = [];
@@ -829,13 +861,13 @@ async function smartList(accountIds, kind, since = '') {
       for (const f of await backend.listFolders(account).catch(() => [])) {
         if (SMART_SKIP.has(f.role) || exclude.includes(f.path)) continue;
         const { messages } = await backend.listMessages(account, f.path, 0, '', { pageSize: 'all' });
-        for (const m of messages) if (smartMatch(kind, m, since)) results.push({ ...m, accountId: id, folder: f.path });
+        for (const m of messages) if (smartMatch(kind, m, since, tag)) results.push({ ...m, accountId: id, folder: f.path });
       }
     } else if (cacheOn(account)) {
       cachedAccounts.push({ id, exclude });
     }
   }
-  if (cachedAccounts.length) results.push(...await cached('smartList', [cachedAccounts, kind, { since }], []));
+  if (cachedAccounts.length) results.push(...await cached('smartList', [cachedAccounts, kind, { since, tag }], []));
   return results.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 500);
 }
 
@@ -1068,7 +1100,7 @@ function robust(fn) {
 }
 
 const api = {
-  listFolders, listMessages, getMessage, getAttachment, extractAttachments, setFlags, moveMessage,
+  listFolders, listMessages, getMessage, getAttachment, extractAttachments, setFlags, setTags, cleanKeyword, moveMessage,
   deleteMessage, findByMessageId, sendMail, saveDraft, deleteDraft, createFolder, renameFolder,
   deleteFolder, ensureFolder, exportFolder, importFiles, testAccount, markSpam, unmarkSpam,
   restoreMessage, answerReceipt, applyRules, cleanup, quota, sentRecipients, appendRaw, expungeRaw, rawMessage

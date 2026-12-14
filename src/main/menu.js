@@ -14,9 +14,10 @@
  * @param {(key:string, vars?:object) => string} t translator
  * @param {boolean} isMac macOS has the application menu and other window commands
  * @param {object} actions click handlers: send(cmd) and edit(cmd) return
- *        handlers that pass a command to the window; quit and checkUpdates
+ *        handlers that pass a command to the window; quit, checkUpdates and
+ *        newWindow (opens another main window) act in the main process
  */
-function menuTemplate(t, isMac, { send, edit, quit, checkUpdates }) {
+function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = () => {} }) {
   return [
     ...(isMac ? [{ label: 'MailSpace', submenu: [
       { role: 'about', label: t('menuAbout') },
@@ -33,6 +34,8 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates }) {
     ] }] : []),
     { label: t('menuFile'), submenu: [
       { label: t('newMessage'), accelerator: 'CmdOrCtrl+N', click: send('compose') },
+      // A further main window (own folder, own selection), like Thunderbird.
+      { label: t('newWindow'), accelerator: 'CmdOrCtrl+Shift+N', click: newWindow },
       { label: t('addAccount') + '…', click: send('addAccount') },
       { label: t('manageGroups') + '…', click: send('groups') },
       { type: 'separator' },
@@ -77,6 +80,8 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates }) {
       { label: t('openInWindow'), click: send('openWindow') },
       { type: 'separator' },
       { label: t('toggleFlag'), click: send('flag') },
+      { label: t('tags') + '…', click: send('tag') },
+      { label: t('manageTags') + '…', click: send('manageTags') },
       { label: t('markUnread'), click: send('unread') },
       { label: t('snooze') + '…', click: send('snooze') },
       { type: 'separator' },

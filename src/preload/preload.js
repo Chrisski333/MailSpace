@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('mailspace', {
   list: (id, folder, page, query) => call('mail:list', id, folder, page, query),
   get: (id, folder, uid, opts) => call('mail:get', id, folder, uid, opts),
   setFlags: (id, folder, uid, flags) => call('mail:flags', id, folder, uid, flags),
+  setTags: (id, folder, uid, add, remove) => call('mail:tags', id, folder, uid, add, remove),
   move: (id, folder, uid, target) => call('mail:move', id, folder, uid, target),
   remove: (id, folder, uid) => call('mail:delete', id, folder, uid),
   send: (id, message) => call('mail:send', id, message),
@@ -72,7 +73,9 @@ contextBridge.exposeInMainWorld('mailspace', {
   /** Read receipt: send = true sends it, false refuses it. */
   answerReceipt: (id, folder, uid, send, texts) => call('mail:receipt', id, folder, uid, send, texts),
   /** Smart mailbox ('unread' | 'flagged' | 'today' | 'attachments') over accounts. */
-  smartList: (ids, kind, since) => call('mail:smart', ids, kind, since),
+  smartList: (ids, kind, since, tag) => call('mail:smart', ids, kind, since, tag),
+  viewBody: (html, remote) => call('view:body', html, remote),
+  openMainWindow: (view) => call('window:openMain', view),
   /** Run the rules on the inbox now; returns the number of changed messages. */
   applyRules: (id) => call('rules:apply', id),
   /** Empty old trash/junk messages now; returns the number deleted. */
@@ -129,6 +132,8 @@ contextBridge.exposeInMainWorld('mailspace', {
 
   /** New mail reported by IMAP IDLE ({accountId, folder}). */
   onMailChanged: (cb) => ipcRenderer.on('mail:changed', (_e, ev) => cb(ev)),
+  /** Another main window changed settings, accounts or folders. */
+  onStateChanged: (cb) => ipcRenderer.on('state:changed', () => cb()),
   /** An account lost or regained its connection ({accountId, offline}). */
   onOffline: (cb) => ipcRenderer.on('mail:offline', (_e, ev) => cb(ev)),
   /** Send-later / snooze events ({type, subject, error}). */

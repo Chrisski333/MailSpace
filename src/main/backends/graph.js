@@ -17,7 +17,7 @@ const { pageSize } = require('./paging');
 const BASE = 'https://graph.microsoft.com/v1.0/me';
 /** Largest $top Graph accepts for messages. */
 const MAX_TOP = 1000;
-const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments,importance';
+const SELECT = 'id,subject,from,toRecipients,receivedDateTime,isRead,flag,internetMessageId,conversationId,hasAttachments,importance,categories';
 
 /** Well-known folder names of Graph and the roles the UI uses. */
 const WELL_KNOWN = { inbox: 'inbox', sentitems: 'sent', drafts: 'drafts', deleteditems: 'trash', junkemail: 'junk', archive: 'archive' };
@@ -115,7 +115,9 @@ function summary(m) {
     priority: m.importance === 'high' || m.importance === 'low' ? m.importance : '',
     messageId: m.internetMessageId || '',
     inReplyTo: '',
-    threadId: m.conversationId || ''
+    threadId: m.conversationId || '',
+    // Outlook categories serve as tags (by name).
+    tags: Array.isArray(m.categories) ? m.categories.map(String) : []
   };
 }
 
@@ -158,6 +160,23 @@ async function setFlags(account, folder, uid, flags) {
   if ('seen' in flags) patch.isRead = !!flags.seen;
   if ('flagged' in flags) patch.flag = { flagStatus: flags.flagged ? 'flagged' : 'notFlagged' };
   if (Object.keys(patch).length) await call(account, 'PATCH', `/messages/${encodeURIComponent(uid)}`, { json: patch });
+}
+
+/**
+ * Add and remove tags as Outlook categories (by name; Outlook and the web
+ * app show them with the colour of the user's category list, if any).
+ * Graph replaces the whole list, so it is read first.
+ * @returns {Promise<string[]>} the message's categories afterwards
+ */
+async function setTags(account, folder, uid, add = [], remove = []) {
+  const id = encodeURIComponent(uid);
+  const cur = await call(account, 'GET', `/messages/${id}?$select=categories`);
+  const lower = (x) => String(x).toLowerCase();
+  const drop = new Set(remove.map((tag) => lower(tag.name)));
+  const list = (cur?.categories || []).filter((c) => !drop.has(lower(c)));
+  for (const tag of add) if (tag.name && !list.some((c) => lower(c) === lower(tag.name))) list.push(tag.name);
+  await call(account, 'PATCH', `/messages/${id}`, { json: { categories: list } });
+  return list;
 }
 
 /** Move a message; Graph gives the moved message a new id, which is returned. */
@@ -258,6 +277,6 @@ async function changes(account, cursor) {
 module.exports = {
   changes,
   name: 'graph', TRASH: 'deleteditems',
-  listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
+  listFolders, listMessages, rawMessage, setFlags, setTags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close
 };

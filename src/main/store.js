@@ -20,6 +20,18 @@ function dataFile() {
 }
 
 /** Default structure of the data file. */
+/**
+ * The five standard tags, with Thunderbird's keywords and colours, so that
+ * tags set in Thunderbird show up in MailSpace and the other way round.
+ */
+const DEFAULT_TAGS = [
+  { id: 'important', name: '', color: '#ff0000', keyword: '$label1' },
+  { id: 'work', name: '', color: '#ff9900', keyword: '$label2' },
+  { id: 'personal', name: '', color: '#009900', keyword: '$label3' },
+  { id: 'todo', name: '', color: '#3333ff', keyword: '$label4' },
+  { id: 'later', name: '', color: '#993399', keyword: '$label5' }
+];
+
 const DEFAULTS = {
   accounts: [],
   settings: {
@@ -55,6 +67,12 @@ const DEFAULTS = {
     // Blocked senders: addresses ("a@b.example") or domains ("@b.example").
     // Their messages are moved to the trash when they arrive.
     blockedSenders: [],
+    // Tags (coloured labels on messages): [{ id, name, color, keyword }].
+    // IMAP servers keep the keyword (Thunderbird's $label1…$label5 for its
+    // five standard tags), Gmail the name as a label and Outlook/Microsoft
+    // 365 the name as a category. The standard tags start without a name;
+    // the window gives them one in the user's language (see renderer/tags.js).
+    tags: DEFAULT_TAGS.map((x) => ({ ...x })),
     // Read receipts (RFC 8098) requested by senders: 'ask' | 'never' | 'always'
     mdnPolicy: 'ask',
     // Add the addresses one writes to to the address book ("collected").
@@ -86,7 +104,7 @@ const THEMES = ['system', 'light', 'dark'];
 const MDN_POLICIES = ['ask', 'never', 'always'];
 const RULE_FIELDS = ['from', 'to', 'subject', 'any', 'hasAttachments', 'priority'];
 const RULE_OPS = ['contains', 'notContains', 'is', 'startsWith', 'endsWith'];
-const RULE_ACTIONS = ['move', 'read', 'flag', 'delete', 'junk'];
+const RULE_ACTIONS = ['move', 'read', 'flag', 'tag', 'delete', 'junk'];
 const str = (v, max = 500) => (typeof v === 'string' ? v.slice(0, max) : '');
 
 /** Keep only well-formed rules (see the `rules` setting). */
@@ -103,9 +121,32 @@ function cleanRules(rules) {
       .map((c) => ({ field: c.field, op: RULE_OPS.includes(c.op) ? c.op : 'contains', value: str(c.value) })),
     actions: (Array.isArray(r.actions) ? r.actions : [])
       .filter((a) => a && RULE_ACTIONS.includes(a.type))
-      .map((a) => (a.type === 'move' ? { type: 'move', folder: str(a.folder, 1000) } : { type: a.type })),
+      .map((a) => (a.type === 'move' ? { type: 'move', folder: str(a.folder, 1000) }
+        : a.type === 'tag' ? { type: 'tag', tagId: str(a.tagId, 64) } : { type: a.type })),
     stop: !!r.stop
   })).filter((r) => r.conditions.length && r.actions.length);
+}
+
+/**
+ * Tags: valid id, a name (may be empty for the standard tags until the
+ * window names them), a #rrggbb colour and a usable IMAP keyword. Without
+ * a stored list (older settings) the standard tags are used.
+ */
+function cleanTags(tags) {
+  if (!Array.isArray(tags)) return DEFAULT_TAGS.map((x) => ({ ...x }));
+  const ids = new Set();
+  const keywords = new Set();
+  const out = [];
+  for (const x of tags) {
+    if (!x || typeof x !== 'object' || !validId(x.id) || ids.has(x.id)) continue;
+    // Keyword: printable ASCII without IMAP specials (see mail.cleanKeyword).
+    const keyword = str(x.keyword, 64).replace(/[^\x21-\x7e]|[(){}%*"\\\]]/g, '_');
+    if (!keyword || keywords.has(keyword.toLowerCase())) continue;
+    ids.add(x.id);
+    keywords.add(keyword.toLowerCase());
+    out.push({ id: x.id, name: str(x.name, 100).trim(), color: /^#[0-9a-f]{6}$/i.test(x.color) ? x.color.toLowerCase() : '#808080', keyword });
+  }
+  return out.slice(0, 100);
 }
 
 /** Lower-case addresses or "@domain" entries, without duplicates. */
@@ -135,6 +176,7 @@ function cleanSettings(settings) {
     .map((x) => ({ id: validId(x.id) ? x.id : crypto.randomUUID(), name: str(x.name, 200) || x.query.slice(0, 200), query: str(x.query) }));
   settings.rules = cleanRules(settings.rules);
   settings.blockedSenders = cleanBlocked(settings.blockedSenders);
+  settings.tags = cleanTags(settings.tags);
   if (!MDN_POLICIES.includes(settings.mdnPolicy)) settings.mdnPolicy = 'ask';
   settings.collectRecipients = settings.collectRecipients !== false;
   if (!settings.contactsSync || typeof settings.contactsSync !== 'object') settings.contactsSync = { accountId: '' };
@@ -465,6 +507,6 @@ module.exports = {
   exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,
-  getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked,
+  getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked, cleanTags, DEFAULT_TAGS,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

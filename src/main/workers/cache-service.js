@@ -45,6 +45,7 @@ function create(ctx) {
     },
 
     setFlags: (accountId, folder, uid, flags) => safe(() => cache.setFlags(accountId, folder, uid, flags)),
+    setTags: (accountId, folder, uid, tags) => safe(() => cache.setTags(accountId, folder, uid, tags)),
     moveMessage: (accountId, folder, uid, target, newUid) => safe(() => cache.moveMessage(accountId, folder, uid, target, newUid)),
     removeMessage: (accountId, folder, uid) => safe(() => cache.removeMessage(accountId, folder, uid)),
     removeFolder: (accountId, folder) => safe(() => cache.removeFolder(accountId, folder)),

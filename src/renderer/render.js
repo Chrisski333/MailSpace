@@ -238,16 +238,31 @@
    * paint the content of that iframe: subject and sender appeared, the text
    * stayed blank - for every following message, until a restart. A new
    * iframe element gets a new frame and is drawn afresh every time.
+   * @param {HTMLIFrameElement} old the iframe shown so far
+   * @param {string} html complete document (body())
+   * @param {(html:string) => Promise<string>} [toUrl] gives the document an address
    * Attributes (id, sandbox, title) are copied from the old element.
    * @param {HTMLIFrameElement} old the iframe shown so far
    * @param {string} html complete document for srcdoc
    * @returns {HTMLIFrameElement} the new iframe
    */
-  function showInFrame(old, html) {
+  function showInFrame(old, html, toUrl) {
     const fresh = old.cloneNode(false);
     fresh.removeAttribute('srcdoc');
-    fresh.srcdoc = html;
+    fresh.removeAttribute('src');
     old.replaceWith(fresh);
+    // The document is loaded from its own address (main process,
+    // bodyview.js): a srcdoc document would inherit the page's policy,
+    // which blocks remote images even after "Load images". When the frame
+    // was replaced again meanwhile (another message), nothing is done.
+    // Without an address (error) the text is still shown through srcdoc.
+    const fallback = () => { if (fresh.isConnected) fresh.srcdoc = html; };
+    if (!toUrl) { fallback(); return fresh; }
+    Promise.resolve().then(() => toUrl(html)).then((url) => {
+      if (!fresh.isConnected) return;
+      if (typeof url === 'string' && url.startsWith('mailspace-view://')) fresh.src = url;
+      else fallback();
+    }, fallback);
     return fresh;
   }
 

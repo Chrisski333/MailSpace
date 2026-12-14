@@ -115,9 +115,9 @@ const seenKey = (folder, msg) => (msg.messageId ? `m:${msg.messageId}` : `u:${fo
  * @param {string} accountId
  * @param {string} folder the folder the messages are in (the inbox)
  * @param {Array<object>} messages list summaries
- * @param {{rules:Array, blocked:string[]}} config
+ * @param {{rules:Array, blocked:string[], tags?:Array}} config
  * @param {{move:Function, flags:Function, trash:Function, junk:Function}} ops
- *        move(uid, target), flags(uid, {seen|flagged}), trash(uid), junk(uid, msg)
+ *        move(uid, target), flags(uid, {seen|flagged}), tag(uid, tag), trash(uid), junk(uid, msg)
  * @param {{seen?: Set<string>|null, all?: boolean}} [state] seen: keys checked
  *        before (null = first check: only remember); all: ignore `seen`
  * @returns {Promise<{removed: Set<string>, checked: string[], changed: number}>}
@@ -141,6 +141,11 @@ async function apply(accountId, folder, messages, config, ops, state = {}) {
       for (const a of actions) {
         if (a.type === 'read') await ops.flags(msg.uid, { seen: true });
         else if (a.type === 'flag') await ops.flags(msg.uid, { flagged: true });
+        else if (a.type === 'tag') {
+          // The tag as defined in the settings (it may have been deleted since).
+          const tag = (config.tags || []).find((x) => x.id === a.tagId);
+          if (tag && ops.tag) await ops.tag(msg.uid, tag);
+        }
       }
       // Only one action can move the message away: the first one wins.
       const away = actions.find((a) => ['move', 'delete', 'junk'].includes(a.type));

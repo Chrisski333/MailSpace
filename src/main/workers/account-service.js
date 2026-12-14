@@ -33,7 +33,7 @@ const BACKENDS = {
 const watch = require('../backends/watch');
 
 /** Backend methods the main process may call. */
-const METHODS = new Set(['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'moveMessage', 'expunge', 'append',
+const METHODS = new Set(['listFolders', 'listMessages', 'rawMessage', 'setFlags', 'setTags', 'moveMessage', 'expunge', 'append',
   'findByMessageId', 'createFolder', 'renameFolder', 'deleteFolder', 'send', 'purgeOlder', 'quota', 'test', 'close']);
 
 /** Messages larger than this are not downloaded in the background. */

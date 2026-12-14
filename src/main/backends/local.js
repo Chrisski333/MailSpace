@@ -143,6 +143,27 @@ async function setFlags(account, folder, uid, flags) {
   });
 }
 
+/**
+ * Tags of POP3 messages are kept in the local index (by keyword, like
+ * IMAP; POP3 has no way to store them on the server).
+ * @returns {Promise<string[]>} the message's tags afterwards
+ */
+async function setTags(account, folder, uid, add = [], remove = []) {
+  let tags = [];
+  update(account.id, uid, (m) => {
+    const lower = (x) => String(x).toLowerCase();
+    const drop = new Set(remove.flatMap((tag) => [tag.keyword, tag.name]).filter(Boolean).map(lower));
+    const list = (m.tags || []).filter((x) => !drop.has(lower(x)));
+    for (const tag of add) {
+      const k = tag.keyword || tag.name;
+      if (k && !list.some((x) => lower(x) === lower(k))) list.push(k);
+    }
+    m.tags = list;
+    tags = list;
+  });
+  return tags;
+}
+
 async function moveMessage(account, folder, uid, target) {
   update(account.id, uid, (m) => { m.folder = target; });
   return Number(uid); // local messages keep their uid
@@ -235,6 +256,6 @@ function purge(accountId) {
 
 module.exports = {
   name: 'pop3',
-  listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
+  listFolders, listMessages, rawMessage, setFlags, setTags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close, purge
 };

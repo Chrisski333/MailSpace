@@ -89,7 +89,21 @@ const header = (msg, name) => msg.payload?.headers?.find((h) => h.name.toLowerCa
 const decode = (s) => { try { return libmime.decodeWords(s); } catch { return s; } };
 const parseAddr = (s) => addressparser(decode(s)).map((a) => ({ name: a.name || '', address: a.address || '' }));
 
-function summary(msg) {
+/**
+ * Names of the account's own labels (id -> name), for tags. Asked again
+ * after a minute, or at once when a label was created.
+ */
+const labelNames = new Map();
+async function userLabels(account, fresh = false) {
+  const known = labelNames.get(account.id);
+  if (known && !fresh && Date.now() - known.at < 60 * 1000) return known.map;
+  const { labels = [] } = await call(account, 'GET', '/labels');
+  const map = new Map(labels.filter((l) => l.type === 'user').map((l) => [l.id, l.name]));
+  labelNames.set(account.id, { map, at: Date.now() });
+  return map;
+}
+
+function summary(msg, names = new Map()) {
   const labels = new Set(msg.labelIds || []);
   return {
     uid: msg.id,
@@ -108,7 +122,9 @@ function summary(msg) {
     priority: priorityOf((name) => header(msg, name)),
     messageId: header(msg, 'message-id'),
     inReplyTo: header(msg, 'in-reply-to'),
-    threadId: msg.threadId || ''
+    threadId: msg.threadId || '',
+    // The user's own labels serve as tags (by name).
+    tags: [...labels].filter((id) => names.has(id)).map((id) => names.get(id))
   };
 }
 
@@ -163,7 +179,8 @@ async function listMessages(account, folder, page = 0, query = '', opts = {}) {
     const label = await call(account, 'GET', `/labels/${encodeURIComponent(folder)}`).catch(() => null);
     if (label?.messagesTotal != null) total = label.messagesTotal;
   }
-  return { total, messages: messages.map(summary) };
+  const names = await userLabels(account).catch(() => new Map());
+  return { total, messages: messages.map((m) => summary(m, names)) };
 }
 
 async function rawMessage(account, folder, uid) {
@@ -180,6 +197,32 @@ async function setFlags(account, folder, uid, flags) {
   if ('seen' in flags) (flags.seen ? remove : add).push('UNREAD');
   if ('flagged' in flags) (flags.flagged ? add : remove).push('STARRED');
   if (add.length || remove.length) await modify(account, uid, add, remove);
+}
+
+/**
+ * Add and remove tags as Gmail labels (by name). A label that does not
+ * exist yet is created, so the tag also appears in Gmail itself.
+ * @returns {Promise<string[]>} the message's tags afterwards
+ */
+async function setTags(account, folder, uid, add = [], remove = []) {
+  const lower = (x) => String(x).toLowerCase();
+  let names = await userLabels(account, true);
+  const idOf = (name) => [...names].find(([, n]) => lower(n) === lower(name))?.[0];
+  const addIds = [];
+  for (const tag of add) {
+    if (!tag.name) continue;
+    let id = idOf(tag.name);
+    if (!id) {
+      const created = await call(account, 'POST', '/labels', { name: tag.name, labelListVisibility: 'labelShow', messageListVisibility: 'show' });
+      id = created.id;
+      names = await userLabels(account, true);
+    }
+    addIds.push(id);
+  }
+  const removeIds = remove.map((tag) => idOf(tag.name)).filter(Boolean);
+  if (addIds.length || removeIds.length) await modify(account, uid, addIds, removeIds);
+  const msg = await call(account, 'GET', `/messages/${encodeURIComponent(uid)}?format=minimal`);
+  return (msg.labelIds || []).filter((id) => names.has(id)).map((id) => names.get(id));
 }
 
 /** "Move" = swap labels. Trash has its own calls in the Gmail API. */
@@ -291,6 +334,6 @@ async function changes(account, cursor) {
 module.exports = {
   changes,
   name: 'gmail', TRASH: 'TRASH',
-  listFolders, listMessages, rawMessage, setFlags, moveMessage, expunge, append,
+  listFolders, listMessages, rawMessage, setFlags, setTags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close
 };

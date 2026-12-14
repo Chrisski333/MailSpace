@@ -238,8 +238,22 @@ function summary(msg) {
     priority: priorityOf(headerLookup(msg.headers)),
     messageId: env.messageId || '',
     inReplyTo: env.inReplyTo || '',
-    threadId: msg.threadId || ''          // only set by servers with OBJECTID/X-GM-EXT
+    threadId: msg.threadId || '',         // only set by servers with OBJECTID/X-GM-EXT
+    // Tags: IMAP keywords (Thunderbird's $label1… and own words) and, on
+    // Gmail, its labels (X-GM-LABELS). The window shows those it knows.
+    tags: tagsOf(msg)
   };
+}
+
+/**
+ * Keywords and Gmail labels of a fetched message (no system flags such
+ * as \Seen or Gmail's \Important).
+ */
+function tagsOf(msg) {
+  const out = [];
+  for (const f of msg.flags || []) if (!String(f).startsWith('\\')) out.push(String(f));
+  for (const l of msg.labels || []) if (!String(l).startsWith('\\')) out.push(String(l));
+  return out;
 }
 
 async function listFolders(account) {
@@ -274,7 +288,9 @@ async function listMessages(account, folder, page = 0, query = '', opts = {}) {
     const messages = [];
     // The MIME structure (no content) shows whether files are attached;
     // a few header lines carry the priority.
-    const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true, bodyStructure: true, headers: PRIORITY_HEADERS };
+    const fields = { envelope: true, flags: true, size: true, internalDate: true, threadId: true, bodyStructure: true, headers: PRIORITY_HEADERS,
+      // Gmail: its labels serve as tags (see setTags).
+      labels: client.capabilities.has('X-GM-EXT-1') };
     // Large pages ("all") are fetched in parts: a FETCH command listing
     // thousands of uids could exceed the line length servers accept.
     for (let i = 0; i < slice.length; i += FETCH_CHUNK) {
@@ -375,6 +391,32 @@ async function setFlags(account, folder, uid, flags) {
       if (v) await client.messageFlagsAdd(String(uid), [FLAG_NAMES[k]], { uid: true });
       else await client.messageFlagsRemove(String(uid), [FLAG_NAMES[k]], { uid: true });
     }
+  });
+}
+
+/**
+ * Add and remove tags. Plain IMAP servers store them as keywords
+ * (tag.keyword, e.g. "$label1" like Thunderbird); Gmail stores them as
+ * labels (tag.name), which Gmail's web interface and apps show as well.
+ * @param {Array<{name:string, keyword:string}>} add
+ * @param {Array<{name:string, keyword:string}>} remove
+ * @returns {Promise<string[]>} the message's tags afterwards
+ */
+async function setTags(account, folder, uid, add = [], remove = []) {
+  return withBox(account, folder, async (client) => {
+    const gmail = client.capabilities.has('X-GM-EXT-1');
+    // A server that does not keep free keywords (no "\\*" in PERMANENTFLAGS)
+    // would accept them for this session only: say so instead.
+    const permanent = client.mailbox?.permanentFlags;
+    if (!gmail && permanent && !permanent.has('\\*')) {
+      throw Object.assign(new Error('The server does not store tags (keywords).'), { code: 'TAGS_UNSUPPORTED' });
+    }
+    const pick = (list) => [...new Set(list.map((tag) => (gmail ? tag.name : tag.keyword)).filter(Boolean))];
+    const opts = { uid: true, useLabels: gmail };
+    if (add.length) await client.messageFlagsAdd(String(uid), pick(add), opts);
+    if (remove.length) await client.messageFlagsRemove(String(uid), pick(remove), opts);
+    const msg = await client.fetchOne(String(uid), { flags: true, labels: gmail }, { uid: true });
+    return tagsOf(msg || {});
   });
 }
 
@@ -484,6 +526,6 @@ async function close(accountId) {
 
 module.exports = {
   name: 'imap', createClient,
-  listFolders, listMessages, rawMessage, rawMany, setFlags, moveMessage, expunge, append,
+  listFolders, listMessages, rawMessage, rawMany, setFlags, setTags, moveMessage, expunge, append,
   findByMessageId, createFolder, renameFolder, deleteFolder, send, purgeOlder, quota, test, close
 };

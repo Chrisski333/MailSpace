@@ -5,7 +5,7 @@
   <!-- Strict CSP: only local scripts/styles; message bodies render inside a
        separate sandboxed iframe with their own policy. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data: mailspace-view:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>MailSpace</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -71,6 +71,7 @@
           <button data-act="read"><span data-icon="read"></span><span data-i18n="markRead"></span></button>
           <button data-act="unread"><span data-icon="unread"></span><span data-i18n="markUnread"></span></button>
           <button data-act="flag"><span data-icon="flag"></span><span data-i18n="toggleFlag"></span></button>
+          <button data-act="tag"><span data-icon="tag"></span><span data-i18n="tags"></span></button>
           <button data-act="archive"><span data-icon="archive"></span><span data-i18n="archive"></span></button>
           <button data-act="snooze"><span data-icon="clock"></span><span data-i18n="snooze"></span></button>
           <button data-act="junk"><span data-icon="junk"></span><span data-i18n="markSpam"></span></button>
@@ -86,6 +87,7 @@
           <button data-act="replyAll" class="icon-btn" data-i18n-title="replyAll"><span data-icon="replyAll"></span></button>
           <button data-act="forward" class="icon-btn" data-i18n-title="forward"><span data-icon="forward"></span></button>
           <button data-act="flag" class="icon-btn" data-i18n-title="flag"><span data-icon="flag"></span></button>
+          <button data-act="tag" class="icon-btn" data-i18n-title="tags"><span data-icon="tag"></span></button>
           <button data-act="unread" class="icon-btn" data-i18n-title="markUnread"><span data-icon="unread"></span></button>
           <button data-act="snooze" class="icon-btn" data-i18n-title="snooze"><span data-icon="clock"></span></button>
           <button data-act="archive" class="icon-btn" data-i18n-title="archive"><span data-icon="archive"></span></button>
@@ -105,6 +107,8 @@
           <div id="msg-to" class="muted"></div>
           <div id="msg-date" class="muted"></div>
           <div id="msg-prio" class="prio-note hidden"></div>
+          <!-- Tags of the message (see tags.js) -->
+          <div id="msg-tags" class="tag-pills hidden"></div>
         </header>
         <!-- The sender asks for a read receipt (see renderReceipt() in app.js) -->
         <div id="mdn-banner" class="banner hidden">
@@ -139,6 +143,7 @@
   <script src="compose.js"></script>
   <script src="contacts.js"></script>
   <script src="rules.js"></script>
+  <script src="tags.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

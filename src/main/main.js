@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { fileURLToPath } = require('node:url');
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard, session, protocol } = require('electron');
 const store = require('./store');
 const mail = require('./mail');
 const oauth = require('./oauth');
@@ -38,12 +38,25 @@ const vcard = require('./vcard');
 const contactsCsv = require('./contacts-csv');
 const sources = require('./contacts-sources');
 const contactsSync = require('./contacts-sync');
+const bodyview = require('./bodyview');
+
+// Message bodies are served through mailspace-view:// (see bodyview.js);
+// the scheme has to be registered before the app is ready.
+bodyview.registerScheme(protocol);
 
 /** Translation function for native UI, following the UI language. */
 function translator() {
   return i18n.translator(i18n.resolveLanguage(store.getSettings().language, app.getLocale()));
 }
 
+/**
+ * Main windows (index.html). MailSpace can show several, each with its own
+ * folder, selection and search (File → New Window, or "Open in new window"
+ * on a folder). `mainWindow` is the one used last: menu commands,
+ * mailto: links and dialogs go there; news (new mail, settings changed
+ * elsewhere, updates) goes to all of them.
+ */
+const mainWindows = new Set();
 let mainWindow = null;
 /** mailto: link received before the window was ready. */
 let pendingMailto = null;
@@ -51,12 +64,26 @@ let pendingMailto = null;
 /** Temporary folder for attachment previews and reopened drafts. */
 const tempDir = path.join(os.tmpdir(), `mailspace-${process.pid}`);
 
-/** Send an event to the window (if it exists). */
-const toWindow = (channel, ...args) => mainWindow?.webContents.send(channel, ...args);
+/** Send an event to every main window. */
+const toWindow = (channel, ...args) => {
+  for (const w of mainWindows) if (!w.isDestroyed()) w.webContents.send(channel, ...args);
+};
+/** Send a command to the main window used last (menu, mailto:, …). */
+const toMainWindow = (channel, ...args) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args);
+};
+/** Tell the other main windows that something they show has changed. */
+const toOtherWindows = (sender, channel, ...args) => {
+  for (const w of mainWindows) if (!w.isDestroyed() && w.webContents !== sender) w.webContents.send(channel, ...args);
+};
 
-/** Create the main window. */
-function createWindow() {
-  mainWindow = new BrowserWindow({
+/**
+ * Create a main window.
+ * @param {object} [view] what the window shows first, e.g.
+ *        { type: 'folder', accountId, folder } (default: the start view)
+ */
+function createWindow(view = null) {
+  const win = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 900,
@@ -75,26 +102,46 @@ function createWindow() {
     }
   });
 
-  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  mainWindows.add(win);
+  mainWindow = win;
+  // Further windows open a little offset, so they do not hide the first.
+  if (mainWindows.size > 1) {
+    const [x, y] = win.getPosition();
+    win.setPosition(x + 30 * (mainWindows.size - 1), y + 30 * (mainWindows.size - 1));
+  }
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), view ? { query: { view: JSON.stringify(view) } } : undefined);
 
   // Never navigate the app window away; open web links in the browser.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    openLink(url, mainWindow);
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openLink(url, win);
     return { action: 'deny' };
   });
   // The window never navigates itself (not even to another local file):
   // links are passed to openLink (browser, composer or warning).
-  mainWindow.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, mainWindow); });
+  win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, win); });
 
-  // "Keep running in the tray": closing the window only hides it.
-  mainWindow.on('close', (e) => {
-    if (!app.isQuitting && store.getSettings().closeToTray && tray.hasTray()) {
+  win.on('focus', () => { mainWindow = win; });
+  // "Keep running in the tray": closing the last main window only hides
+  // it; further windows close.
+  win.on('close', (e) => {
+    if (!app.isQuitting && mainWindows.size === 1 && store.getSettings().closeToTray && tray.hasTray()) {
       e.preventDefault();
-      mainWindow.hide();
+      win.hide();
     }
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  win.on('closed', () => {
+    mainWindows.delete(win);
+    if (mainWindow === win) mainWindow = [...mainWindows].pop() || null;
+  });
+  return win;
 }
+
+/** IPC calls whose changes the other main windows have to show. */
+const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:delete', 'accounts:setGroups', 'accounts:reorder',
+  'accounts:importThunderbird', 'backup:import', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
+const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync']);
+const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
+  'mail:importMessages', 'rules:apply', 'mail:cleanup']);
 
 /** Open the composer for a mailto: link (now or as soon as the window is ready). */
 function openMailto(url) {
@@ -102,7 +149,7 @@ function openMailto(url) {
   if (!fields) return;
   if (mainWindow && !mainWindow.webContents.isLoading()) {
     tray.showWindow();
-    toWindow('mailto', fields);
+    toMainWindow('mailto', fields);
   } else {
     pendingMailto = fields;
   }
@@ -179,7 +226,12 @@ function handle(channel, fn, withEvent = false) {
     if (!ownPage(event)) return { ok: false, error: 'Not allowed', code: null, vars: null };
     try {
       // withEvent: the handler gets the IPC event first (to find the window).
-      return { ok: true, data: await (withEvent ? fn(event, ...args) : fn(...args)) };
+      const data = await (withEvent ? fn(event, ...args) : fn(...args));
+      // Several main windows: the others reload what changed.
+      if (CHANGES_SETTINGS.has(channel)) toOtherWindows(event.sender, 'state:changed');
+      else if (CHANGES_MAIL.has(channel)) toOtherWindows(event.sender, 'mail:changed', { accountId: args[0], fromWindow: true });
+      else if (CHANGES_CONTACTS.has(channel)) toOtherWindows(event.sender, 'contacts:changed');
+      return { ok: true, data };
     } catch (err) {
       // `code` lets the renderer show a translated, more helpful message.
       // `vars` fill in the translated message (names, server answers).
@@ -427,6 +479,7 @@ function registerIpc() {
   handle('mail:list', (id, folder, page, query) => mail.listMessages(id, folder, page, query));
   handle('mail:get', (id, folder, uid, opts) => mail.getMessage(id, folder, uid, opts));
   handle('mail:flags', (id, folder, uid, flags) => mail.setFlags(id, folder, uid, flags));
+  handle('mail:tags', (id, folder, uid, add, remove) => mail.setTags(id, folder, uid, add, remove));
   handle('mail:move', (id, folder, uid, target) => mail.moveMessage(id, folder, uid, target));
   handle('mail:delete', (id, folder, uid) => mail.deleteMessage(id, folder, uid));
   handle('mail:send', (id, message) => mail.sendMail(id, message));
@@ -442,7 +495,7 @@ function registerIpc() {
   // Read receipts: send (true) or refuse (false); texts in the user's language.
   handle('mail:receipt', (id, folder, uid, send, texts) => mail.answerReceipt(id, folder, uid, !!send, texts));
   // Smart mailboxes, rules, cleaning up, storage space.
-  handle('mail:smart', (ids, kind, since) => mail.smartList(ids, kind, since));
+  handle('mail:smart', (ids, kind, since, tag) => mail.smartList(ids, kind, since, tag));
   handle('rules:apply', (id) => mail.applyRules(id));
   handle('mail:cleanup', (id) => mail.cleanup(id));
   handle('mail:quota', (id) => mail.quota(id));
@@ -533,7 +586,7 @@ function registerIpc() {
   // Reply/forward from a message window: the composer is in the main window.
   handle('window:compose', (kind, id, folder, uid) => {
     tray.showWindow();
-    toWindow('composeFor', { kind, accountId: id, folder, uid });
+    toMainWindow('composeFor', { kind, accountId: id, folder, uid });
   });
 
   // Backup and restore of settings and accounts (never passwords).
@@ -604,7 +657,7 @@ function registerIpc() {
       filters: [{ name: 'mbox', extensions: ['mbox'] }]
     });
     if (canceled || !filePath) return null;
-    return mail.exportFolder(id, folder, filePath, (done, total) => toWindow('progress', { done, total }));
+    return mail.exportFolder(id, folder, filePath, (done, total) => toMainWindow('progress', { done, total }));
   });
   handle('mail:importMessages', async (id, folder, asFolder) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -612,7 +665,7 @@ function registerIpc() {
       filters: asFolder ? undefined : [{ name: 'E-Mail (mbox, eml, emlx)', extensions: ['mbox', 'eml', 'emlx', '*'] }]
     });
     if (canceled || !filePaths.length) return null;
-    return mail.importFiles(id, folder, filePaths, (done, total) => toWindow('progress', { done, total }));
+    return mail.importFiles(id, folder, filePaths, (done, total) => toMainWindow('progress', { done, total }));
   });
 
   // Choose files to attach; only paths are returned to the renderer.
@@ -625,7 +678,15 @@ function registerIpc() {
     .filter((p) => typeof p === 'string' && fs.existsSync(p) && fs.statSync(p).isFile())
     .map((p) => ({ path: p, name: path.basename(p), size: fs.statSync(p).size })));
 
+  // Every main window looks for new mail and may ask for the same
+  // notification: the same text within 15 seconds is shown only once.
+  const recentNotes = new Map();
   handle('app:notify', (title, body) => {
+    const key = `${title}\n${body}`;
+    const now = Date.now();
+    for (const [k, at] of recentNotes) if (now - at > 15000) recentNotes.delete(k);
+    if (recentNotes.has(key)) return;
+    recentNotes.set(key, now);
     if (Notification.isSupported()) {
       const n = new Notification({ title, body, silent: false });
       n.on('click', () => tray.showWindow());
@@ -638,6 +699,15 @@ function registerIpc() {
   handle('update:check', () => updater.check(true));
   handle('update:download', () => updater.download());
   handle('update:install', () => updater.install());
+  // A message body for the reading pane: returns a one-off address the
+  // sandboxed iframe loads (see bodyview.js for why srcdoc is not enough).
+  // "Open in new window" on a folder: another main window showing it.
+  handle('window:openMain', (view) => {
+    const ok = view && typeof view === 'object' && ['folder', 'unified', 'smart'].includes(view.type);
+    createWindow(ok ? JSON.parse(JSON.stringify(view)) : null);
+    return true;
+  });
+  handle('view:body', (event, html, remote) => bodyview.add(event.sender, html, remote), true);
 }
 
 /**
@@ -656,7 +726,7 @@ function buildMenu() {
   // print, reply, ...), otherwise to the main window.
   const send = (cmd) => (_item, win) => {
     if (win && messageWindows.has(win) && MESSAGE_WINDOW_COMMANDS.has(cmd)) win.webContents.send('menu', cmd);
-    else { if (win && messageWindows.has(win)) tray.showWindow(); toWindow('menu', cmd); }
+    else { if (win && messageWindows.has(win)) tray.showWindow(); toMainWindow('menu', cmd); }
   };
   // Undo / redo: in a text field the field's own undo, otherwise the last
   // action on messages (delete, move, ...) - the main window decides.
@@ -668,7 +738,8 @@ function buildMenu() {
   const template = menuTemplate(translator(), process.platform === 'darwin', {
     send, edit,
     quit: () => { app.isQuitting = true; app.quit(); },
-    checkUpdates: () => updater.check(true)
+    checkUpdates: () => updater.check(true),
+    newWindow: () => createWindow()
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -688,6 +759,7 @@ app.on('web-contents-created', (_e, contents) => {
 });
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  bodyview.install(protocol);
 });
 
 // macOS delivers mailto: links through "open-url" (also before "ready").
@@ -724,7 +796,7 @@ if (!app.requestSingleInstanceLock()) {
     registerIpc();
     buildMenu();
     createWindow();
-    tray.init({ window: () => mainWindow, t: translator(), send: (cmd) => toWindow('menu', cmd), enabled: settings.showTray !== false });
+    tray.init({ window: () => mainWindow, t: translator(), send: (cmd) => toMainWindow('menu', cmd), enabled: settings.showTray !== false });
 
     // Push: IMAP IDLE tells the window about new messages immediately.
     watcher.init((event) => toWindow('mail:changed', event));
@@ -762,7 +834,7 @@ if (!app.requestSingleInstanceLock()) {
     setTimeout(autoCheck, 10 * 1000);
     setInterval(autoCheck, 12 * 60 * 60 * 1000);
 
-    app.on('activate', () => { if (!mainWindow) createWindow(); else tray.showWindow(); });
+    app.on('activate', () => { if (!mainWindows.size) createWindow(); else tray.showWindow(); });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('will-quit', () => {

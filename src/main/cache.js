@@ -270,6 +270,16 @@ function setFlags(accountId, folder, uid, flags) {
   d.prepare('UPDATE messages SET summary = ? WHERE id = ?').run(JSON.stringify(s), row.id);
 }
 
+/** New tags of a cached message (see mail.setTags). */
+function setTags(accountId, folder, uid, tags) {
+  const d = database();
+  const row = d.prepare('SELECT id, summary FROM messages WHERE account = ? AND folder = ? AND uid = ?').get(accountId, folder, key(uid));
+  if (!row) return;
+  const s = JSON.parse(row.summary);
+  s.tags = Array.isArray(tags) ? tags.map(String) : [];
+  d.prepare('UPDATE messages SET summary = ? WHERE id = ?').run(JSON.stringify(s), row.id);
+}
+
 /**
  * A message was moved. When the new uid is known, the entry (with its
  * source) moves along; otherwise it is dropped and listed again later.
@@ -378,7 +388,9 @@ const SMART = {
   unread: "json_extract(summary, '$.seen') = 0",
   flagged: "json_extract(summary, '$.flagged') = 1",
   today: 'date >= ?',
-  attachments: "json_extract(summary, '$.hasAttachments') = 1"
+  attachments: "json_extract(summary, '$.hasAttachments') = 1",
+  // Messages with a tag (by keyword or name, case ignored; see mail.setTags).
+  tag: "EXISTS (SELECT 1 FROM json_each(summary, '$.tags') WHERE lower(json_each.value) IN (?, ?))",
 };
 
 /**
@@ -391,7 +403,7 @@ const SMART = {
  * @param {{since?: string, limit?: number}} [opts] since: ISO time for "today"
  * @returns {Array<object>} summaries with accountId and folder
  */
-function smartList(accounts, kind, { since = '', limit = 500 } = {}) {
+function smartList(accounts, kind, { since = '', limit = 500, tag = null } = {}) {
   const cond = SMART[kind];
   if (!cond || !accounts.length) return [];
   const parts = [];
@@ -402,6 +414,7 @@ function smartList(accounts, kind, { since = '', limit = 500 } = {}) {
     params.push(a.id, ...ex);
   }
   if (kind === 'today') params.push(String(since));
+  if (kind === 'tag') params.push(String(tag?.keyword || '').toLowerCase(), String(tag?.name || '').toLowerCase());
   const rows = database().prepare(`SELECT account, folder, summary FROM messages
     WHERE (${parts.join(' OR ')}) AND ${cond} ORDER BY date DESC LIMIT ?`).all(...params, limit);
   return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
@@ -415,5 +428,5 @@ function directory() {
 module.exports = {
   directory, loadSqlite, searchIn, smartList,
   setDirectory, close, saveFolders, getFolders, saveList, getList, hasList, getRaw, missingRaw, saveRaw,
-  setFlags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW
+  setFlags, setTags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW
 };

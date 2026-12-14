@@ -412,6 +412,7 @@ function renderSidebar() {
       active: state.current?.type === 'unified' && state.current.groupId === groupId,
       onClick: () => openUnified(groupId)
     }));
+    nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'unified', groupId }));
   }
   // Smart mailboxes and saved searches (over the accounts of the group).
   if (smartOn()) {
@@ -421,6 +422,7 @@ function renderSidebar() {
         active: state.current?.type === 'smart' && state.current.kind === kind,
         onClick: () => openSmart(kind)
       }));
+      nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'smart', kind }));
     }
     for (const s of state.settings.savedSearches || []) {
       const item = sidebarItem({
@@ -433,6 +435,35 @@ function renderSidebar() {
         { icon: 'trash', label: t('deleteSavedSearch'), danger: true, action: () => deleteSavedSearch(s) }
       ]));
       nav.append(item);
+    }
+    // Tags: every tag is a mailbox of the messages carrying it (from the
+    // cache, like the smart mailboxes). The section can be collapsed.
+    if (allTags().length) {
+      const collapsed = collapsedKeys().has('tags');
+      const head = sectionHead(t('tags'), 'edit', t('manageTags'), openTagsDialog);
+      head.classList.toggle('collapsed', collapsed);
+      const twisty = document.createElement('button');
+      twisty.className = 'twisty' + (collapsed ? '' : ' open');
+      twisty.title = t(collapsed ? 'expand' : 'collapse');
+      twisty.innerHTML = icon('chevron');
+      twisty.onclick = (e) => { e.stopPropagation(); toggleCollapsed('tags'); };
+      head.prepend(twisty);
+      head.querySelector('span').onclick = () => toggleCollapsed('tags');
+      nav.append(head);
+      if (!collapsed) {
+        for (const tag of allTags()) {
+          const item = sidebarItem({
+            iconName: 'tag', text: tagName(tag),
+            active: state.current?.type === 'smart' && state.current.kind === 'tag' && state.current.tagId === tag.id,
+            onClick: () => openTagBox(tag)
+          });
+          item.classList.add('tag-item');
+          item.dataset.color = tag.color;
+          item.style.setProperty('--tag-color', tag.color);
+          item.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'smart', kind: 'tag', tagId: tag.id }));
+          nav.append(item);
+        }
+      }
     }
   }
 
@@ -590,6 +621,62 @@ async function openSmart(kind) {
   await openCurrent();
 }
 
+/** Open the mailbox of a tag: its messages in all accounts of the group. */
+async function openTagBox(tag) {
+  state.current = { type: 'smart', kind: 'tag', tagId: tag.id, name: tagName(tag), accountIds: accountsOf(activeGroup()).map((a) => a.id), role: '' };
+  await openCurrent();
+}
+
+/* --- Several main windows ---------------------------------------------- */
+
+/**
+ * What this window was opened for (File → New Window opens the start view,
+ * "Open in new window" a folder, unified inbox or smart mailbox): given by
+ * the main process as ?view=<JSON>.
+ */
+const startView = (() => {
+  try { return JSON.parse(new URLSearchParams(location.search).get('view') || 'null'); } catch { return null; }
+})();
+
+/** Show the start view of this window. */
+async function openStart() {
+  const v = startView;
+  if (v?.type === 'folder') {
+    const f = (state.folders[v.accountId] || []).find((x) => x.path === v.folder);
+    if (f) return openFolder(v.accountId, f);
+  }
+  if (v?.type === 'unified' && (v.groupId === 'all' || groupById(v.groupId)) && hasUnified(v.groupId)) return openUnified(v.groupId);
+  if (v?.type === 'smart') {
+    const tag = v.kind === 'tag' ? allTags().find((x) => x.id === v.tagId) : null;
+    if (tag) return openTagBox(tag);
+    if (SMART_BOXES.some((b) => b[0] === v.kind)) return openSmart(v.kind);
+  }
+  return openGroupStart(activeGroup());
+}
+
+/** Context menu "Open in new window" for a view of the sidebar. */
+function newWindowMenu(e, view) {
+  contextMenu(e, [{ icon: 'window', label: t('openInNewWindow'), action: () => guard(() => api.openMainWindow(view)) }]);
+}
+
+/**
+ * Another main window saved settings, accounts, groups or folders. The
+ * shown group stays this window's own choice; everything else is read
+ * again, and a folder or account that no longer exists is left.
+ */
+async function onStateChanged() {
+  const group = state.settings.activeGroup;
+  const lang = state.settings.language;
+  state.settings = await api.getSettings();
+  state.settings.activeGroup = group;
+  if (state.settings.language !== lang) applyLanguage();
+  await loadSidebar();
+  const cur = state.current;
+  const gone = cur?.type === 'folder' && !(state.folders[cur.accountId] || []).some((f) => f.path === cur.folder);
+  if (state.accounts.length && (!cur || gone)) await openGroupStart(activeGroup());
+  else if (cur) { renderList(); scheduleChecks(); }
+}
+
 /** Open a saved search (full-text search over all folders of the group). */
 async function openSaved(s) {
   state.current = { type: 'saved', id: s.id, query: s.query, name: s.name, accountIds: accountsOf(activeGroup()).map((a) => a.id), role: '' };
@@ -639,6 +726,8 @@ async function openCurrent() {
   state.sel.clear();
   renderSidebar();
   renderMessage();
+  // The window title names the mailbox, which tells several windows apart.
+  document.title = state.current?.name ? `${state.current.name} – MailSpace` : 'MailSpace';
   await loadMessages();
 }
 
@@ -653,7 +742,9 @@ async function fetchPage(page) {
     if (page > 0) return { total: state.total, messages: [] };
     const ids = cur.accountIds;
     // smartList returns a plain list, searchAll a page ({total, messages}).
-    const found = cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday())
+    const tag = cur.kind === 'tag' ? allTags().find((x) => x.id === cur.tagId) : null;
+    if (cur.kind === 'tag' && !tag) return { total: 0, messages: [] };
+    const found = cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday(), tag ? tagRef(tag) : undefined)
       : (await api.searchAll(ids, state.query ? `${cur.query} ${state.query}` : cur.query)).messages || [];
     const messages = state.query && cur.type === 'smart'
       ? found.filter((m) => `${m.subject} ${m.from?.name} ${m.from?.address}`.toLowerCase().includes(state.query.toLowerCase()))
@@ -837,12 +928,14 @@ function renderList() {
     const prio = row.messages.some((x) => x.priority === 'high') ? 'high' : m.priority === 'low' ? 'low' : '';
     const marks = (prio ? `<span class="prio-mark ${prio}" title="${esc(t(prio === 'high' ? 'priorityHigh' : 'priorityLow'))}">${icon(prio === 'high' ? 'priorityHigh' : 'priorityLow')}</span>` : '') +
       (row.messages.some((x) => x.hasAttachments) ? `<span class="att-mark" title="${esc(t('hasAttachments'))}">${icon('attach')}</span>` : '') +
-      (row.flagged ? icon('flag', 'flag-mark') : '');
+      (row.flagged ? icon('flag', 'flag-mark') : '') +
+      tagDotsHtml(row.messages);
     li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
       <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${marks}</div>
       ${showAccount || showFolder ? `<div class="account-tag">${esc(locationOf(m, showFolder))}</div>` : ''}`;
     // Account name in the account's colour (set through the DOM: the CSP
     // allows no inline style attributes).
+    applyTagColors(li);
     const tag = $('.account-tag', li);
     if (tag && accountColor(accountById(m.accountId))) tag.style.color = accountColor(accountById(m.accountId));
     li.onclick = (e) => clickRow(row, index, e);
@@ -1103,7 +1196,8 @@ function renderMessage() {
   // with tracking pixels and link trackers removed and suspicious links
   // marked (render.js).
   const body = MailRender.body(m, { remoteAllowed: state.remoteAllowed, protect: protectOn() });
-  MailRender.showInFrame($('#msg-body'), body.html);
+  const remote = state.remoteAllowed;
+  MailRender.showInFrame($('#msg-body'), body.html, (html) => api.viewBody(html, remote));
   $('#remote-banner').classList.toggle('hidden', !body.hasRemote || state.remoteAllowed);
 
   // Additions around the message. Each one on its own: a problem in one of
@@ -1121,6 +1215,7 @@ function renderMessage() {
   extra(() => renderSenderCheck(m));
   extra(() => renderPrivacyNote(body));
   extra(() => renderPriority(m));
+  extra(() => renderMessageTags(m.summary));
   extra(() => renderReceipt(m));
 
   // Attachments: images and PDFs can be previewed, everything can be saved.
@@ -1306,6 +1401,7 @@ async function messageAction(act) {
     case 'importContacts': return importContactsFile();
     case 'exportContacts': return exportContactsFile();
     case 'rules': return openRulesDialog();
+    case 'manageTags': return openTagsDialog();
     case 'saveSearch': return saveSearch();
     case 'toggleThreads':
       state.settings = await guard(() => api.saveSettings({ conversationView: !threadsOn() })) || state.settings;
@@ -1327,6 +1423,8 @@ async function messageAction(act) {
     case 'print': return m && printMessage(m, 'print');
     case 'savePdf': return m && printMessage(m, 'pdf');
     case 'openWindow': return m && openMessageWindow(m.summary);
+    case 'tag': return tagMenuFromToolbar();
+    case 'clearTags': return clearTags(list);
     case 'flag': {
       const value = !list.every((x) => x.flagged);
       for (const x of list) { x.flagged = value; await guard(() => api.setFlags(x.accountId, x.folder, x.uid, { flagged: value })); }
@@ -1501,6 +1599,8 @@ function rowMenu(e, row, index) {
       ? { icon: 'read', label: t('markRead'), action: act('read') }
       : { icon: 'unread', label: t('markUnread'), action: act('unread') },
     { icon: 'flag', label: t('toggleFlag'), action: act('flag') },
+    // Tags: a second menu at the same place (see tags.js).
+    { icon: 'tag', label: `${t('tags')}…`, action: () => tagMenu({ preventDefault() {}, clientX: e.clientX, clientY: e.clientY }, list) },
     { icon: 'clock', label: `${t('snooze')}…`, action: act('snooze') },
     { icon: 'archive', label: t('archive'), action: act('archive') },
     junk ? { icon: 'notJunk', label: t('notSpam'), action: act('notJunk') } : { icon: 'junk', label: t('markSpam'), action: act('junk') }
@@ -2005,7 +2105,10 @@ function contextMenu(e, items) {
     const b = document.createElement('button');
     b.className = it.danger ? 'danger' : '';
     b.disabled = !!it.disabled;
-    b.innerHTML = `${icon(it.icon || 'folder')}<span>${esc(it.label)}</span>`;
+    // A tag shows its colour instead of an icon, and a check mark when set.
+    b.innerHTML = `${it.swatch ? `<span class="tag-swatch" data-color="${esc(it.swatch)}"></span>` : icon(it.icon || 'folder')}<span>${esc(it.label)}</span>` +
+      (it.checked ? icon('check', 'ctx-check') : '');
+    if (it.swatch) applyTagColors(b);
     b.onclick = () => { closeContextMenu(); it.action(); };
     menu.append(b);
   }
@@ -2028,6 +2131,8 @@ function closeContextMenu() {
 function folderMenu(e, acc, f) {
   const own = f.role === 'folder';
   contextMenu(e, [
+    { label: t('openInNewWindow'), icon: 'window', action: () => guard(() => api.openMainWindow({ type: 'folder', accountId: acc.id, folder: f.path })) },
+    '-',
     { label: t('newSubfolder'), icon: 'folderAdd', action: () => createFolderIn(acc.id, f.path) },
     ...(own ? [
       { label: t('renameFolder'), icon: 'edit', action: () => renameFolderOf(acc.id, f) },
@@ -2192,11 +2297,11 @@ const mod = () => (state.info.platform === 'darwin' ? '⌘' : 'Ctrl+');
 function openShortcuts() {
   const k = mod();
   const rows = [
-    [`${k}N`, t('newMessage')], [`${k}R`, t('reply')], [`${k}Shift+R`, t('replyAll')], [`${k}L`, t('forward')],
+    [`${k}N`, t('newMessage')], [`${k}Shift+N`, t('newWindow')], [`${k}R`, t('reply')], [`${k}Shift+R`, t('replyAll')], [`${k}L`, t('forward')],
     [`${k}Enter`, t('send')], ['F5', t('getMail')], [`${k}K`, t('search')],
     ['↑ ↓ / F B', t('kbNextPrev')], ['Shift+↑ ↓', t('kbExtend')], [`${k}A`, t('kbSelectAll')], ['N', t('kbNextUnread')],
     ['M', t('kbToggleRead')], ['S', t('toggleFlag')], ['A', t('archive')], ['J', t('kbJunk')], ['Shift+J', t('notSpam')],
-    ['Z', t('snooze')], ['Del', t('delete')], ['Enter', t('openInWindow')], [`${k}P`, t('print')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
+    ['1 … 9', t('tags')], ['0', t('removeAllTags')], ['Z', t('snooze')], ['Del', t('delete')], ['Enter', t('openInWindow')], [`${k}P`, t('print')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
   ];
   const dlg = $('#modal');
   dlg.innerHTML = `<div class="modal-head">${esc(t('shortcuts'))}</div>
@@ -2252,7 +2357,9 @@ function onKey(e) {
     '?': () => openShortcuts(),
     F5: () => refreshAll()
   };
-  if (actions[key]) { e.preventDefault(); actions[key](); }
+  if (actions[key]) { e.preventDefault(); actions[key](); return; }
+  // 1–9 set or remove the n-th tag, 0 removes all tags (like Thunderbird).
+  if (/^[0-9]$/.test(key) && !e.shiftKey && state.sel.size && tagKey(key)) e.preventDefault();
 }
 
 /* ------------------------------------------------------------------ */
@@ -2524,6 +2631,8 @@ async function init() {
   document.body.classList.add(state.info.platform);
   applyIcons();
   applyLanguage();
+  // Standard tags get their names in the language in use (see tags.js).
+  await nameDefaultTags();
 
   $('#btn-compose').onclick = () => openCompose();
   $('#btn-refresh').onclick = () => refreshAll();
@@ -2541,6 +2650,8 @@ async function init() {
   $('#btn-more-actions').onclick = (e) => moreMenu(e);
   $('#multi-move').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
   document.querySelectorAll('#reader-multi [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
+  // The tag buttons open the tag menu below themselves.
+  document.querySelectorAll('[data-act="tag"]').forEach((b) => { b.onclick = () => tagMenuBelow(b); });
   let searchTimer;
   $('#search').oninput = (e) => {
     clearTimeout(searchTimer);
@@ -2584,6 +2695,8 @@ async function init() {
     loadScheduled();
   });
   api.onMailto((fields) => openCompose({ ...fields, text: fields.body }));
+  // Another main window changed settings, accounts or folders.
+  api.onStateChanged(onStateChanged);
   api.onComposeFor(composeFor);
   api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
 
@@ -2592,14 +2705,15 @@ async function init() {
   if (await primeFromCache()) {
     renderGroupSwitch();
     renderSidebar();
-    await openGroupStart(activeGroup());
+    await openStart();
     await loadSidebar();
-    if (!state.current && state.accounts.length) await openGroupStart(activeGroup());
+    if (!state.current && state.accounts.length) await openStart();
   } else {
     await loadSidebar();
-    // Start with the unified inbox of the last selected group.
-    if (state.accounts.length) await openGroupStart(activeGroup());
-    else openAccountDialog();
+    // Start with the unified inbox of the last selected group (or the view
+    // this window was opened for).
+    if (state.accounts.length) await openStart();
+    else if (!startView) openAccountDialog();
   }
   scheduleChecks();
   updateBadge();

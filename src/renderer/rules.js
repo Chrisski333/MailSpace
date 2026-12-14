@@ -10,7 +10,7 @@
 const RULE_FIELDS = [['from', 'ruleFrom'], ['to', 'ruleTo'], ['subject', 'subject'], ['any', 'ruleAny'],
   ['hasAttachments', 'hasAttachments'], ['priority', 'priority']];
 const RULE_OPS = [['contains', 'opContains'], ['notContains', 'opNotContains'], ['is', 'opIs'], ['startsWith', 'opStartsWith'], ['endsWith', 'opEndsWith']];
-const RULE_ACTIONS = [['move', 'actMove'], ['read', 'markRead'], ['flag', 'flag'], ['delete', 'actTrash'], ['junk', 'markSpam']];
+const RULE_ACTIONS = [['move', 'actMove'], ['read', 'markRead'], ['flag', 'flag'], ['tag', 'actTag'], ['delete', 'actTrash'], ['junk', 'markSpam']];
 
 /** One line describing a rule (for the list). */
 function ruleSummary(r) {
@@ -20,7 +20,12 @@ function ruleSummary(r) {
     if (c.field === 'priority') return `${field}: ${t({ high: 'priorityHigh', low: 'priorityLow' }[c.value] || 'priorityNormal')}`;
     return `${field} ${t(RULE_OPS.find((o) => o[0] === c.op)?.[1] || 'opContains')} „${c.value}“`;
   }).join(r.match === 'any' ? ` ${t('ruleOr')} ` : ` ${t('ruleAnd')} `);
-  const acts = r.actions.map((a) => t(RULE_ACTIONS.find((x) => x[0] === a.type)?.[1] || 'actMove')).join(', ');
+  const acts = r.actions.map((a) => {
+    const label = t(RULE_ACTIONS.find((x) => x[0] === a.type)?.[1] || 'actMove');
+    // "Set tag: Work" (a deleted tag is shown as "?").
+    if (a.type === 'tag') { const tag = allTags().find((x) => x.id === a.tagId); return `${label}: ${tag ? tagName(tag) : '?'}`; }
+    return label;
+  }).join(', ');
   return `${cond} → ${acts}`;
 }
 
@@ -176,8 +181,16 @@ function editRule(rule) {
         row.className = 'row';
         row.innerHTML = `<select class="re-type">${opts(RULE_ACTIONS, a.type)}</select>
           ${a.type === 'move' ? '<select class="re-folder"></select>' : ''}
+          ${a.type === 'tag' ? `<select class="re-tag">${allTags().map((tag) => `<option value="${esc(tag.id)}" ${tag.id === a.tagId ? 'selected' : ''}>${esc(tagName(tag))}</option>`).join('')}</select>` : ''}
           <button class="icon-btn danger" title="${esc(t('remove'))}" ${r.actions.length > 1 ? '' : 'disabled'}>${icon('close')}</button>`;
-        $('.re-type', row).onchange = (e) => { a.type = e.target.value; if (a.type !== 'move') delete a.folder; else a.folder = ''; render(); };
+        $('.re-type', row).onchange = (e) => {
+          a.type = e.target.value;
+          if (a.type !== 'move') delete a.folder; else a.folder = '';
+          if (a.type !== 'tag') delete a.tagId; else a.tagId = allTags()[0]?.id || '';
+          render();
+        };
+        const tagSel = $('.re-tag', row);
+        if (tagSel) tagSel.onchange = (e) => { a.tagId = e.target.value; };
         const sel = $('.re-folder', row);
         if (sel) {
           if (!r.accountId) {

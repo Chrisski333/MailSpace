@@ -142,6 +142,10 @@
     cleanup: ['M14 3l-4 8', 'M6 11h10l2 10H4z', 'M9 15v6', 'M13 15v6'],
     // Magnifier with a plus: saved search
     savedSearch: ['M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z', 'M15.5 15.5L21 21', 'M10.5 7.5v6', 'M7.5 10.5h6'],
+    // Tag: a price-tag label (coloured tags on messages)
+    tag: ['M3 4v7.2a1 1 0 0 0 .3.7l9 9a1 1 0 0 0 1.4 0l7.2-7.2a1 1 0 0 0 0-1.4l-9-9A1 1 0 0 0 11.2 3H4a1 1 0 0 0-1 1z', 'M7.5 7.5h.01'],
+    // Check mark (a set tag in a menu)
+    check: ['M5 12.5l4.5 4.5L19 7.5'],
     // Person: a contact
     person: ['M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21c.8-4 3.8-6 8-6s7.2 2 8 6'],
     // Several persons: a contact list

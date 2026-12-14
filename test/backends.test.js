@@ -134,7 +134,7 @@ test('Microsoft Graph backend', async (t) => {
   const list = await mail.listMessages('ms', 'IN', 0);
   assert.deepStrictEqual(list.messages[0], {
     uid: 'M1', subject: 'Hi', from: { name: 'F', address: 'f@example.invalid' }, to: [], date: '2024-01-01T10:00:00Z',
-    seen: false, flagged: true, answered: false, size: 0, hasAttachments: false, priority: '', messageId: '<n1@example.invalid>', inReplyTo: '', threadId: 'C1'
+    seen: false, flagged: true, answered: false, size: 0, hasAttachments: false, priority: '', messageId: '<n1@example.invalid>', inReplyTo: '', threadId: 'C1', tags: []
   });
   const m = await mail.getMessage('ms', 'IN', 'M1');
   assert.strictEqual(m.subject, 'Hi 1');
@@ -189,4 +189,46 @@ test('Gmail API backend', async (t) => {
   assert.match(Buffer.from(sent.raw, 'base64url').toString(), /Subject: S/);
   assert.deepStrictEqual(await mail.saveDraft('gm', { to: 'x@example.invalid', subject: 'D' }), { folder: 'DRAFT', uid: 'GD' });
   assert.strictEqual(await mail.findByMessageId('gm', 'INBOX', '<n1@example.invalid>'), 'G1');
+});
+
+/* ------------------------------------------------------------------ */
+/* Tags (3.0.1): Outlook categories, Gmail labels, POP3 index          */
+/* ------------------------------------------------------------------ */
+
+test('tags: Outlook categories through Microsoft Graph', async (t) => {
+  const calls = fakeFetch(t, {
+    'GET /v1.0/me/messages/M1': () => ({ categories: ['Red category', 'Work'] }),
+    'PATCH /v1.0/me/messages/M1': () => ({})
+  });
+  const tags = await mail.setTags('ms', 'IN', 'M1', [{ name: 'Important', keyword: '$label1' }], [{ name: 'work', keyword: '$label2' }]);
+  // Categories nobody asked to remove stay; the name is compared without case.
+  assert.deepStrictEqual(tags, ['Red category', 'Important']);
+  const patch = calls.find((c) => c.key === 'PATCH /v1.0/me/messages/M1');
+  assert.deepStrictEqual(JSON.parse(patch.init.body), { categories: ['Red category', 'Important'] });
+  assert.strictEqual(calls[0].url.searchParams.get('$select'), 'categories');
+});
+
+test('tags: Gmail labels, created when missing', async (t) => {
+  let created = false;
+  const calls = fakeFetch(t, {
+    'GET /gmail/v1/users/me/labels': () => ({ labels: [{ id: 'INBOX', type: 'system' }, { id: 'Label_1', name: 'Work', type: 'user' },
+      ...(created ? [{ id: 'Label_9', name: 'Important', type: 'user' }] : [])] }),
+    'POST /gmail/v1/users/me/labels': () => { created = true; return { id: 'Label_9' }; },
+    'POST /gmail/v1/users/me/messages/G1/modify': () => ({}),
+    'GET /gmail/v1/users/me/messages/G1': () => ({ id: 'G1', labelIds: ['INBOX', 'Label_9'] })
+  });
+  const tags = await mail.setTags('gm', 'INBOX', 'G1', [{ name: 'Important', keyword: '$label1' }], [{ name: 'Work', keyword: '$label2' }]);
+  assert.deepStrictEqual(tags, ['Important']);
+  assert.deepStrictEqual(JSON.parse(calls.find((c) => c.key === 'POST /gmail/v1/users/me/labels').init.body),
+    { name: 'Important', labelListVisibility: 'labelShow', messageListVisibility: 'show' });
+  assert.deepStrictEqual(JSON.parse(calls.find((c) => c.key.endsWith('/modify')).init.body), { addLabelIds: ['Label_9'], removeLabelIds: ['Label_1'] });
+});
+
+test('tags: POP3 messages keep them in the local index', async () => {
+  const { messages } = await mail.listMessages('pop', 'Trash', 0);
+  const uid = messages[0].uid;
+  assert.deepStrictEqual(await mail.setTags('pop', 'Trash', uid, [{ name: 'Work', keyword: '$label2' }, { name: 'Bad', keyword: 'a b(c' }], []), ['$label2', 'a_b_c']);
+  assert.deepStrictEqual(await mail.setTags('pop', 'Trash', uid, [], [{ name: 'Bad', keyword: 'a_b_c' }]), ['$label2']);
+  const again = await mail.listMessages('pop', 'Trash', 0);
+  assert.deepStrictEqual(again.messages.find((m) => m.uid === uid).tags, ['$label2']);
 });

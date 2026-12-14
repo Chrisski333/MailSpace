@@ -355,3 +355,24 @@ dialog.wide { width: min(1000px, 96vw); }
 .identity-row { display: grid; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .identity-row textarea, #identity-box textarea { width: 100%; resize: vertical; }
 #identity-box, #cleanup-box { display: grid; gap: 8px; }
+
+/* Tags (tags.js): dots in the list, pills in the reading pane, colour
+   swatches in menus and the sidebar. The colour comes from --tag-color,
+   set per element through the DOM. */
+#message-list .tag-dots { display: inline-flex; gap: 3px; align-items: center; margin-left: 2px; }
+.tag-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tag-color, var(--muted)); box-shadow: 0 0 0 1px var(--bg); }
+.tag-swatch { width: 12px; height: 12px; border-radius: 50%; background: var(--tag-color, var(--muted)); flex: none; margin: 0 2px; }
+#ctx-menu .ctx-check { margin-left: auto; }
+.tag-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tag-pill { height: 20px; padding: 0 6px; gap: 4px; border-radius: 10px; font-size: 11px; font-weight: 600;
+  border: 1px solid var(--tag-color, var(--border)); color: var(--fg);
+  background: color-mix(in srgb, var(--tag-color, transparent) 18%, transparent); }
+.tag-pill .icon { width: 10px; height: 10px; opacity: .55; }
+.tag-pill:hover .icon { opacity: 1; }
+.folder.tag-item:not(.active) .folder-label .icon { color: var(--tag-color); }
+.tag-row input[type="color"] { width: 34px; height: 28px; padding: 2px; flex: none; }
+#picker.tags { width: min(640px, 94vw); }
+.tag-row { flex-wrap: nowrap; }
+.tag-row .tg-name { flex: 1; min-width: 0; }
+.tag-row button { flex: none; }
+.tag-row .tag-key { font-size: 11px; width: 110px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -73,7 +73,8 @@ inspired by Apple Mail and Mozilla Thunderbird.
   quoted and forwarded text is ignored
 - **Backup and restore** of settings, accounts and groups (Settings or File → Import/Export), e.g. for
   a new computer. The file contains **no passwords or sign-ins**; restored accounts ask for them once
-- Privacy: remote images blocked by default, HTML mails sanitised and shown in a script-free sandbox
+- Privacy: remote images blocked by default ("Load images" allows them for the shown message), HTML mails
+  sanitised and shown in a script-free sandbox with a content policy of their own
 - **Tracking protection** (can be switched off in the settings): tracking pixels (tiny or hidden images,
   known read-receipt services) are removed even when remote images are loaded, and tracking
   parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed from links. A line above the
@@ -94,8 +95,17 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Smart mailboxes**: Unread, Flagged, Today and With attachments over all accounts of the shown
   group (can be switched off in the settings); any search can be **saved** as its own mailbox
   (button next to the search field; rename or delete by right-click)
+- **Tags** in colours (Message → Tags, context menu, toolbar, keys `1`–`9`, `0` removes all): stored
+  on the server, so they also appear in other mail programs and on other computers - as IMAP keywords
+  on IMAP servers (the five standard tags use Thunderbird's `$label1`–`$label5`), as labels in Gmail
+  (created when missing) and as categories in Outlook.com / Microsoft 365; POP3 accounts keep them on
+  the computer. Every tag is also a mailbox in the sidebar; rules can set tags; names and colours are
+  managed in Message → Manage Tags
+- **Several main windows** (File → New Window, `Ctrl/Cmd+Shift+N`, or "Open in new window" on a folder,
+  unified inbox, smart mailbox or tag): each window has its own folder, selection and search; changes
+  made in one window (messages, settings, accounts, folders) appear in the others
 - **Rules** (File → Rules): conditions on sender, recipient, subject, any header text, attachments
-  or importance (all/any of them) with the actions move to a folder, mark read, flag, move to the
+  or importance (all/any of them) with the actions move to a folder, mark read, flag, set a tag, move to the
   trash or mark as spam. Rules run on new messages of the inbox; "Apply now" runs them on the
   messages already there
 - **Block sender** (context menu or menu Message): messages of a blocked address or `@domain` go to
