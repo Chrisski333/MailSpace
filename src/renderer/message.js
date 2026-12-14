@@ -86,33 +86,8 @@ function render() {
   note.classList.toggle('warn', !!body.warnings);
   note.innerHTML = parts.length ? `${icon(body.warnings ? 'warning' : 'shield')}<span>${esc(parts.join(' · '))}</span>` : '';
 
-  // Attachments
-  const box = $('#msg-attachments');
-  box.innerHTML = '';
-  for (const a of m.attachments) {
-    const previewable = /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(a.contentType) || /pdf/i.test(a.contentType) || /\.pdf$/i.test(a.filename);
-    const chip = document.createElement('span');
-    chip.className = 'att';
-    chip.innerHTML = `<button class="att-main" title="${esc(previewable ? t('preview') : t('saveAttachment'))}">${icon(previewable ? 'eye' : 'attach')}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span></button>
-      <button class="att-save icon-btn" title="${esc(t('saveAttachment'))}">${icon('download')}</button>`;
-    const save = () => guard(async () => { if (await api.saveAttachment(ref.accountId, ref.folder, ref.uid, a.index)) toast(t('attachmentSaved')); });
-    $('.att-save', chip).onclick = save;
-    $('.att-main', chip).onclick = () => (previewable ? preview(a) : save());
-    box.append(chip);
-  }
-}
-
-/** Image in a dialog, PDF in a viewer window (opened by main). */
-async function preview(a) {
-  const res = await guard(() => api.previewAttachment(ref.accountId, ref.folder, ref.uid, a.index));
-  if (!res || res.kind !== 'image') return;
-  const dlg = $('#picker');
-  dlg.innerHTML = `<div class="modal-head">${esc(res.filename)}</div>
-    <div class="modal-body preview"><img alt=""></div>
-    <div class="modal-foot"><span class="spacer"></span><button id="pv-close" class="primary">${esc(t('close'))}</button></div>`;
-  $('img', dlg).src = res.url; // data: URL created by the main process
-  $('#pv-close', dlg).onclick = () => dlg.close();
-  dlg.showModal();
+  // Attachments: previews and saving (attachments.js).
+  renderAttachmentBox($('#msg-attachments'), ref, m.attachments);
 }
 
 /* --- Actions ------------------------------------------------------------ */

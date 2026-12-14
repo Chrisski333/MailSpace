@@ -425,6 +425,9 @@ async function loopbackRedirect(host, makeAuthUrl, onRedirect) {
  *        a one-time sign-in that only needs an access token (e.g. reading
  *        the account's contacts, see contacts-sources.js); no refresh
  *        token is required or kept
+ * @param {boolean} [options.keep] with `scope`: a lasting sign-in that does
+ *        return a refresh token (e.g. OneDrive or Google Drive for large
+ *        attachments, see filelink.js)
  * @returns {Promise<{refreshToken:string, accessToken:string, expires:number, email:string}>}
  *          `email` is the address of the account chosen in the browser.
  */
@@ -432,7 +435,7 @@ async function signIn(provider, loginHint, api = '', options = {}) {
   const client = clientFor(provider);
   const ep = ENDPOINTS[provider];
   const scope = options.scope || scopeFor(provider, api);
-  const oneTime = !!options.scope;
+  const oneTime = !!options.scope && !options.keep;
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
@@ -481,6 +484,28 @@ async function signIn(provider, loginHint, api = '', options = {}) {
   return loopbackRedirect(ep.redirectHost,
     (uri) => { redirectUri = uri; return authUrl(uri); },
     (url) => exchange(url, redirectUri));
+}
+
+/**
+ * New access token from a refresh token for other permissions than the
+ * mail access (filelink.js keeps such tokens of its own).
+ * @returns {Promise<{accessToken: string, refreshToken: string, expires: number}>}
+ *          refreshToken is the new one when the provider rotated it, else the old one
+ */
+async function refreshWith(provider, refreshToken, scope) {
+  const client = clientFor(provider);
+  const tokens = await tokenRequest(provider, {
+    client_id: client.id,
+    ...(client.secret ? { client_secret: client.secret } : {}),
+    grant_type: 'refresh_token',
+    refresh_token: refreshToken,
+    scope
+  });
+  return {
+    accessToken: tokens.access_token,
+    refreshToken: tokens.refresh_token || refreshToken,
+    expires: Date.now() + (tokens.expires_in - 60) * 1000
+  };
 }
 
 /** In-memory cache of access tokens, keyed by account id. */
@@ -533,4 +558,4 @@ async function refreshAccessToken(account) {
   return tokens.access_token;
 }
 
-module.exports = { signIn, getAccessToken, invalidate, resolveClient, builtInClients, scopeFor, ENDPOINTS, FORMATS };
+module.exports = { signIn, refreshWith, getAccessToken, invalidate, resolveClient, builtInClients, scopeFor, ENDPOINTS, FORMATS };

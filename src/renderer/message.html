@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <!-- Same strict policy as the main window (see index.html). -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data: mailspace-view:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data: mailspace-view:; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>MailSpace</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -51,6 +51,7 @@
   <script src="../shared/i18n.js"></script>
   <script src="icons.js"></script>
   <script src="render.js"></script>
+  <script src="attachments.js"></script>
   <script src="message.js"></script>
 </body>
 </html>

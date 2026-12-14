@@ -5,7 +5,7 @@
   <!-- Strict CSP: only local scripts/styles; message bodies render inside a
        separate sandboxed iframe with their own policy. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data: mailspace-view:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' about: data: mailspace-view:; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>MailSpace</title>
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -45,6 +45,8 @@
         <div>
           <h2 id="folder-title" data-i18n="welcome"></h2>
           <span id="folder-count" class="muted"></span>
+          <!-- Sort and group the list (menu) -->
+          <button id="btn-sort" class="icon-btn" data-i18n-title="sortBy"><span data-icon="sort"></span></button>
         </div>
         <div class="search-box"><span data-icon="search"></span><input id="search" type="search" data-i18n-ph="search">
           <!-- Search scope: this folder / all folders (local full-text index) -->
@@ -116,6 +118,11 @@
           <button id="btn-mdn-send" data-i18n="sendReceipt"></button>
           <button id="btn-mdn-ignore" data-i18n="ignore"></button>
         </div>
+        <!-- Newsletter / mailing list: leave it with one click (see unsubscribe.js) -->
+        <div id="unsub-banner" class="banner hidden">
+          <span data-icon="unsubscribe"></span><span data-i18n="unsubscribeNote"></span><span class="spacer"></span>
+          <button id="btn-unsubscribe" data-i18n="unsubscribe"></button>
+        </div>
         <div id="msg-privacy" class="privacy-note hidden"></div>
         <div id="remote-banner" class="banner hidden">
           <span data-i18n="remoteBlocked"></span>
@@ -144,6 +151,9 @@
   <script src="contacts.js"></script>
   <script src="rules.js"></script>
   <script src="tags.js"></script>
+  <script src="attachments.js"></script>
+  <script src="vacation.js"></script>
+  <script src="filelink.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

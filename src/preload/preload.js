@@ -64,7 +64,25 @@ contextBridge.exposeInMainWorld('mailspace', {
   importMessages: (id, folder, asFolder) => call('mail:importMessages', id, folder, asFolder),
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
   previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
+  /** Save all attachments of a message into a chosen folder: { count, folder } or null. */
+  saveAllAttachments: (id, folder, uid) => call('mail:saveAllAttachments', id, folder, uid),
+  /** Attachments of several messages [{accountId, folder, uid}] (overview of a folder). */
+  attachmentList: (items) => call('mail:attachmentList', items),
+  /** Save chosen attachments [{accountId, folder, uid, index}] into a chosen folder. */
+  saveAttachmentsTo: (items) => call('mail:saveAttachmentsTo', items),
   pickFiles: () => call('dialog:pickFiles'),
+  /** Services for large attachments (without passwords). */
+  filelinks: () => call('filelink:list'),
+  saveFilelink: (service, secret) => call('filelink:save', service, secret),
+  deleteFilelink: (id) => call('filelink:delete', id),
+  /** Upload a file and get its link: { url, name, size }. */
+  uploadFilelink: (id, path) => call('filelink:upload', id, path),
+  onFilelinkProgress: (cb) => ipcRenderer.on('filelink:progress', (_e, p) => cb(p)),
+  /** Out-of-office reply of an account on its server: { method, server?, enabled, start, end, subject, message }. */
+  getVacation: (id, server) => call('vacation:get', id, server),
+  setVacation: (id, form, server) => call('vacation:set', id, form, server),
+  /** Unsubscribe from the list a message came from: { done, method, host, url? }. */
+  unsubscribe: (id, folder, uid) => call('mail:unsubscribe', id, folder, uid),
   pickImages: () => call('dialog:pickImages'),
   spellLanguages: () => call('spell:languages'),
   setSpellLanguages: (codes) => call('spell:set', codes),

@@ -380,64 +380,271 @@ function folderTree(accountId) {
   return list;
 }
 
-/**
- * The entries of the "Mailboxes" section: scheduled messages, the unified
- * inbox, the smart mailboxes and the saved searches.
+/* --- Configurable sidebar (3.1.0) ------------------------------------ */
+
+/*
+ * The sidebar is made of blocks: the section "Mailboxes", the section
+ * "Tags" and one block per account. All of them can be dragged to another
+ * place by their header, the entries of "Mailboxes" and the tags inside
+ * their section. The orders are kept in the settings:
+ *   sidebarOrder  ['mailboxes', 'tags', 'a:<accountId>', ...]
+ *   mailboxOrder  ['unified', 'smart:unread', 'saved:<id>', 'scheduled', ...]
+ * The accounts keep their own order (accounts:reorder) as well: it is used
+ * by the unified inbox and the account lists, and the account places in
+ * sidebarOrder are always filled in that order.
  */
-function renderMailboxes(nav, groupId, members) {
-  if (state.scheduled.length) {
-    nav.append(sidebarItem({ iconName: 'clock', text: t('scheduled'), badge: state.scheduled.length, onClick: openScheduledDialog }));
+
+/** What is being dragged in the sidebar: { kind: 'block'|'box'|'tag', key }. */
+let sidebarDrag = null;
+
+/** Remove all drop marks of the sidebar. */
+function clearSidebarMarks() {
+  $('#accounts').querySelectorAll('.drop-before, .drop-after, .dragging')
+    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging'));
+}
+
+/**
+ * Order the sidebar blocks (keys) as stored. Keys the stored order does not
+ * know are added: the sections in front, accounts at the end. The places of
+ * the accounts are then filled with the accounts in their own order.
+ * @param {string[]} keys the blocks shown now
+ * @returns {string[]}
+ */
+function orderedBlocks(keys) {
+  const shown = new Set(keys);
+  const stored = (state.settings.sidebarOrder || []).filter((k) => shown.has(k));
+  const missing = keys.filter((k) => !stored.includes(k));
+  const order = [...missing.filter((k) => !k.startsWith('a:')), ...stored, ...missing.filter((k) => k.startsWith('a:'))];
+  const accounts = keys.filter((k) => k.startsWith('a:')); // already in account order
+  let next = 0;
+  return order.map((k) => (k.startsWith('a:') ? accounts[next++] : k));
+}
+
+/**
+ * Merge a new order of the shown keys into a stored order that may also
+ * contain keys not shown now (accounts of other groups, a hidden section):
+ * those keep their places.
+ */
+function mergeOrder(stored, shownOrder) {
+  const shown = new Set(shownOrder);
+  let next = 0;
+  const merged = (stored || []).map((k) => (shown.has(k) ? shownOrder[next++] : k));
+  return [...merged, ...shownOrder.slice(next)];
+}
+
+/** Put `moved` before or after `target` in a list of keys. */
+function placeKey(list, moved, target, after) {
+  const out = list.filter((k) => k !== moved);
+  const at = out.indexOf(target);
+  if (at < 0) return list;
+  out.splice(after ? at + 1 : at, 0, moved);
+  return out;
+}
+
+/**
+ * Make an element a drop place for one kind of dragged thing: the
+ * top part (the upper half, at most the header) means before, the rest after.
+ * `onDrop(movedKey, targetKey, after)` stores the new order.
+ */
+function dropPlace(el, kind, key, onDrop) {
+  el.addEventListener('dragover', (e) => {
+    if (sidebarDrag?.kind !== kind || sidebarDrag.key === key) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    // Small entries: upper or lower half. Tall blocks (an account with its
+    // folders): only the top (the header) means "before", everything
+    // below "after" - the lower half may be out of view.
+    const r = el.getBoundingClientRect();
+    const after = e.clientY > r.top + Math.min(r.height / 2, 14);
+    $('#accounts').querySelectorAll('.drop-before, .drop-after').forEach((x) => x.classList.remove('drop-before', 'drop-after'));
+    el.classList.add(after ? 'drop-after' : 'drop-before');
+  });
+  el.addEventListener('dragleave', (e) => {
+    if (!el.contains(e.relatedTarget)) el.classList.remove('drop-before', 'drop-after');
+  });
+  el.addEventListener('drop', async (e) => {
+    if (sidebarDrag?.kind !== kind) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const after = el.classList.contains('drop-after');
+    const moved = sidebarDrag.key;
+    sidebarDrag = null;
+    clearSidebarMarks();
+    if (moved !== key) await onDrop(moved, key, after);
+  });
+}
+
+/** Let an element be dragged as `kind`/`key` (its handle starts the drag). */
+function dragSource(handle, el, kind, key, label) {
+  handle.draggable = true;
+  handle.classList.add('drag-handle');
+  handle.addEventListener('dragstart', (e) => {
+    e.stopPropagation();
+    sidebarDrag = { kind, key };
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', label || key);
+    el.classList.add('dragging');
+  });
+  handle.addEventListener('dragend', () => { sidebarDrag = null; clearSidebarMarks(); });
+}
+
+/** Move a sidebar block (section or account) before or after another one. */
+async function moveBlock(movedKey, targetKey, after) {
+  const shown = [...$('#accounts').querySelectorAll(':scope > .sidebar-block')].map((b) => b.dataset.key);
+  const order = placeKey(shown, movedKey, targetKey, after);
+  const sidebarOrder = mergeOrder(state.settings.sidebarOrder || [], order);
+  state.settings.sidebarOrder = sidebarOrder;
+  // An account changed its place among the accounts: their own order follows.
+  const shownAccounts = order.filter((k) => k.startsWith('a:')).map((k) => k.slice(2));
+  const before = shown.filter((k) => k.startsWith('a:')).map((k) => k.slice(2));
+  let accountOrder = null;
+  if (shownAccounts.join() !== before.join()) {
+    accountOrder = mergeOrder(state.accounts.map((a) => a.id), shownAccounts);
+    state.accounts.sort((a, b) => accountOrder.indexOf(a.id) - accountOrder.indexOf(b.id));
   }
+  renderSidebar();
+  state.settings = await guard(() => api.saveSettings({ sidebarOrder })) || state.settings;
+  if (accountOrder) {
+    await guard(() => api.reorderAccounts(accountOrder));
+    // The unified inbox lists accounts in this order as well.
+    if (state.current?.type === 'unified') state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
+  }
+}
+
+/** "Move up" / "Move down" for a block, from its context menu. */
+function blockMoveItems(key) {
+  const shown = [...$('#accounts').querySelectorAll(':scope > .sidebar-block')].map((b) => b.dataset.key);
+  const i = shown.indexOf(key);
+  return [
+    { icon: 'arrowUp', label: t('moveUp'), disabled: i <= 0, action: () => moveBlock(key, shown[i - 1], false) },
+    { icon: 'arrowDown', label: t('moveDown'), disabled: i < 0 || i >= shown.length - 1, action: () => moveBlock(key, shown[i + 1], true) }
+  ];
+}
+
+/** A block of the sidebar: a <div> with its key, to be filled by the caller. */
+function sidebarBlock(key, className = '') {
+  const block = document.createElement('div');
+  block.className = `sidebar-block ${className}`.trim();
+  block.dataset.key = key;
+  dropPlace(block, 'block', key, moveBlock);
+  return block;
+}
+
+/**
+ * The section "Mailboxes": scheduled messages, the unified inbox, the
+ * smart mailboxes and the saved searches, in the order the user chose.
+ * Returns null when there is nothing to show.
+ */
+function mailboxesBlock(groupId, members) {
+  const items = mailboxEntries(groupId, members);
+  if (!items.length) return null;
+  const block = sidebarBlock('mailboxes', 'section-block');
+  const { head, collapsed } = collapsibleHead(t('mailboxes'), 'mailboxes');
+  // Collapsed: the unread messages of the unified inbox next to the name.
+  const unread = hasUnified(groupId) ? members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0) : 0;
+  if (collapsed && unread) {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    b.textContent = unread;
+    head.append(b);
+  }
+  head.title = t('dragToReorder');
+  head.addEventListener('contextmenu', (e) => contextMenu(e, blockMoveItems('mailboxes')));
+  dragSource(head, block, 'block', 'mailboxes', t('mailboxes'));
+  block.append(head);
+  if (collapsed) return block;
+  const order = state.settings.mailboxOrder || [];
+  const rank = (key, i) => { const at = order.indexOf(key); return at < 0 ? 10000 + i : at; };
+  items.map((x, i) => ({ ...x, rank: rank(x.key, i) })).sort((a, b) => a.rank - b.rank).forEach((x, i, list) => {
+    const el = x.el;
+    el.dataset.key = x.key;
+    el.classList.add('box-item');
+    el.title = t('dragToReorder');
+    dragSource(el, el, 'box', x.key, el.textContent.trim());
+    dropPlace(el, 'box', x.key, moveMailbox);
+    // Context menu: the entry's own commands, then moving it.
+    el.addEventListener('contextmenu', (e) => contextMenu(e, [...x.menu, ...(x.menu.length ? ['-'] : []),
+      { icon: 'arrowUp', label: t('moveUp'), disabled: i === 0, action: () => moveMailbox(x.key, list[i - 1].key, false) },
+      { icon: 'arrowDown', label: t('moveDown'), disabled: i === list.length - 1, action: () => moveMailbox(x.key, list[i + 1].key, true) }]));
+    block.append(el);
+  });
+  return block;
+}
+
+/**
+ * The entries of "Mailboxes" in their standard order: { key, el, menu }.
+ * `menu` holds the entry's own context menu items.
+ */
+function mailboxEntries(groupId, members) {
+  const out = [];
+  if (state.scheduled.length) {
+    out.push({ key: 'scheduled', menu: [], el: sidebarItem({ iconName: 'clock', text: t('scheduled'), badge: state.scheduled.length, onClick: openScheduledDialog }) });
+  }
+  const inWindow = (view) => ({ icon: 'window', label: t('openInNewWindow'), action: () => guard(() => api.openMainWindow(view)) });
   if (hasUnified(groupId)) {
-    nav.append(sidebarItem({
-      iconName: 'unified',
-      text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
-      badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
-      active: state.current?.type === 'unified' && state.current.groupId === groupId,
-      onClick: () => openUnified(groupId)
-    }));
-    nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'unified', groupId }));
+    out.push({
+      key: 'unified',
+      menu: [inWindow({ type: 'unified', groupId })],
+      el: sidebarItem({
+        iconName: 'unified',
+        text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
+        badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
+        active: state.current?.type === 'unified' && state.current.groupId === groupId,
+        onClick: () => openUnified(groupId)
+      })
+    });
   }
   // Smart mailboxes and saved searches (over the accounts of the group).
   if (smartOn()) {
     for (const [kind, iconName, label] of SMART_BOXES) {
-      nav.append(sidebarItem({
-        iconName, text: t(label),
-        active: state.current?.type === 'smart' && state.current.kind === kind,
-        onClick: () => openSmart(kind)
-      }));
-      nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'smart', kind }));
+      out.push({
+        key: `smart:${kind}`,
+        menu: [inWindow({ type: 'smart', kind })],
+        el: sidebarItem({ iconName, text: t(label), active: state.current?.type === 'smart' && state.current.kind === kind, onClick: () => openSmart(kind) })
+      });
     }
     for (const s of state.settings.savedSearches || []) {
-      const item = sidebarItem({
-        iconName: 'savedSearch', text: s.name,
-        active: state.current?.type === 'saved' && state.current.id === s.id,
-        onClick: () => openSaved(s)
+      out.push({
+        key: `saved:${s.id}`,
+        menu: [
+          { icon: 'edit', label: t('rename'), action: () => renameSavedSearch(s) },
+          { icon: 'trash', label: t('deleteSavedSearch'), danger: true, action: () => deleteSavedSearch(s) }
+        ],
+        el: sidebarItem({ iconName: 'savedSearch', text: s.name, active: state.current?.type === 'saved' && state.current.id === s.id, onClick: () => openSaved(s) })
       });
-      item.addEventListener('contextmenu', (e) => contextMenu(e, [
-        { icon: 'edit', label: t('rename'), action: () => renameSavedSearch(s) },
-        { icon: 'trash', label: t('deleteSavedSearch'), danger: true, action: () => deleteSavedSearch(s) }
-      ]));
-      nav.append(item);
     }
   }
+  return out;
+}
+
+/** Put an entry of "Mailboxes" before or after another one and store it. */
+async function moveMailbox(movedKey, targetKey, after) {
+  const shown = [...$('#accounts').querySelectorAll('.box-item')].map((el) => el.dataset.key);
+  const mailboxOrder = mergeOrder(state.settings.mailboxOrder || [], placeKey(shown, movedKey, targetKey, after));
+  state.settings.mailboxOrder = mailboxOrder;
+  renderSidebar();
+  state.settings = await guard(() => api.saveSettings({ mailboxOrder })) || state.settings;
 }
 
 /**
- * The "Tags" section: every tag is a mailbox of the messages carrying it
- * (from the cache, like the smart mailboxes). The section can be collapsed,
- * and the tags can be put into another order by dragging them (or with
- * "Move up"/"Move down" in their context menu). The order is that of
- * settings.tags, so the keys 1-9 follow it.
+ * The section "Tags": every tag is a mailbox of the messages carrying it
+ * (from the cache, like the smart mailboxes). The section can be collapsed
+ * and moved as a whole; the tags inside can be put into another order by
+ * dragging them (or "Move up"/"Move down" in their context menu). The
+ * order is that of settings.tags, so the keys 1-9 follow it.
  */
-function renderTagSection(nav) {
+function tagsBlock() {
   const tags = allTags();
-  if (!tags.length) return;
+  if (!tags.length) return null;
+  const block = sidebarBlock('tags', 'section-block');
   const { head, collapsed } = collapsibleHead(t('tags'), 'tags', 'edit', t('manageTags'), openTagsDialog);
-  nav.append(head);
-  if (collapsed) return;
-  const box = document.createElement('div');
-  box.className = 'tag-list';
+  head.title = t('dragToReorder');
+  head.addEventListener('contextmenu', (e) => contextMenu(e, [...blockMoveItems('tags'), '-',
+    { icon: 'edit', label: t('manageTags'), action: openTagsDialog }]));
+  dragSource(head, block, 'block', 'tags', t('tags'));
+  block.append(head);
+  if (collapsed) return block;
   tags.forEach((tag, i) => {
     const item = sidebarItem({
       iconName: 'tag', text: tagName(tag),
@@ -448,8 +655,9 @@ function renderTagSection(nav) {
     item.dataset.id = tag.id;
     item.dataset.color = tag.color;
     item.style.setProperty('--tag-color', tag.color);
-    item.draggable = true;
     item.title = t('dragToReorder');
+    dragSource(item, item, 'tag', tag.id, tagName(tag));
+    dropPlace(item, 'tag', tag.id, moveTag);
     item.addEventListener('contextmenu', (e) => contextMenu(e, [
       { icon: 'window', label: t('openInNewWindow'), action: () => guard(() => api.openMainWindow({ type: 'smart', kind: 'tag', tagId: tag.id })) },
       '-',
@@ -458,48 +666,9 @@ function renderTagSection(nav) {
       '-',
       { icon: 'edit', label: t('manageTags'), action: openTagsDialog }
     ]));
-    box.append(item);
+    block.append(item);
   });
-  nav.append(box);
-  enableTagDrag(box);
-}
-
-/** Drag and drop of tags in the sidebar (the same marks as for accounts). */
-function enableTagDrag(box) {
-  let dragId = null;
-  const clear = () => box.querySelectorAll('.drop-before, .drop-after, .dragging')
-    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging'));
-  box.querySelectorAll('.tag-item').forEach((item) => {
-    item.addEventListener('dragstart', (e) => {
-      dragId = item.dataset.id;
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', tagName(allTags().find((x) => x.id === dragId) || {}));
-      item.classList.add('dragging');
-    });
-    item.addEventListener('dragend', () => { dragId = null; clear(); });
-    item.addEventListener('dragover', (e) => {
-      if (!dragId || dragId === item.dataset.id) return;
-      e.preventDefault();
-      e.stopPropagation();
-      e.dataTransfer.dropEffect = 'move';
-      const r = item.getBoundingClientRect();
-      const after = e.clientY > r.top + r.height / 2;
-      box.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
-      item.classList.add(after ? 'drop-after' : 'drop-before');
-    });
-    item.addEventListener('dragleave', (e) => {
-      if (!item.contains(e.relatedTarget)) item.classList.remove('drop-before', 'drop-after');
-    });
-    item.addEventListener('drop', async (e) => {
-      if (!dragId) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const after = item.classList.contains('drop-after');
-      const moved = dragId;
-      clear();
-      if (moved !== item.dataset.id) await moveTag(moved, item.dataset.id, after);
-    });
-  });
+  return block;
 }
 
 /** Put a tag before or after another one and store the new order. */
@@ -517,6 +686,7 @@ async function moveTag(movedId, targetId, after) {
   state.settings = await guard(() => api.saveSettings({ tags: list })) || state.settings;
   nameDefaultTags();
 }
+
 /** Let messages be dropped onto a folder entry (moves them there). */
 function makeDropTarget(el, accountId, folderPath) {
   el.addEventListener('dragover', (e) => {
@@ -556,42 +726,25 @@ function renderSidebar() {
     nav.append(p);
     return;
   }
-  // The unified inbox of the selected group (or of all accounts) - only
-  // when it combines at least two accounts - and the scheduled messages.
-  // The section can be collapsed like an account; the tags below have a
-  // section of their own.
-  let boxesCollapsed = false;
-  if (hasUnified(groupId) || state.scheduled.length || smartOn()) {
-    const { head, collapsed } = collapsibleHead(t('mailboxes'), 'mailboxes');
-    boxesCollapsed = collapsed;
-    // Collapsed: the unread messages of the unified inbox next to the name.
-    const unread = hasUnified(groupId) ? members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0) : 0;
-    if (collapsed && unread) {
-      const b = document.createElement('span');
-      b.className = 'badge';
-      b.textContent = unread;
-      head.append(b);
-    }
-    nav.append(head);
-  }
-  if (!boxesCollapsed) renderMailboxes(nav, groupId, members);
-  if (smartOn()) renderTagSection(nav);
-
-  // The member accounts with their folders. Each account is a block that can
-  // be moved by dragging its header (see enableAccountDrag()).
+  // The blocks of the sidebar: the sections and the accounts with their
+  // folders, in the order the user chose (see orderedBlocks()).
+  const blocks = new Map();
+  const boxes = mailboxesBlock(groupId, members);
+  if (boxes) blocks.set('mailboxes', boxes);
+  const tags = smartOn() ? tagsBlock() : null;
+  if (tags) blocks.set('tags', tags);
   for (const acc of members) {
-    const block = document.createElement('div');
-    block.className = 'account-block';
+    const block = sidebarBlock(accountKey(acc.id), 'account-block');
     block.dataset.id = acc.id;
+    blocks.set(accountKey(acc.id), block);
     // The account's colour for its folder icons (see styles.css).
     if (accountColor(acc)) block.style.setProperty('--account-color', accountColor(acc));
     const collapsed = collapsedKeys().has(accountKey(acc.id));
     const head = sectionHead(accountLabel(acc), 'edit', t('editAccount'), () => openAccountDialog(acc));
-    head.classList.add('drag-handle');
     head.classList.toggle('collapsed', collapsed);
     head.classList.toggle('offline', state.offline.has(acc.id));
-    head.draggable = true;
     head.title = t('dragToReorder');
+    dragSource(head, block, 'block', accountKey(acc.id), accountLabel(acc));
     // The arrow (and a click on the name) collapses the account's folder list.
     const twisty = document.createElement('button');
     twisty.className = 'twisty' + (collapsed ? '' : ' open');
@@ -617,7 +770,6 @@ function renderSidebar() {
     }
     head.addEventListener('contextmenu', (e) => accountMenu(e, acc));
     block.append(head);
-    nav.append(block);
     if (collapsed) continue;
     if (needsSecret(acc)) {
       block.append(sidebarItem({ iconName: 'key', text: t('completeAccount'), onClick: () => openAccountDialog(acc) }));
@@ -640,74 +792,9 @@ function renderSidebar() {
       block.append(item);
     }
   }
-  enableAccountDrag(nav);
+  for (const key of orderedBlocks([...blocks.keys()])) nav.append(blocks.get(key));
 }
 
-/* --- Drag and drop: account order ------------------------------------ */
-
-/**
- * Let the user reorder accounts by dragging an account header onto another
- * account block. The upper or lower half of the target decides whether the
- * account is placed before or after it. The new order is stored, so it is
- * the same in every group view and after a restart.
- */
-function enableAccountDrag(nav) {
-  let dragId = null;
-  const clear = () => nav.querySelectorAll('.drop-before, .drop-after, .dragging')
-    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging'));
-
-  nav.querySelectorAll('.account-block').forEach((block) => {
-    const head = $('.drag-handle', block);
-    head.addEventListener('dragstart', (e) => {
-      dragId = block.dataset.id;
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', dragId);
-      block.classList.add('dragging');
-    });
-    head.addEventListener('dragend', () => { dragId = null; clear(); });
-
-    block.addEventListener('dragover', (e) => {
-      if (!dragId || dragId === block.dataset.id) return;
-      e.preventDefault(); // allow dropping here
-      e.dataTransfer.dropEffect = 'move';
-      const r = block.getBoundingClientRect();
-      const after = e.clientY > r.top + r.height / 2;
-      nav.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
-      block.classList.add(after ? 'drop-after' : 'drop-before');
-    });
-    block.addEventListener('dragleave', (e) => {
-      if (!block.contains(e.relatedTarget)) block.classList.remove('drop-before', 'drop-after');
-    });
-    block.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      const after = block.classList.contains('drop-after');
-      const moved = dragId;
-      clear();
-      if (!moved || moved === block.dataset.id) return;
-      await moveAccount(moved, block.dataset.id, after);
-    });
-  });
-}
-
-/**
- * Move one account before or after another and store the order. In a group
- * view only the group's accounts are visible; their new relative order is
- * merged into the full list so that hidden accounts keep their places.
- */
-async function moveAccount(movedId, targetId, after) {
-  const visible = [...$('#accounts').querySelectorAll('.account-block')].map((b) => b.dataset.id)
-    .filter((id) => id !== movedId);
-  visible.splice(visible.indexOf(targetId) + (after ? 1 : 0), 0, movedId);
-  const visibleSet = new Set(visible);
-  let next = 0;
-  const order = state.accounts.map((a) => (visibleSet.has(a.id) ? visible[next++] : a.id));
-
-  state.accounts.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-  renderSidebar();
-  await guard(() => api.reorderAccounts(order));
-  // The unified inbox lists accounts in this order as well.
-  if (state.current?.type === 'unified') state.current.accountIds = accountsOf(state.current.groupId).map((a) => a.id);
-}
 
 /* ------------------------------------------------------------------ */
 /* Message list                                                        */
@@ -1001,8 +1088,122 @@ const threadsOn = () => state.settings.conversationView !== false;
  * message. Each row has a key and its messages, newest first.
  */
 function buildRows() {
-  if (threadsOn()) return Threads.groupThreads(state.messages, msgKey);
-  return state.messages.map((m) => ({ key: msgKey(m), messages: [m], latest: m, unread: m.seen ? 0 : 1, flagged: m.flagged }));
+  const rows = threadsOn() ? Threads.groupThreads(state.messages, msgKey)
+    : state.messages.map((m) => ({ key: msgKey(m), messages: [m], latest: m, unread: m.seen ? 0 : 1, flagged: m.flagged }));
+  return sortRows(rows);
+}
+
+/* --- Sorting and grouping the list (3.1.0) ---------------------------- */
+
+/** Fields the list can be sorted by. */
+const SORT_FIELDS = ['date', 'from', 'subject', 'size'];
+
+/** The chosen order: { field, dir: 'desc'|'asc', groups: boolean }. */
+function listSort() {
+  const s = state.settings.listSort || {};
+  return {
+    field: SORT_FIELDS.includes(s.field) ? s.field : 'date',
+    dir: s.dir === 'asc' ? 'asc' : 'desc',
+    groups: !!s.groups
+  };
+}
+
+/** Does the list show recipients instead of senders (Sent, Drafts)? */
+const listShowsRecipients = () => ['sent', 'drafts'].includes(state.current?.role);
+
+/** Subject without "Re:", "Fwd:" and the like, for sorting and grouping. */
+const baseSubject = (subject) => String(subject || '').replace(/^\s*((re|aw|sv|vs|r|antw|ynt|fwd?|wg|tr|i)\s*(\[\d+\])?\s*:\s*)+/i, '').trim();
+
+/** Name of the sender (or of the first recipient in Sent and Drafts). */
+function personOf(m) {
+  const a = listShowsRecipients() ? (m.to || [])[0] || {} : m.from || {};
+  return a.name || a.address || '';
+}
+
+/** The value a row is sorted by. */
+function sortValue(row, field) {
+  const m = row.latest;
+  if (field === 'from') return personOf(m).toLocaleLowerCase();
+  if (field === 'subject') return baseSubject(m.subject).toLocaleLowerCase();
+  if (field === 'size') return row.messages.reduce((n, x) => n + (x.size || 0), 0);
+  return new Date(m.date).getTime() || 0;
+}
+
+/**
+ * Sort the rows of the list. Equal values keep the newest first. Only the
+ * loaded messages are sorted: "Load more" adds older ones from the server.
+ */
+function sortRows(rows) {
+  const { field, dir } = listSort();
+  if (field === 'date' && dir === 'desc') return rows; // the order of the server and of the conversations
+  const sign = dir === 'asc' ? 1 : -1;
+  const collator = new Intl.Collator(document.documentElement.lang || undefined, { sensitivity: 'base', numeric: true });
+  const date = (r) => new Date(r.latest.date).getTime() || 0;
+  return rows.map((r) => ({ r, v: sortValue(r, field) })).sort((a, b) => {
+    const c = typeof a.v === 'string' ? collator.compare(a.v, b.v) : a.v - b.v;
+    return c ? c * sign : date(b.r) - date(a.r);
+  }).map((x) => x.r);
+}
+
+/** Start of a day (local time). */
+const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+/**
+ * Heading of the group a row belongs to: dates in sections like "Today",
+ * "Yesterday", "Last week", then months and years; senders and subjects
+ * by name; sizes in four steps.
+ */
+function groupLabel(row, field) {
+  const m = row.latest;
+  const lang = document.documentElement.lang || undefined;
+  if (field === 'from') return personOf(m) || t('unknownSender');
+  if (field === 'subject') return baseSubject(m.subject) || t('noSubject');
+  if (field === 'size') {
+    const n = row.messages.reduce((x, y) => x + (y.size || 0), 0);
+    if (n < 100 * 1024) return t('sizeSmall');
+    if (n < 1024 * 1024) return t('sizeMedium');
+    if (n < 10 * 1024 * 1024) return t('sizeLarge');
+    return t('sizeHuge');
+  }
+  const d = new Date(m.date);
+  const now = new Date();
+  const today = dayStart(now);
+  const day = dayStart(d);
+  const DAY = 86400000;
+  // The week starts on Monday.
+  const weekStart = today - ((now.getDay() + 6) % 7) * DAY;
+  if (day >= today) return t('groupToday');
+  if (day >= today - DAY) return t('groupYesterday');
+  if (day >= weekStart) return t('groupThisWeek');
+  if (day >= weekStart - 7 * DAY) return t('groupLastWeek');
+  if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) return t('groupThisMonth');
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(lang, { month: 'long' });
+  if (d.getFullYear() === now.getFullYear() - 1) return d.toLocaleDateString(lang, { month: 'long', year: 'numeric' });
+  return String(d.getFullYear());
+}
+
+/** Store a new order of the list and show it. */
+async function setListSort(change) {
+  const listSortValue = { ...listSort(), ...change };
+  state.settings.listSort = listSortValue;
+  renderList();
+  state.settings = await guard(() => api.saveSettings({ listSort: listSortValue })) || state.settings;
+}
+
+/** The menu of the sort button above the list. */
+function sortMenu(btn) {
+  const cur = listSort();
+  const r = btn.getBoundingClientRect();
+  const fieldLabel = { date: 'sortDate', from: listShowsRecipients() ? 'sortTo' : 'sortFrom', subject: 'sortSubject', size: 'sortSize' };
+  const numeric = cur.field === 'date' || cur.field === 'size';
+  contextMenu({ preventDefault() {}, clientX: r.left, clientY: r.bottom + 4, target: btn }, [
+    ...SORT_FIELDS.map((f) => ({ label: t(fieldLabel[f]), icon: 'sort', checked: cur.field === f, action: () => setListSort({ field: f }) })),
+    '-',
+    { label: t(cur.field === 'date' ? 'sortNewest' : numeric ? 'sortLargest' : 'sortZA'), icon: 'arrowDown', checked: cur.dir === 'desc', action: () => setListSort({ dir: 'desc' }) },
+    { label: t(cur.field === 'date' ? 'sortOldest' : numeric ? 'sortSmallest' : 'sortAZ'), icon: 'arrowUp', checked: cur.dir === 'asc', action: () => setListSort({ dir: 'asc' }) },
+    '-',
+    { label: t('showGroups'), icon: 'folders', checked: cur.groups, action: () => setListSort({ groups: !cur.groups }) }
+  ]);
 }
 
 /** Row that contains a message. */
@@ -1025,8 +1226,21 @@ function renderList() {
   const showAccount = state.current?.type === 'unified';
   // Results of "search all folders" and smart mailboxes: account and folder of each message.
   const showFolder = !!(state.query && state.searchAll) || ['smart', 'saved'].includes(state.current?.type);
+  const sort = listSort();
+  let lastGroup = null;
   state.rows.forEach((row, index) => {
     const m = row.latest;
+    // Headings between the groups (not part of the rows: no data-key).
+    if (sort.groups) {
+      const label = groupLabel(row, sort.field);
+      if (label !== lastGroup) {
+        const head = document.createElement('li');
+        head.className = 'list-group';
+        head.textContent = label;
+        ul.append(head);
+        lastGroup = label;
+      }
+    }
     const li = document.createElement('li');
     li.className = (row.unread ? 'unread' : '') + (row.flagged ? ' flagged' : '');
     li.dataset.key = row.key;
@@ -1078,6 +1292,136 @@ function renderList() {
     more.append(btn);
     ul.append(more);
   }
+}
+
+/**
+ * Leave the newsletter or mailing list of the shown message (point 12 of
+ * the feature list). The one-click way and a message to the list's address
+ * need no further step; a web page is opened in the browser after asking.
+ */
+async function unsubscribeSelected() {
+  const m = state.selected;
+  if (!m?.unsubscribe) return;
+  const { accountId, folder } = m.summary;
+  const how = m.unsubscribe === 'mailto' ? t('unsubscribeByMail') : m.unsubscribe === 'oneClick' ? t('unsubscribeOneClick') : t('unsubscribeByWeb');
+  if (!confirm(`${t('unsubscribeConfirm', { from: fmtAddrs(m.from) })}\n\n${how}`)) return;
+  const btn = $('#btn-unsubscribe');
+  btn.disabled = true;
+  try {
+    const result = await guard(() => api.unsubscribe(accountId, folder, m.uid));
+    if (!result) return;
+    if (result.done) {
+      m.unsubscribed = true;
+      toast(t('unsubscribed', { host: result.host }));
+    } else if (result.url && confirm(t('unsubscribeOpen', { host: result.host }))) {
+      m.unsubscribed = true;
+      await guard(() => api.openExternal(result.url));
+    }
+    if (state.selected === m) renderMessage();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+/**
+ * Overview of the attachments in the shown list (folder, unified inbox,
+ * smart mailbox or search): name, size, sender, subject and date, with
+ * preview, saving (single, chosen or all) and a jump to the message.
+ * Only the loaded messages are read ("Load more" brings older ones).
+ */
+async function openFolderAttachments() {
+  if (!state.current) return;
+  const msgs = state.messages.filter((m) => m.hasAttachments);
+  const more = state.messages.length < state.total;
+  const dlg = $('#picker');
+  dlg.classList.add('attachments');
+  dlg.innerHTML = `<div class="modal-head">${icon('attach')} ${esc(t('folderAttachmentsOf', { name: $('#folder-title').textContent }))}</div>
+    <div class="modal-body"><p class="hint">${esc(t('readingAttachments'))}</p></div>
+    <div class="modal-foot"><span class="spacer"></span><button id="fa-close">${esc(t('close'))}</button></div>`;
+  dlg.onclose = () => { dlg.onclose = null; dlg.classList.remove('attachments'); };
+  $('#fa-close', dlg).onclick = () => dlg.close();
+  dlg.showModal();
+  const list = await guard(() => api.attachmentList(msgs.map((m) => ({ accountId: m.accountId, folder: m.folder, uid: m.uid })))) || [];
+  if (!dlg.open) return;
+  let sortKey = 'date';
+  let sortDir = -1;
+  let filter = '';
+  const chosen = new Set();
+  const keyOf = (a) => `${a.accountId}|${a.folder}|${a.uid}|${a.index}`;
+  const lang = document.documentElement.lang || undefined;
+  const value = (a) => (sortKey === 'size' ? a.size : sortKey === 'date' ? a.date
+    : sortKey === 'from' ? (a.from.name || a.from.address || '').toLowerCase() : String(a[sortKey] || '').toLowerCase());
+  const visible = () => list
+    .filter((a) => !filter || `${a.filename} ${a.subject} ${a.from.name || ''} ${a.from.address || ''}`.toLowerCase().includes(filter))
+    .sort((a, b) => (value(a) < value(b) ? -1 : value(a) > value(b) ? 1 : 0) * sortDir);
+  const total = list.reduce((n, a) => n + (a.size || 0), 0);
+  const body = $('.modal-body', dlg);
+  body.innerHTML = list.length ? `
+    <div class="att-tools"><input type="search" id="fa-filter" placeholder="${esc(t('filterAttachments'))}">
+      <span class="muted">${esc(t('nAttachments', { n: list.length, size: fmtSize(total) }))}</span></div>
+    <div class="att-scroll"><table class="att-table"><thead><tr><th class="pick"><input type="checkbox" id="fa-all" aria-label="${esc(t('selectAll'))}"></th>
+      ${[['filename', 'attachmentName'], ['size', 'sortSize'], ['from', 'sortFrom'], ['subject', 'sortSubject'], ['date', 'sortDate']]
+        .map(([k, l]) => `<th data-sort="${k}">${esc(t(l))}</th>`).join('')}<th></th></tr></thead><tbody></tbody></table></div>
+    ${more ? `<p class="hint">${esc(t('attachmentsLoadedOnly'))}</p>` : ''}`
+    : `<p class="hint">${esc(t(more ? 'noAttachmentsLoaded' : 'noAttachments'))}</p>`;
+  const foot = $('.modal-foot', dlg);
+  foot.innerHTML = list.length ? `<button id="fa-save-chosen" disabled>${icon('download')}<span>${esc(t('saveChosen'))}</span></button>
+    <button id="fa-save-all">${icon('download')}<span>${esc(t('saveAllAttachments'))}</span></button>
+    <span class="spacer"></span><button id="fa-close" class="primary">${esc(t('close'))}</button>`
+    : `<span class="spacer"></span><button id="fa-close" class="primary">${esc(t('close'))}</button>`;
+  $('#fa-close', dlg).onclick = () => dlg.close();
+  if (!list.length) return;
+  const saveItems = async (items) => {
+    const res = await guard(() => api.saveAttachmentsTo(items.map((a) => ({ accountId: a.accountId, folder: a.folder, uid: a.uid, index: a.index }))));
+    if (res) toast(t('attachmentsSaved', { n: res.count, folder: res.folder }));
+  };
+  const render = () => {
+    const rows = visible();
+    $('tbody', body).innerHTML = rows.map((a) => {
+      const kind = previewKind(a);
+      return `<tr data-key="${esc(keyOf(a))}"><td class="pick"><input type="checkbox" ${chosen.has(keyOf(a)) ? 'checked' : ''}></td>
+        <td class="name" title="${esc(a.filename)}">${esc(a.filename)}</td><td class="size">${esc(fmtSize(a.size))}</td>
+        <td class="from" title="${esc(a.from.address || '')}">${esc(a.from.name || a.from.address || '')}</td>
+        <td class="subject" title="${esc(a.subject)}">${esc(a.subject || t('noSubject'))}</td>
+        <td class="date">${esc(new Date(a.date).toLocaleDateString(lang))}</td>
+        <td class="acts">${kind ? `<button class="icon-btn" data-act="preview" title="${esc(t('preview'))}">${icon(ATTACHMENT_ICONS[kind])}</button>` : ''}
+          <button class="icon-btn" data-act="save" title="${esc(t('saveAttachment'))}">${icon('download')}</button>
+          <button class="icon-btn" data-act="show" title="${esc(t('showMessage'))}">${icon('read')}</button></td></tr>`;
+    }).join('');
+    body.querySelectorAll('tbody tr').forEach((tr) => {
+      const a = list.find((x) => keyOf(x) === tr.dataset.key);
+      const ref = { accountId: a.accountId, folder: a.folder, uid: a.uid };
+      $('input', tr).onchange = (e) => { if (e.target.checked) chosen.add(tr.dataset.key); else chosen.delete(tr.dataset.key); update(); };
+      tr.querySelector('[data-act="preview"]')?.addEventListener('click', () => showAttachmentPreview(ref, a));
+      tr.querySelector('[data-act="save"]').onclick = () => saveOneAttachment(ref, a);
+      tr.querySelector('[data-act="show"]').onclick = () => {
+        const m = state.messages.find((x) => x.accountId === a.accountId && x.folder === a.folder && x.uid === a.uid);
+        dlg.close();
+        if (!m) return;
+        const row = rowOf(m);
+        if (row) { state.sel = new Set([row.key]); markSelection(); }
+        openMessage(m);
+        $(`#message-list li[data-key="${CSS.escape(row?.key || '')}"]`)?.scrollIntoView({ block: 'nearest' });
+      };
+    });
+    body.querySelectorAll('th[data-sort]').forEach((th) => th.classList.toggle('sorted', th.dataset.sort === sortKey));
+    update();
+  };
+  const update = () => {
+    $('#fa-save-chosen', dlg).disabled = !chosen.size;
+    $('#fa-all', body).checked = chosen.size > 0 && chosen.size === list.length;
+  };
+  $('#fa-filter', body).oninput = (e) => { filter = e.target.value.trim().toLowerCase(); render(); };
+  $('#fa-all', body).onchange = (e) => { chosen.clear(); if (e.target.checked) list.forEach((a) => chosen.add(keyOf(a))); render(); };
+  body.querySelectorAll('th[data-sort]').forEach((th) => {
+    th.onclick = () => {
+      if (sortKey === th.dataset.sort) sortDir = -sortDir; else { sortKey = th.dataset.sort; sortDir = sortKey === 'date' || sortKey === 'size' ? -1 : 1; }
+      render();
+    };
+  });
+  $('#fa-save-chosen', dlg).onclick = () => saveItems(list.filter((a) => chosen.has(keyOf(a))));
+  $('#fa-save-all', dlg).onclick = () => saveItems(visible());
+  render();
 }
 
 /** "Account" or "Account · Folder" for the tag below a list row. */
@@ -1309,6 +1653,7 @@ function renderMessage() {
   const remote = state.remoteAllowed;
   MailRender.showInFrame($('#msg-body'), body.html, (html) => api.viewBody(html, remote));
   $('#remote-banner').classList.toggle('hidden', !body.hasRemote || state.remoteAllowed);
+  $('#unsub-banner').classList.toggle('hidden', !m.unsubscribe || !!m.unsubscribed);
 
   // Additions around the message. Each one on its own: a problem in one of
   // them must not keep the message from being shown (it is reported in the
@@ -1328,20 +1673,8 @@ function renderMessage() {
   extra(() => renderMessageTags(m.summary));
   extra(() => renderReceipt(m));
 
-  // Attachments: images and PDFs can be previewed, everything can be saved.
-  const box = $('#msg-attachments');
-  box.innerHTML = '';
-  for (const a of m.attachments) {
-    const previewable = /^image\/(png|jpe?g|gif|webp|bmp|avif)$/i.test(a.contentType) || /pdf/i.test(a.contentType) || /\.pdf$/i.test(a.filename);
-    const chip = document.createElement('span');
-    chip.className = 'att';
-    chip.innerHTML = `<button class="att-main" title="${esc(previewable ? t('preview') : t('saveAttachment'))}">${icon(previewable ? 'eye' : 'attach')}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span></button>
-      <button class="att-save icon-btn" title="${esc(t('saveAttachment'))}">${icon('download')}</button>`;
-    const save = () => guard(async () => { if (await api.saveAttachment(accountId, folder, m.uid, a.index)) toast(t('attachmentSaved')); });
-    $('.att-save', chip).onclick = save;
-    $('.att-main', chip).onclick = () => (previewable ? previewAttachment(m, a) : save());
-    box.append(chip);
-  }
+  // Attachments: previews and saving (attachments.js).
+  renderAttachmentBox($('#msg-attachments'), { accountId, folder, uid: m.uid }, m.attachments);
   return undefined;
 }
 
@@ -1468,20 +1801,6 @@ function renderMulti() {
   }
 }
 
-/** Show an image in a dialog or a PDF in its own window. */
-async function previewAttachment(m, a) {
-  const res = await guard(() => api.previewAttachment(m.summary.accountId, m.summary.folder, m.uid, a.index));
-  if (!res || res.kind !== 'image') return;
-  const dlg = $('#picker');
-  dlg.innerHTML = `<div class="modal-head">${esc(res.filename)}</div>
-    <div class="modal-body preview"><img alt=""></div>
-    <div class="modal-foot"><button id="pv-save">${icon('download')}<span>${esc(t('saveAttachment'))}</span></button>
-      <span class="spacer"></span><button id="pv-close" class="primary">${esc(t('close'))}</button></div>`;
-  $('img', dlg).src = res.url; // data: URL created by the main process
-  $('#pv-close', dlg).onclick = () => dlg.close();
-  $('#pv-save', dlg).onclick = () => guard(async () => { if (await api.saveAttachment(m.summary.accountId, m.summary.folder, m.uid, a.index)) toast(t('attachmentSaved')); });
-  dlg.showModal();
-}
 
 /* ------------------------------------------------------------------ */
 /* Actions                                                             */
@@ -1513,6 +1832,7 @@ async function messageAction(act) {
     case 'rules': return openRulesDialog();
     case 'manageTags': return openTagsDialog();
     case 'saveSearch': return saveSearch();
+    case 'folderAttachments': return openFolderAttachments();
     case 'toggleThreads':
       state.settings = await guard(() => api.saveSettings({ conversationView: !threadsOn() })) || state.settings;
       toast(threadsOn() ? t('conversationOn') : t('conversationOff'));
@@ -2250,6 +2570,11 @@ function folderMenu(e, acc, f) {
     ] : []),
     '-',
     { label: t('markAllRead'), icon: 'read', action: () => markFolderRead(acc.id, f) },
+    { label: t('folderAttachments'), icon: 'attach', action: async () => {
+      const shown = state.current?.type === 'folder' && state.current.accountId === acc.id && state.current.folder === f.path;
+      if (!shown) await openFolder(acc.id, f);
+      openFolderAttachments();
+    } },
     { label: t('importMessages'), icon: 'import', action: () => importMessagesInto(acc.id, f.path) },
     { label: t('exportFolder'), icon: 'export', action: () => exportFolder(acc.id, f.path, folderName(f)) }
   ]);
@@ -2259,7 +2584,10 @@ function folderMenu(e, acc, f) {
 function accountMenu(e, acc) {
   contextMenu(e, [
     { label: t('newFolder'), icon: 'folderAdd', action: () => createFolderIn(acc.id, '') },
-    { label: t('editAccount'), icon: 'edit', action: () => openAccountDialog(acc) }
+    { label: t('editAccount'), icon: 'edit', action: () => openAccountDialog(acc) },
+    { label: t('vacation'), icon: 'away', action: () => openVacationDialog(acc) },
+    '-',
+    ...blockMoveItems(accountKey(acc.id))
   ]);
 }
 
@@ -2530,6 +2858,7 @@ function openSettings() {
           ${state.accounts.filter((a) => a.protocol !== 'pop3').map((a) => `<option value="${esc(a.id)}">${esc(accountLabel(a))} – ${esc(a.email)}</option>`).join('')}</select></label>
         <p class="hint">${esc(t('syncContactsHint'))}</p>
       </fieldset>
+      ${filelinkSettingsHtml(s)}
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
       <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
@@ -2600,9 +2929,11 @@ function openSettings() {
   f('googleClientId').value = s.oauth.googleClientId;
   f('googleClientSecret').value = s.oauth.googleClientSecret;
   f('microsoftClientId').value = s.oauth.microsoftClientId;
+  wireFilelinkSettings(dlg);
   $('#s-cancel', dlg).onclick = () => dlg.close();
   $('#s-save', dlg).onclick = async () => {
     state.settings = await guard(() => api.saveSettings({
+      filelinkThreshold: Math.min(1000, Math.max(1, Number(f('filelinkThreshold').value) || 10)),
       language: f('language').value,
       theme: f('theme').value,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
@@ -2759,6 +3090,7 @@ async function init() {
   $('#group-select').onchange = (e) => switchGroup(e.target.value);
   api.onUpdate(onUpdateEvent);
   $('#btn-load-remote').onclick = () => { state.remoteAllowed = true; renderMessage(); };
+  $('#btn-unsubscribe').onclick = () => unsubscribeSelected();
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   $('#btn-edit-draft').onclick = () => messageAction('editDraft');
   $('#btn-more-actions').onclick = (e) => moreMenu(e);
@@ -2777,6 +3109,7 @@ async function init() {
   };
   // Search scope: the current folder (server + local index) or all folders
   // of the shown accounts (local full-text index).
+  $('#btn-sort').onclick = (e) => sortMenu(e.currentTarget);
   $('#search-scope').onclick = () => {
     state.searchAll = !state.searchAll;
     $('#search-scope').classList.toggle('active', state.searchAll);

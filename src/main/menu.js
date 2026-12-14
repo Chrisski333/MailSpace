@@ -92,6 +92,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
     ] },
     { label: t('menuView'), submenu: [
       { label: t('conversationView'), click: send('toggleThreads') },
+      { label: t('folderAttachments'), click: send('folderAttachments') },
       { type: 'separator' },
       { role: 'reload', label: t('menuReload') },
       { role: 'toggleDevTools', label: t('menuDevTools') },

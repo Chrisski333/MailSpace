@@ -72,6 +72,38 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Collapsible sidebar** like Thunderbird: the arrow (or a click on the name) collapses the folder
   list of an account, folders with subfolders have their own arrow; the sections "Mailboxes" and
   "Tags" collapse the same way; collapsed entries show their unread messages and are remembered
+- **Freely arranged sidebar**: the sections "Mailboxes" and "Tags" and every account can be dragged
+  by their header to any place in the sidebar ("Move up"/"Move down" in their context menu works
+  too); the entries of "Mailboxes" (unified inbox, smart mailboxes, saved searches, scheduled
+  messages) and the single tags can be reordered the same way. Moving an account also changes the
+  order of the accounts in the unified inbox
+- **Sorting and groups** (button above the message list): by date, sender (recipient in sent
+  folders), subject or size, in both directions. "Show in groups" adds headings such as "Today",
+  "Yesterday", "Last week", "Earlier this month", the months and years, the senders, subjects or size
+  steps
+- **Unsubscribe** from newsletters and mailing lists: messages with a `List-Unsubscribe` header show
+  a bar with an "Unsubscribe" button. MailSpace uses the one-click method of RFC 8058 when the sender
+  offers it (one POST request to the sender's https address, without cookies or other data), else it
+  sends the unsubscribe e-mail from the address the message was sent to, or opens the sender's web
+  page in the browser. Nothing happens without a confirmation
+- **Attachments**: "Save all" saves every attachment of a message into a chosen folder (existing files
+  are never replaced: `name (2).ext`). Previews for pictures, PDF, text files (`.txt`, `.csv`, `.log`,
+  `.json`, source code, …), **audio** and **video** in the window. View → *Attachments in this folder*
+  lists the attachments of all loaded messages of the folder (or unified inbox, smart mailbox or
+  search) with filter, sorting, preview, saving of single, chosen or all attachments and a jump to
+  the message
+- **Out-of-office reply on the server** (context menu of an account → Out-of-office reply): stored
+  on the server, so it also works while the computer is off - for Gmail in the Gmail settings, for
+  Outlook.com / Microsoft 365 as automatic reply of the mailbox, for other IMAP accounts as a Sieve
+  filter via ManageSieve (port 4190, STARTTLS; other filters of the active script are kept, only
+  the marked MailSpace part is changed). With dates the reply is only sent in that period. iCloud
+  does not allow other programs to set it
+- **Large attachments as links** like Thunderbird's Filelink (Settings → Large attachments as links):
+  files are uploaded to **Nextcloud/ownCloud**, any **WebDAV** web space, **OneDrive** or **Google
+  Drive** and the message contains download links instead. Above a chosen size (default 10 MB)
+  MailSpace offers the upload when attaching; every attachment also has its own "Send as link"
+  button. Passwords and sign-ins of the services are encrypted like those of the accounts; only
+  encrypted (https) addresses are accepted
 - **Local cache** (can be switched off and deleted in the settings): fast start with the folders and
   messages as last seen, **offline reading** and **full-text search**. The newest 50 messages of every
   folder (and every opened message) are kept on the computer, the server is asked right afterwards.
@@ -225,7 +257,10 @@ App registration for browser sign-in:
    *Delegated*: `IMAP.AccessAsUser.All` and `SMTP.Send`; and from **Microsoft Graph** → *Delegated*:
    `offline_access`, `openid`, `email`, `Mail.ReadWrite` and `Mail.Send` (the last two are needed for
    the connection type "Microsoft Graph API").
-6. Copy the *Application (client) ID* into MailSpace or into the repository variable above.
+6. For the optional extras also add from **Microsoft Graph** → *Delegated*: `MailboxSettings.ReadWrite`
+   (out-of-office reply) and `Files.ReadWrite` (large attachments as OneDrive links). They are only
+   requested when these features are used, in a sign-in of their own.
+7. Copy the *Application (client) ID* into MailSpace or into the repository variable above.
 
 **Microsoft Graph instead of IMAP:** in the account settings, *Connection* can be switched to
 "Microsoft Graph API". MailSpace then uses HTTPS instead of IMAP/SMTP, which also works when
@@ -238,6 +273,10 @@ For Microsoft 365 work or school accounts, the administrator must allow IMAP and
 
 Google Cloud Console → enable the Gmail API → *OAuth consent screen* → create an OAuth client of
 type **Desktop app**, add the scope `https://mail.google.com/` and copy client ID and client secret.
+For the optional extras enable the **Google Drive API** as well and add the scopes
+`https://www.googleapis.com/auth/gmail.settings.basic` (out-of-office reply) and
+`https://www.googleapis.com/auth/drive.file` (large attachments as Google Drive links; MailSpace only
+sees the files it uploads itself). They are only requested when these features are used.
 Alternatively use an app password (requires 2-step verification).
 
 With browser sign-in, *Connection* can be set to "Gmail API" instead of IMAP/SMTP. Gmail labels are
@@ -300,7 +339,7 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 ## Where is my data?
 
-All account data, settings, the address book (`contacts.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
+All account data, settings, the storage services for large attachments, the address book (`contacts.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
 messages are stored in the per-user application data folder (e.g. `~/.config/MailSpace`,
 `%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory.
 

@@ -87,6 +87,11 @@ body.darwin .drag-region { height: 32px; }
 .list-header { padding: 10px 12px; border-bottom: 1px solid var(--border); -webkit-app-region: drag; }
 body.darwin .list-header { padding-top: 32px; }
 .list-header h2 { margin: 0; font-size: 17px; display: inline; }
+/* Sort button next to the folder name (3.1.0) */
+#btn-sort { float: right; -webkit-app-region: no-drag; margin-top: -3px; }
+/* Group headings in the list ("Today", "Yesterday", a sender, ...) */
+#message-list li.list-group { position: sticky; top: 0; z-index: 1; padding: 5px 12px 4px; font-size: 11px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--bg-list); border-bottom: 1px solid var(--border); cursor: default; }
 .search-box { margin-top: 8px; position: relative; -webkit-app-region: no-drag; }
 .search-box .icon { position: absolute; left: 8px; top: 7px; width: 15px; height: 15px; color: var(--muted); }
 .search-box input { width: 100%; padding-left: 30px; }
@@ -170,10 +175,17 @@ button.link:hover { background: transparent; }
 /* Drag and drop of accounts in the sidebar */
 .drag-handle { cursor: grab; }
 .drag-handle:active { cursor: grabbing; }
-.account-block { border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
-.account-block.dragging { opacity: .45; }
-.account-block.drop-before { border-top-color: var(--accent); }
-.account-block.drop-after { border-bottom-color: var(--accent); }
+/* Every block of the sidebar (sections and accounts) can be moved (3.1.0) */
+.sidebar-block { border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
+.sidebar-block.dragging { opacity: .45; }
+.sidebar-block.drop-before { border-top-color: var(--accent); }
+.sidebar-block.drop-after { border-bottom-color: var(--accent); }
+/* Entries that can be moved inside their section keep the normal pointer */
+.folder.drag-handle { cursor: pointer; }
+.box-item { border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
+.box-item.dragging { opacity: .45; }
+.box-item.drop-before { border-top-color: var(--accent); }
+.box-item.drop-after { border-bottom-color: var(--accent); }
 /* Tags are moved the same way (3.0.2) */
 .tag-item { border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
 .tag-item.dragging { opacity: .45; }
@@ -242,6 +254,25 @@ dialog.compose .modal-body { max-height: 78vh; }
 #picker .preview { justify-items: center; max-height: 75vh; }
 #picker:has(.preview) { width: min(1000px, 94vw); }
 #picker .preview img { max-width: 100%; max-height: 70vh; }
+/* Text, audio and video previews (3.1.0) */
+#picker .preview-text { justify-items: stretch; }
+#picker .preview-text pre { margin: 0; max-height: 68vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  background: var(--bg-list); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; }
+#picker .preview audio { width: min(560px, 80vw); }
+#picker .preview video { max-width: 100%; max-height: 68vh; background: #000; border-radius: 6px; }
+#msg-attachments .att-all { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; }
+/* Attachments of a folder (3.1.0) */
+#picker.attachments { width: min(1000px, 94vw); }
+.att-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.att-table th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); cursor: pointer; white-space: nowrap; }
+.att-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.att-table td.name { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-table td.from, .att-table td.subject { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.att-table td.size, .att-table td.date { white-space: nowrap; color: var(--muted); }
+.att-table td.acts { white-space: nowrap; text-align: right; }
+.att-scroll { max-height: 60vh; overflow: auto; }
+.att-tools { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+.att-tools input { flex: 1; }
 .att { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; }
 .att button { border: 0; }
 .att .att-save { border-left: 1px solid var(--border); border-radius: 0 6px 6px 0; }
@@ -249,6 +280,13 @@ dialog.compose .modal-body { max-height: 78vh; }
 .job-text { flex: 1; display: grid; gap: 2px; min-width: 0; }
 .job-text .muted { font-size: 12px; }
 .error-text { color: var(--danger); font-size: 12px; }
+/* Out-of-office dialog (3.1.0) */
+.vacation-dates { display: flex; gap: 16px; flex-wrap: wrap; }
+.vacation-dates label.field { grid-template-columns: auto auto; }
+.vacation-text { display: grid; gap: 6px; font-size: 13px; }
+.vacation-text textarea { width: 100%; min-height: 150px; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: inherit; }
+.vacation-server { display: grid; gap: 8px; padding-top: 8px; }
+.vacation summary { cursor: pointer; font-size: 13px; }
 table.keys { border-collapse: collapse; width: 100%; }
 table.keys td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
 kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 1px 6px; background: var(--bg-list); }
@@ -399,3 +437,14 @@ dialog.wide { width: min(1000px, 96vw); }
 .tag-row .tg-name { flex: 1; min-width: 0; }
 .tag-row button { flex: none; }
 .tag-row .tag-key { font-size: 11px; width: 110px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Large attachments as links (3.1.0): services in the settings, the
+   "as link" button on attachment chips and the service form. */
+.chip-link { border: 0; padding: 2px; background: none; color: inherit; }
+.chip-link svg { width: 14px; height: 14px; }
+.filelink-settings .fl-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.filelink-settings .fl-row svg { width: 16px; height: 16px; }
+.filelink-settings .fl-row .muted { font-size: 12px; }
+.filelink-settings label.inline input { width: 70px; }
+#picker .filelink-form { min-width: 420px; }
+.filelink-settings .fl-row .spacer { flex: 1; }

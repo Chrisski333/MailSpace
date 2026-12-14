@@ -55,6 +55,18 @@ const DEFAULTS = {
     // Collapsed entries of the sidebar: 'a:<accountId>' for an account,
     // 'f:<accountId>:<folderPath>' for a folder with subfolders.
     collapsed: [],
+    // Order of the sidebar (see renderer/app.js orderedBlocks): the blocks
+    // 'mailboxes', 'tags' and 'a:<accountId>', and the entries of the
+    // section "Mailboxes" ('unified', 'scheduled', 'smart:<kind>',
+    // 'saved:<id>'). Unknown entries are placed by default rules.
+    sidebarOrder: [],
+    mailboxOrder: [],
+    // Order of the message list: field 'date'|'from'|'subject'|'size',
+    // direction 'desc'|'asc', and headings between groups (Today, ...).
+    listSort: { field: 'date', dir: 'desc', groups: false },
+    // Large attachments: from this size (MB, all attachments together) the
+    // composer offers to upload them and send links instead (filelink.js).
+    filelinkThreshold: 10,
     checkInterval: 5,         // minutes between automatic mail checks
     // Smart mailboxes (computed from the cache, see cache.js smartList):
     // the fixed ones can be hidden; saved searches are [{ id, name, query }].
@@ -173,6 +185,15 @@ function cleanSettings(settings) {
   if (!Array.isArray(settings.groups)) settings.groups = [];
   settings.groups = settings.groups.filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string');
   if (!Array.isArray(settings.collapsed)) settings.collapsed = [];
+  const sort = settings.listSort && typeof settings.listSort === 'object' ? settings.listSort : {};
+  settings.listSort = {
+    field: ['date', 'from', 'subject', 'size'].includes(sort.field) ? sort.field : 'date',
+    dir: sort.dir === 'asc' ? 'asc' : 'desc',
+    groups: sort.groups === true
+  };
+  for (const k of ['sidebarOrder', 'mailboxOrder']) {
+    settings[k] = (Array.isArray(settings[k]) ? settings[k] : []).filter((x) => typeof x === 'string' && x.length <= 200).slice(0, 500);
+  }
   const interval = Number(settings.checkInterval);
   settings.checkInterval = Number.isFinite(interval) && interval >= 1 ? interval : DEFAULTS.settings.checkInterval;
   if (typeof settings.language !== 'string') settings.language = 'auto';
@@ -186,6 +207,9 @@ function cleanSettings(settings) {
   settings.tags = cleanTags(settings.tags);
   if (!MDN_POLICIES.includes(settings.mdnPolicy)) settings.mdnPolicy = 'ask';
   if (settings.composeFormat !== 'text') settings.composeFormat = 'html';
+  const threshold = Number(settings.filelinkThreshold);
+  // Megabytes, 1 to 1000 (values outside are moved to the nearest end).
+  settings.filelinkThreshold = Number.isFinite(threshold) ? Math.min(1000, Math.max(1, Math.round(threshold))) : 10;
   // Language codes such as "de-DE" or "en-US"; at most a few at once.
   settings.spellLanguages = (Array.isArray(settings.spellLanguages) ? settings.spellLanguages : [])
     .filter((l) => typeof l === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(l)).slice(0, 5);
@@ -201,6 +225,12 @@ function cleanSettings(settings) {
 function cleanAccount(record) {
   if ('color' in record && !/^#[0-9a-f]{6}$/i.test(record.color || '')) record.color = '';
   if ('signature' in record) record.signature = str(record.signature, 20000);
+  if ('sieve' in record) {
+    // Own ManageSieve server for the out-of-office reply (see vacation.js).
+    const host = str(record.sieve?.host, 255).trim();
+    const port = Number(record.sieve?.port);
+    record.sieve = host ? { host, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 4190 } : null;
+  }
   if ('identities' in record) {
     // Additional sender addresses (aliases) with their own name and signature.
     record.identities = (Array.isArray(record.identities) ? record.identities : [])
@@ -229,6 +259,7 @@ function load() {
       spamOrigins: raw.spamOrigins || {},
       ruleSeen: raw.ruleSeen || {},
       mdnDone: raw.mdnDone || {},
+      filelinks: Array.isArray(raw.filelinks) ? raw.filelinks : [],
       settings: {
         ...structuredClone(DEFAULTS.settings),
         ...raw.settings,
@@ -236,7 +267,7 @@ function load() {
       }
     };
   } catch {
-    cache = { ...structuredClone(DEFAULTS), spamOrigins: {}, ruleSeen: {}, mdnDone: {} };
+    cache = { ...structuredClone(DEFAULTS), spamOrigins: {}, ruleSeen: {}, mdnDone: {}, filelinks: [] };
   }
   migrate(cache);
   cleanSettings(cache.settings);
@@ -292,6 +323,64 @@ function decryptSecret(stored) {
   if (kind === 'enc:') return safeStorage.decryptString(Buffer.from(data, 'base64'));
   if (kind === 'b64:') return Buffer.from(data, 'base64').toString('utf8');
   return '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Services for large attachments (see filelink.js)                    */
+/* ------------------------------------------------------------------ */
+
+/** Kinds of services for large attachments. */
+const FILELINK_TYPES = ['nextcloud', 'webdav', 'onedrive', 'gdrive'];
+
+/**
+ * The services without their secrets (password or refresh token) - safe
+ * to hand to the renderer: [{ id, type, name, url, user, folder, publicUrl, email, hasSecret }].
+ */
+function listFilelinks() {
+  return load().filelinks.map(({ secret, ...rest }) => ({ ...rest, hasSecret: !!secret }));
+}
+
+/** One service with its secret (decrypted), for the main process only. */
+function getFilelink(id) {
+  const f = load().filelinks.find((x) => x.id === id);
+  if (!f) throw Object.assign(new Error('Unknown service for large attachments.'), { code: 'FILELINK_UNKNOWN' });
+  return { ...f, secret: decryptSecret(f.secret) };
+}
+
+/**
+ * Create or change a service. `secret` (password / refresh token) is
+ * encrypted; left out, the stored one stays.
+ */
+function saveFilelink(f) {
+  const data = load();
+  if (f.id != null && !validId(f.id)) throw new Error('Invalid id');
+  if (!FILELINK_TYPES.includes(f.type)) throw new Error('Unknown kind of service');
+  const id = f.id || crypto.randomUUID();
+  const existing = data.filelinks.find((x) => x.id === id);
+  // Only encrypted connections (plain http only to this computer itself).
+  const httpsUrl = (u) => {
+    const v = str(u, 1000).trim().replace(/\/+$/, '');
+    return /^https:\/\//i.test(v) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(v) ? v : '';
+  };
+  const record = {
+    id, type: f.type,
+    name: str(f.name, 100).trim() || f.type,
+    url: httpsUrl(f.url),
+    publicUrl: httpsUrl(f.publicUrl),
+    user: str(f.user, 200).trim(),
+    folder: str(f.folder, 200).trim().replace(/^\/+|\/+$/g, '') || 'MailSpace',
+    email: str(f.email, 200).trim(),
+    secret: f.secret !== undefined ? encryptSecret(f.secret) : existing?.secret || ''
+  };
+  if (existing) Object.assign(existing, record); else data.filelinks.push(record);
+  save();
+  return id;
+}
+
+function deleteFilelink(id) {
+  const data = load();
+  data.filelinks = data.filelinks.filter((x) => x.id !== id);
+  save();
 }
 
 /** Return the accounts without secrets - safe to hand to the renderer. */
@@ -357,6 +446,7 @@ function deleteAccount(id) {
   delete data.ruleSeen[id];
   delete data.mdnDone[id];
   data.settings.collapsed = (data.settings.collapsed || []).filter((k) => !k.startsWith(`a:${id}`) && !k.startsWith(`f:${id}:`));
+  data.settings.sidebarOrder = (data.settings.sidebarOrder || []).filter((k) => k !== `a:${id}`);
   save();
 }
 
@@ -518,6 +608,7 @@ module.exports = {
   exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,
+  listFilelinks, getFilelink, saveFilelink, deleteFilelink, FILELINK_TYPES,
   getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked, cleanTags, DEFAULT_TAGS,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

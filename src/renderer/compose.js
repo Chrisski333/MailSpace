@@ -761,13 +761,82 @@ function openCompose(draft = {}) {
   });
 
   /* --- Attachments: button and drag & drop --- */
+  // Services for large attachments (settings → "Large attachments as
+  // links"); read now, so the "as link" buttons can be shown.
+  loadFilelinks().then(() => renderAtt());
+  /** Files sent as links so far: [{ url, name, size }]. */
+  const linked = [];
+  /** Asked once about large attachments; "keep" is not asked again. */
+  let askedLarge = false;
   const renderAtt = () => {
+    const canLink = !!state.filelinks?.length;
     $('#att-list', dlg).innerHTML = attachments.map((a, i) =>
       `<span class="chip">${icon('attach')}${esc(a.name)} (${esc(fmtSize(a.size))})
+        ${canLink ? `<button class="chip-link" data-i="${i}" title="${esc(t('filelinkSend'))}">${icon('cloud')}</button>` : ''}
         <button class="chip-remove" data-i="${i}" title="${esc(t('remove'))}">${icon('close')}</button></span>`).join('');
     dlg.querySelectorAll('.chip-remove').forEach((x) => { x.onclick = () => { attachments.splice(+x.dataset.i, 1); renderAtt(); changed(); }; });
+    dlg.querySelectorAll('.chip-link').forEach((x) => { x.onclick = () => sendAsLinks([attachments[+x.dataset.i]], true); });
   };
-  const addFiles = (files) => { if (files?.length) { attachments.push(...files); renderAtt(); changed(); } };
+  /**
+   * Put the download links into the text: formatted text gets one marked
+   * block before the signature (extended by later uploads), plain text
+   * gets the lines before the "-- " signature line.
+   */
+  const insertLinks = (links) => {
+    linked.push(...links);
+    if (plain) {
+      const text = plainText();
+      const at = text.lastIndexOf('\n-- \n');
+      const add = `\n${filelinkBlockText(links)}`;
+      editor.textContent = at >= 0 ? `${text.slice(0, at)}${add}${text.slice(at)}` : `${text.replace(/\n+$/, '')}\n${add}`;
+      return;
+    }
+    let box = editor.querySelector('[data-ms-filelink]');
+    if (!box) {
+      box = document.createElement('div');
+      box.dataset.msFilelink = '1';
+      const sig = editor.querySelector('[data-ms-signature]');
+      // Before the signature or the quoted text, otherwise at the end.
+      const before = sig || editor.querySelector('blockquote, [data-ms-quote]');
+      if (before) editor.insertBefore(box, before); else editor.appendChild(box);
+    }
+    box.innerHTML = filelinkBlockHtml(linked);
+  };
+  /**
+   * Upload attachments and replace them by links.
+   * @param {Array} files attachments of this message
+   * @param {boolean} asked the user chose "as link" for them
+   */
+  const sendAsLinks = async (files, asked) => {
+    const size = files.reduce((n, a) => n + (a.size || 0), 0);
+    const id = await chooseFilelink(size, asked);
+    if (!id) return;
+    const buttons = dlg.querySelectorAll('.modal-foot button');
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const done = await uploadFilelinks(id, files, status);
+      if (!done.length) return;
+      for (const d of done) {
+        const i = attachments.findIndex((a) => a.path === d.path);
+        if (i >= 0) attachments.splice(i, 1);
+      }
+      insertLinks(done.map(({ url, name, size: bytes }) => ({ url, name, size: bytes })));
+      renderAtt();
+      changed();
+    } finally {
+      buttons.forEach((b) => { b.disabled = false; });
+    }
+  };
+  /** Large attachments (over the limit in the settings): offer links. */
+  const checkLarge = () => {
+    const limit = (state.settings.filelinkThreshold || 10) * 1024 * 1024;
+    const total = attachments.reduce((n, a) => n + (a.size || 0), 0);
+    if (askedLarge || total <= limit) return;
+    askedLarge = true;
+    if (!state.filelinks?.length) { toast(t('filelinkNone', { size: fmtSize(total) })); return; }
+    sendAsLinks([...attachments], false);
+  };
+  const addFiles = (files) => { if (files?.length) { attachments.push(...files); renderAtt(); changed(); checkLarge(); } };
   $('#c-attach', dlg).onclick = async () => addFiles(await guard(api.pickFiles));
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
   let dragDepth = 0;

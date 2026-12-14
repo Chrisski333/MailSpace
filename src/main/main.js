@@ -39,6 +39,9 @@ const contactsCsv = require('./contacts-csv');
 const sources = require('./contacts-sources');
 const contactsSync = require('./contacts-sync');
 const bodyview = require('./bodyview');
+const preview = require('./preview');
+const vacation = require('./vacation');
+const filelink = require('./filelink');
 
 // Message bodies are served through mailspace-view:// (see bodyview.js);
 // the scheme has to be registered before the app is ready.
@@ -634,21 +637,113 @@ function registerIpc() {
     return true;
   });
 
-  // Preview: images come back as data URL, PDFs open in a viewer window.
+  // Out-of-office reply stored on the server (see vacation.js). Gmail and
+  // Microsoft ask for their permission in a one-time sign-in.
+  const vacationDeps = (event, account) => ({
+    signIn: (provider, email, scope) => oauth.signIn(provider, email, '', {
+      scope, parent: BrowserWindow.fromWebContents(event.sender) || mainWindow, title: 'Microsoft – MailSpace'
+    }),
+    addresses: mail.identitiesOf(account).map((i) => i.email)
+  });
+  handle('vacation:get', (event, id, server) => {
+    const account = store.getAccount(id);
+    return vacation.get(account, vacationDeps(event, account), server);
+  }, true);
+  handle('vacation:set', async (event, id, form, server) => {
+    const account = store.getAccount(id);
+    await vacation.set(account, form, vacationDeps(event, account), server);
+    // Another Sieve server than the incoming one: remember it for the account.
+    if (server?.host && vacation.methodOf(account) === 'sieve') {
+      store.saveAccount({ id, sieve: { host: String(server.host).trim(), port: Number(server.port) || 4190 } });
+    }
+    return true;
+  }, true);
+
+  // Services for large attachments (see filelink.js). Passwords and refresh
+  // tokens stay in the main process.
+  handle('filelink:list', () => store.listFilelinks());
+  handle('filelink:save', async (event, service, secret) => {
+    const kept = service.id ? store.getFilelink(service.id) : null;
+    const record = { ...service };
+    if (service.type === 'onedrive' || service.type === 'gdrive') {
+      // A new service or "sign in again": a lasting sign-in for the drive.
+      if (!kept?.secret || service.signIn) {
+        const provider = service.type === 'onedrive' ? 'microsoft' : 'google';
+        const tokens = await oauth.signIn(provider, service.email || '', '', {
+          scope: service.type === 'onedrive' ? filelink.ONEDRIVE_SCOPE : filelink.GDRIVE_SCOPE,
+          keep: true, parent: BrowserWindow.fromWebContents(event.sender) || mainWindow, title: 'Microsoft – MailSpace'
+        });
+        record.secret = tokens.refreshToken;
+        record.email = tokens.email || service.email || '';
+      }
+    } else {
+      // WebDAV / Nextcloud: check address and password before storing them.
+      const pass = typeof secret === 'string' && secret ? secret : kept?.secret || '';
+      await filelink.testDav({ ...service, url: String(service.url || '').replace(/\/+$/, ''), publicUrl: String(service.publicUrl || '').replace(/\/+$/, ''), secret: pass });
+      if (typeof secret === 'string' && secret) record.secret = secret;
+    }
+    delete record.signIn;
+    return store.saveFilelink(record);
+  }, true);
+  handle('filelink:delete', (id) => store.deleteFilelink(id));
+  handle('filelink:upload', async (event, id, file) => {
+    if (typeof file !== 'string' || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      throw Object.assign(new Error('The file was not found.'), { code: 'ATTACHMENT_GONE' });
+    }
+    const service = store.getFilelink(id);
+    let last = 0;
+    return filelink.upload(service, file, {
+      refresh: oauth.refreshWith,
+      saveSecret: (secret) => store.saveFilelink({ ...service, secret }),
+      // Progress for the composer, at most a few times a second.
+      onProgress: (done, total) => {
+        if (Date.now() - last < 250 && done < total) return;
+        last = Date.now();
+        if (!event.sender.isDestroyed()) event.sender.send('filelink:progress', { file, done, total });
+      }
+    });
+  }, true);
+
+  // Leave a newsletter or mailing list (see unsubscribe.js).
+  handle('mail:unsubscribe', (id, folder, uid) => mail.unsubscribeFrom(id, folder, uid));
+
+  // Preview: images come back as data URL, text as text, audio and video as
+  // bytes (the window plays them from a blob: URL), PDFs open in a viewer
+  // window (see preview.js for the kinds).
   handle('mail:previewAttachment', async (id, folder, uid, index) => {
     const att = await mail.getAttachment(id, folder, uid, index);
-    const type = String(att.contentType || '').toLowerCase();
-    if (/^image\/(png|jpe?g|gif|webp|bmp|avif)$/.test(type)) {
-      return { kind: 'image', filename: att.filename, url: `data:${type};base64,${att.content.toString('base64')}` };
-    }
-    if (type === 'application/pdf' || /\.pdf$/i.test(att.filename)) {
+    const p = preview.previewOf(att);
+    if (p.kind === 'pdf') {
       const file = path.join(freshTempDir(), safeFileName(att.filename, 'document.pdf'));
       fs.writeFileSync(file, att.content, { mode: 0o600 });
       showPdf(file, att.filename);
-      return { kind: 'pdf' };
     }
-    return { kind: 'none' };
+    return p;
   });
+
+  // Save all attachments of a message into a folder chosen by the user.
+  handle('mail:saveAllAttachments', async (event, id, folder, uid) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory']
+    });
+    if (canceled || !filePaths[0]) return null;
+    const saved = await mail.saveAttachmentsTo([{ accountId: id, folder, uid }], filePaths[0]);
+    return { count: saved.length, folder: filePaths[0] };
+  }, true);
+
+  // Attachments of several messages (the overview of a folder): the list,
+  // and saving the chosen ones into a folder.
+  handle('mail:attachmentList', (items) => mail.attachmentList(items, (done, total) => toMainWindow('progress', { done, total })));
+  handle('mail:saveAttachmentsTo', async (event, items) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      defaultPath: app.getPath('downloads'), properties: ['openDirectory', 'createDirectory']
+    });
+    if (canceled || !filePaths[0]) return null;
+    const saved = await mail.saveAttachmentsTo(items, filePaths[0]);
+    return { count: saved.length, folder: filePaths[0] };
+  }, true);
 
   // Export a folder as mbox / import messages.
   handle('mail:exportFolder', async (id, folder, name) => {

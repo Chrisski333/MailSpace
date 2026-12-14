@@ -17,6 +17,8 @@
     compose: ['M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z', 'M13.5 7.5l3 3', 'M12 20h8'],
     // Circular arrow: get new mail
     refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 5v6h-6'],
+    // Cloud with an up arrow: send an attachment as a link
+    cloud: ['M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.6 1.5A3.8 3.8 0 0 1 17.5 18', 'M12 20v-7', 'M9.5 15.5L12 13l2.5 2.5'],
     // Plus sign: add
     add: ['M12 5v14', 'M5 12h14'],
     // Gear: settings
@@ -146,6 +148,14 @@
     tag: ['M3 4v7.2a1 1 0 0 0 .3.7l9 9a1 1 0 0 0 1.4 0l7.2-7.2a1 1 0 0 0 0-1.4l-9-9A1 1 0 0 0 11.2 3H4a1 1 0 0 0-1 1z', 'M7.5 7.5h.01'],
     // Check mark (a set tag in a menu)
     check: ['M5 12.5l4.5 4.5L19 7.5'],
+    // Suitcase: away (out-of-office reply)
+    away: ['M4 8h16v11H4z', 'M9 8V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V8', 'M4 13h16'],
+    // Triangle: play audio or video
+    play: ['M7 4.5v15l12-7.5z'],
+    // Envelope with a minus sign: unsubscribe from a newsletter
+    unsubscribe: ['M3 6h13v11H3z', 'M3 6l6.5 5.5L16 6', 'M17 15h5'],
+    // Lines of falling length with an arrow: sort a list
+    sort: ['M4 6h9', 'M4 12h6', 'M4 18h3', 'M17 5v14', 'M14 16l3 3 3-3'],
     // Arrows up and down: move an entry in a list
     arrowUp: ['M12 19V5', 'M6 11l6-6 6 6'],
     arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],

@@ -38,6 +38,7 @@ const { senderCheck } = require('./authresults');
 const rules = require('./rules');
 const mdn = require('./mdn');
 const contacts = require('./contacts');
+const unsubscribe = require('./unsubscribe');
 
 /** Name of the folder that holds snoozed messages until they return. */
 const SNOOZE_FOLDER = 'Snoozed';
@@ -432,8 +433,122 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     priority: parsedPriority(parsed),
     // The sender asks for a read receipt (and it was not answered yet).
     mdnTo: await receiptRequest(accountId, folder, parsed),
+    // Newsletter or mailing list that can be left (see unsubscribe.js):
+    // only which way, the addresses stay in the main process.
+    unsubscribe: unsubscribeKind(unsubscribe.parse(parsed.headerLines)),
     attachments
   };
+}
+
+/** 'oneClick' | 'mailto' | 'web' | '' - how a message can be unsubscribed from. */
+function unsubscribeKind(info) {
+  if (!info) return '';
+  return info.oneClick ? 'oneClick' : info.mailto ? 'mailto' : 'web';
+}
+
+/**
+ * Leave the newsletter or mailing list a message came from. The ways are
+ * read from the message again (not taken from the window).
+ * @returns {Promise<{done: boolean, method: string, url?: string, host?: string}>}
+ *   done=false with method 'web': the page must be opened in the browser
+ */
+async function unsubscribeFrom(accountId, folder, uid) {
+  const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
+  const info = unsubscribe.parse(parsed.headerLines);
+  if (!info) throw Object.assign(new Error('This message names no way to unsubscribe.'), { code: 'NO_UNSUBSCRIBE' });
+  if (info.oneClick) {
+    await unsubscribe.oneClick(info.oneClick);
+    return { done: true, method: 'oneClick', host: new URL(info.oneClick).host };
+  }
+  if (info.mailto) {
+    const m = unsubscribe.parseMailto(info.mailto);
+    // From the address the newsletter was sent to (if it is an alias).
+    const { account } = open(accountId);
+    const addressed = [...(parsed.to?.value || []), ...(parsed.cc?.value || [])].map((a) => String(a.address || '').toLowerCase());
+    const identity = identitiesOf(account).find((i) => i.id && addressed.includes(i.email.toLowerCase()))?.id || '';
+    await sendMail(accountId, { to: m.to, subject: m.subject, text: `${m.text}\n`, identity, noContacts: true });
+    return { done: true, method: 'mailto', host: m.to.split('@')[1] || m.to };
+  }
+  return { done: false, method: 'web', url: info.web, host: new URL(info.web).host };
+}
+
+/**
+ * Attachments of several messages, for the overview of a folder (point 15):
+ * [{ accountId, folder, uid, index, filename, contentType, size, subject,
+ * from, date }]. Messages come from the cache when they are stored for
+ * offline reading, else from the server; a few are read at the same time.
+ * Pictures inside HTML mails (related parts) are no attachments.
+ * @param {Array<{accountId, folder, uid}>} items
+ * @param {Function} [onProgress] (done, total)
+ */
+async function attachmentList(items, onProgress = () => {}) {
+  const list = (items || []).slice(0, ATTACHMENT_LIST_MAX);
+  const out = [];
+  let done = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const it = list[next++];
+      try {
+        const parsed = await simpleParser(await rawMessage(it.accountId, it.folder, it.uid));
+        (parsed.attachments || []).forEach((a, index) => {
+          if (a.related) return;
+          out.push({
+            accountId: it.accountId, folder: it.folder, uid: it.uid, index,
+            filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, size: a.size,
+            subject: parsed.subject || '', from: parsed.from?.value?.[0] || {}, date: (parsed.date || new Date()).toISOString()
+          });
+        });
+      } catch { /* a message that cannot be read is left out */ }
+      done++;
+      if (list.length > 10 && (done % 10 === 0 || done === list.length)) onProgress(done, list.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+  return out.sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+/** Most messages read for the attachment overview at once. */
+const ATTACHMENT_LIST_MAX = 500;
+
+/**
+ * Save attachments into a folder: either all of some messages
+ * ([{ accountId, folder, uid }]) or single ones (with `index`). Names that
+ * already exist get a number ("report (2).pdf"); nothing is overwritten.
+ * @returns {Promise<string[]>} the written files
+ */
+async function saveAttachmentsTo(items, dir) {
+  const written = [];
+  const taken = new Set(fs.readdirSync(dir).map((n) => n.toLowerCase()));
+  // Messages are read once, even when several of their attachments are saved.
+  const byMessage = new Map();
+  for (const it of items) {
+    const key = `${it.accountId}\u0000${it.folder}\u0000${it.uid}`;
+    if (!byMessage.has(key)) byMessage.set(key, { ...it, indexes: [] });
+    if (it.index != null) byMessage.get(key).indexes.push(Number(it.index));
+  }
+  for (const m of byMessage.values()) {
+    const parsed = await simpleParser(await rawMessage(m.accountId, m.folder, m.uid));
+    (parsed.attachments || []).forEach((a, index) => {
+      if (m.indexes.length ? !m.indexes.includes(index) : a.related) return;
+      const name = freeName(safeFileName(a.filename, `attachment-${index + 1}`), taken);
+      taken.add(name.toLowerCase());
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, a.content, { flag: 'wx' });
+      written.push(file);
+    });
+  }
+  return written;
+}
+
+/** A file name not in `taken` (lower case): "name.ext", "name (2).ext", ... */
+function freeName(name, taken) {
+  if (!taken.has(name.toLowerCase())) return name;
+  const dot = name.lastIndexOf('.');
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let i = 2; ; i++) {
+    const candidate = `${stem} (${i})${ext}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
 }
 
 /** Return the content of one attachment. */
@@ -713,7 +828,7 @@ async function sendMail(accountId, mail) {
   // Mark the original message as answered.
   if (mail.replyTo?.uid != null) await setFlags(accountId, mail.replyTo.folder, mail.replyTo.uid, { answered: true }).catch(() => {});
   // Remember the people one writes to in the address book (if wanted).
-  if (store.getSettings().collectRecipients) {
+  if (store.getSettings().collectRecipients && !mail.noContacts) {
     try { contacts.collect(recipientsOf(message)); } catch { /* the address book must not break sending */ }
   }
 }
@@ -1142,8 +1257,8 @@ function robust(fn) {
 }
 
 const api = {
-  listFolders, listMessages, getMessage, getAttachment, extractAttachments, setFlags, setTags, cleanKeyword, moveMessage,
-  deleteMessage, findByMessageId, sendMail, saveDraft, deleteDraft, createFolder, renameFolder,
+  listFolders, listMessages, getMessage, getAttachment, extractAttachments, attachmentList, saveAttachmentsTo, setFlags, setTags, cleanKeyword, moveMessage,
+  deleteMessage, findByMessageId, sendMail, unsubscribeFrom, saveDraft, deleteDraft, createFolder, renameFolder,
   deleteFolder, ensureFolder, exportFolder, importFiles, testAccount, markSpam, unmarkSpam,
   restoreMessage, answerReceipt, applyRules, cleanup, quota, sentRecipients, appendRaw, expungeRaw, rawMessage
 };
@@ -1152,5 +1267,5 @@ for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 module.exports = {
   ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
-  thunderbirdProfiles, thunderbirdAccounts, smartList, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages
+  thunderbirdProfiles, thunderbirdAccounts, smartList, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages, freeName
 };
