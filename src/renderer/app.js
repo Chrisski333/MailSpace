@@ -318,6 +318,27 @@ function sidebarItem({ iconName, text, badge, active, depth, onClick, twisty, on
   return el;
 }
 
+/**
+ * A section header that can be collapsed (mailboxes, tags): an arrow in
+ * front, and a click on the name collapses or expands the section too.
+ * `key` is stored in settings.collapsed. Returns { head, collapsed }.
+ */
+function collapsibleHead(text, key, actionIcon, actionTitle, onAction) {
+  const collapsed = collapsedKeys().has(key);
+  const head = sectionHead(text, actionIcon, actionTitle, onAction);
+  head.classList.add('collapsible');
+  head.classList.toggle('collapsed', collapsed);
+  head.dataset.key = key;
+  const twisty = document.createElement('button');
+  twisty.className = 'twisty' + (collapsed ? '' : ' open');
+  twisty.title = t(collapsed ? 'expand' : 'collapse');
+  twisty.innerHTML = icon('chevron');
+  twisty.onclick = (e) => { e.stopPropagation(); toggleCollapsed(key); };
+  head.prepend(twisty);
+  head.querySelector('span').onclick = () => toggleCollapsed(key);
+  return { head, collapsed };
+}
+
 /* --- Collapsing accounts and folders (like Thunderbird) --------------- */
 
 /** Keys of collapsed sidebar entries (stored in the settings). */
@@ -359,6 +380,143 @@ function folderTree(accountId) {
   return list;
 }
 
+/**
+ * The entries of the "Mailboxes" section: scheduled messages, the unified
+ * inbox, the smart mailboxes and the saved searches.
+ */
+function renderMailboxes(nav, groupId, members) {
+  if (state.scheduled.length) {
+    nav.append(sidebarItem({ iconName: 'clock', text: t('scheduled'), badge: state.scheduled.length, onClick: openScheduledDialog }));
+  }
+  if (hasUnified(groupId)) {
+    nav.append(sidebarItem({
+      iconName: 'unified',
+      text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
+      badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
+      active: state.current?.type === 'unified' && state.current.groupId === groupId,
+      onClick: () => openUnified(groupId)
+    }));
+    nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'unified', groupId }));
+  }
+  // Smart mailboxes and saved searches (over the accounts of the group).
+  if (smartOn()) {
+    for (const [kind, iconName, label] of SMART_BOXES) {
+      nav.append(sidebarItem({
+        iconName, text: t(label),
+        active: state.current?.type === 'smart' && state.current.kind === kind,
+        onClick: () => openSmart(kind)
+      }));
+      nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'smart', kind }));
+    }
+    for (const s of state.settings.savedSearches || []) {
+      const item = sidebarItem({
+        iconName: 'savedSearch', text: s.name,
+        active: state.current?.type === 'saved' && state.current.id === s.id,
+        onClick: () => openSaved(s)
+      });
+      item.addEventListener('contextmenu', (e) => contextMenu(e, [
+        { icon: 'edit', label: t('rename'), action: () => renameSavedSearch(s) },
+        { icon: 'trash', label: t('deleteSavedSearch'), danger: true, action: () => deleteSavedSearch(s) }
+      ]));
+      nav.append(item);
+    }
+  }
+}
+
+/**
+ * The "Tags" section: every tag is a mailbox of the messages carrying it
+ * (from the cache, like the smart mailboxes). The section can be collapsed,
+ * and the tags can be put into another order by dragging them (or with
+ * "Move up"/"Move down" in their context menu). The order is that of
+ * settings.tags, so the keys 1-9 follow it.
+ */
+function renderTagSection(nav) {
+  const tags = allTags();
+  if (!tags.length) return;
+  const { head, collapsed } = collapsibleHead(t('tags'), 'tags', 'edit', t('manageTags'), openTagsDialog);
+  nav.append(head);
+  if (collapsed) return;
+  const box = document.createElement('div');
+  box.className = 'tag-list';
+  tags.forEach((tag, i) => {
+    const item = sidebarItem({
+      iconName: 'tag', text: tagName(tag),
+      active: state.current?.type === 'smart' && state.current.kind === 'tag' && state.current.tagId === tag.id,
+      onClick: () => openTagBox(tag)
+    });
+    item.classList.add('tag-item');
+    item.dataset.id = tag.id;
+    item.dataset.color = tag.color;
+    item.style.setProperty('--tag-color', tag.color);
+    item.draggable = true;
+    item.title = t('dragToReorder');
+    item.addEventListener('contextmenu', (e) => contextMenu(e, [
+      { icon: 'window', label: t('openInNewWindow'), action: () => guard(() => api.openMainWindow({ type: 'smart', kind: 'tag', tagId: tag.id })) },
+      '-',
+      { icon: 'arrowUp', label: t('moveUp'), disabled: i === 0, action: () => moveTag(tag.id, tags[i - 1].id, false) },
+      { icon: 'arrowDown', label: t('moveDown'), disabled: i === tags.length - 1, action: () => moveTag(tag.id, tags[i + 1].id, true) },
+      '-',
+      { icon: 'edit', label: t('manageTags'), action: openTagsDialog }
+    ]));
+    box.append(item);
+  });
+  nav.append(box);
+  enableTagDrag(box);
+}
+
+/** Drag and drop of tags in the sidebar (the same marks as for accounts). */
+function enableTagDrag(box) {
+  let dragId = null;
+  const clear = () => box.querySelectorAll('.drop-before, .drop-after, .dragging')
+    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging'));
+  box.querySelectorAll('.tag-item').forEach((item) => {
+    item.addEventListener('dragstart', (e) => {
+      dragId = item.dataset.id;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', tagName(allTags().find((x) => x.id === dragId) || {}));
+      item.classList.add('dragging');
+    });
+    item.addEventListener('dragend', () => { dragId = null; clear(); });
+    item.addEventListener('dragover', (e) => {
+      if (!dragId || dragId === item.dataset.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      const r = item.getBoundingClientRect();
+      const after = e.clientY > r.top + r.height / 2;
+      box.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+      item.classList.add(after ? 'drop-after' : 'drop-before');
+    });
+    item.addEventListener('dragleave', (e) => {
+      if (!item.contains(e.relatedTarget)) item.classList.remove('drop-before', 'drop-after');
+    });
+    item.addEventListener('drop', async (e) => {
+      if (!dragId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const after = item.classList.contains('drop-after');
+      const moved = dragId;
+      clear();
+      if (moved !== item.dataset.id) await moveTag(moved, item.dataset.id, after);
+    });
+  });
+}
+
+/** Put a tag before or after another one and store the new order. */
+async function moveTag(movedId, targetId, after) {
+  const list = [...(state.settings.tags || [])];
+  const from = list.findIndex((x) => x.id === movedId);
+  if (from < 0 || movedId === targetId) return;
+  const [moved] = list.splice(from, 1);
+  const to = list.findIndex((x) => x.id === targetId);
+  if (to < 0) return;
+  list.splice(after ? to + 1 : to, 0, moved);
+  state.settings.tags = list;
+  renderSidebar();
+  refreshTagViews();
+  state.settings = await guard(() => api.saveSettings({ tags: list })) || state.settings;
+  nameDefaultTags();
+}
 /** Let messages be dropped onto a folder entry (moves them there). */
 function makeDropTarget(el, accountId, folderPath) {
   el.addEventListener('dragover', (e) => {
@@ -400,72 +558,24 @@ function renderSidebar() {
   }
   // The unified inbox of the selected group (or of all accounts) - only
   // when it combines at least two accounts - and the scheduled messages.
-  if (hasUnified(groupId) || state.scheduled.length || smartOn()) nav.append(sectionHead(t('mailboxes')));
-  if (state.scheduled.length) {
-    nav.append(sidebarItem({ iconName: 'clock', text: t('scheduled'), badge: state.scheduled.length, onClick: openScheduledDialog }));
-  }
-  if (hasUnified(groupId)) {
-    nav.append(sidebarItem({
-      iconName: 'unified',
-      text: groupId === 'all' ? t('allInboxes') : t('unifiedInbox'),
-      badge: members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0),
-      active: state.current?.type === 'unified' && state.current.groupId === groupId,
-      onClick: () => openUnified(groupId)
-    }));
-    nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'unified', groupId }));
-  }
-  // Smart mailboxes and saved searches (over the accounts of the group).
-  if (smartOn()) {
-    for (const [kind, iconName, label] of SMART_BOXES) {
-      nav.append(sidebarItem({
-        iconName, text: t(label),
-        active: state.current?.type === 'smart' && state.current.kind === kind,
-        onClick: () => openSmart(kind)
-      }));
-      nav.lastChild.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'smart', kind }));
+  // The section can be collapsed like an account; the tags below have a
+  // section of their own.
+  let boxesCollapsed = false;
+  if (hasUnified(groupId) || state.scheduled.length || smartOn()) {
+    const { head, collapsed } = collapsibleHead(t('mailboxes'), 'mailboxes');
+    boxesCollapsed = collapsed;
+    // Collapsed: the unread messages of the unified inbox next to the name.
+    const unread = hasUnified(groupId) ? members.reduce((n, a) => n + (inboxOf(a.id)?.unseen || 0), 0) : 0;
+    if (collapsed && unread) {
+      const b = document.createElement('span');
+      b.className = 'badge';
+      b.textContent = unread;
+      head.append(b);
     }
-    for (const s of state.settings.savedSearches || []) {
-      const item = sidebarItem({
-        iconName: 'savedSearch', text: s.name,
-        active: state.current?.type === 'saved' && state.current.id === s.id,
-        onClick: () => openSaved(s)
-      });
-      item.addEventListener('contextmenu', (e) => contextMenu(e, [
-        { icon: 'edit', label: t('rename'), action: () => renameSavedSearch(s) },
-        { icon: 'trash', label: t('deleteSavedSearch'), danger: true, action: () => deleteSavedSearch(s) }
-      ]));
-      nav.append(item);
-    }
-    // Tags: every tag is a mailbox of the messages carrying it (from the
-    // cache, like the smart mailboxes). The section can be collapsed.
-    if (allTags().length) {
-      const collapsed = collapsedKeys().has('tags');
-      const head = sectionHead(t('tags'), 'edit', t('manageTags'), openTagsDialog);
-      head.classList.toggle('collapsed', collapsed);
-      const twisty = document.createElement('button');
-      twisty.className = 'twisty' + (collapsed ? '' : ' open');
-      twisty.title = t(collapsed ? 'expand' : 'collapse');
-      twisty.innerHTML = icon('chevron');
-      twisty.onclick = (e) => { e.stopPropagation(); toggleCollapsed('tags'); };
-      head.prepend(twisty);
-      head.querySelector('span').onclick = () => toggleCollapsed('tags');
-      nav.append(head);
-      if (!collapsed) {
-        for (const tag of allTags()) {
-          const item = sidebarItem({
-            iconName: 'tag', text: tagName(tag),
-            active: state.current?.type === 'smart' && state.current.kind === 'tag' && state.current.tagId === tag.id,
-            onClick: () => openTagBox(tag)
-          });
-          item.classList.add('tag-item');
-          item.dataset.color = tag.color;
-          item.style.setProperty('--tag-color', tag.color);
-          item.addEventListener('contextmenu', (e) => newWindowMenu(e, { type: 'smart', kind: 'tag', tagId: tag.id }));
-          nav.append(item);
-        }
-      }
-    }
+    nav.append(head);
   }
+  if (!boxesCollapsed) renderMailboxes(nav, groupId, members);
+  if (smartOn()) renderTagSection(nav);
 
   // The member accounts with their folders. Each account is a block that can
   // be moved by dragging its header (see enableAccountDrag()).
@@ -2409,6 +2519,8 @@ function openSettings() {
       <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
       <label class="check"><input type="checkbox" name="smartMailboxes"> ${esc(t('showSmartMailboxes'))}</label>
+      <label class="field">${esc(t('composeFormat'))} <select name="composeFormat">
+        <option value="html">${esc(t('formatHtml'))}</option><option value="text">${esc(t('formatText'))}</option></select></label>
       <label class="field">${esc(t('receiptPolicy'))} <select name="mdnPolicy">
         <option value="ask">${esc(t('receiptAsk'))}</option><option value="never">${esc(t('receiptNever'))}</option>
         <option value="always">${esc(t('receiptAlways'))}</option></select></label>
@@ -2469,6 +2581,7 @@ function openSettings() {
   f('conversationView').checked = s.conversationView !== false;
   f('smartMailboxes').checked = s.smartMailboxes !== false;
   f('mdnPolicy').value = s.mdnPolicy || 'ask';
+  f('composeFormat').value = s.composeFormat === 'text' ? 'text' : 'html';
   f('collectRecipients').checked = s.collectRecipients !== false;
   f('contactsSync').value = s.contactsSync?.accountId || '';
   f('showTray').checked = s.showTray !== false;
@@ -2501,6 +2614,7 @@ function openSettings() {
       conversationView: f('conversationView').checked,
       smartMailboxes: f('smartMailboxes').checked,
       mdnPolicy: f('mdnPolicy').value,
+      composeFormat: f('composeFormat').value,
       collectRecipients: f('collectRecipients').checked,
       contactsSync: { accountId: f('contactsSync').value },
       showTray: f('showTray').checked,

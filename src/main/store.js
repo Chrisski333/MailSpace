@@ -73,6 +73,13 @@ const DEFAULTS = {
     // 365 the name as a category. The standard tags start without a name;
     // the window gives them one in the user's language (see renderer/tags.js).
     tags: DEFAULT_TAGS.map((x) => ({ ...x })),
+    // Format of new messages: 'html' (formatted text, images, tables) or
+    // 'text' (plain text only). Each message can still be switched.
+    composeFormat: 'html',
+    // Languages of the spelling check (Windows and Linux; macOS uses the
+    // system's own check and its language setting). Empty: the language of
+    // the operating system.
+    spellLanguages: [],
     // Read receipts (RFC 8098) requested by senders: 'ask' | 'never' | 'always'
     mdnPolicy: 'ask',
     // Add the addresses one writes to to the address book ("collected").
@@ -178,6 +185,10 @@ function cleanSettings(settings) {
   settings.blockedSenders = cleanBlocked(settings.blockedSenders);
   settings.tags = cleanTags(settings.tags);
   if (!MDN_POLICIES.includes(settings.mdnPolicy)) settings.mdnPolicy = 'ask';
+  if (settings.composeFormat !== 'text') settings.composeFormat = 'html';
+  // Language codes such as "de-DE" or "en-US"; at most a few at once.
+  settings.spellLanguages = (Array.isArray(settings.spellLanguages) ? settings.spellLanguages : [])
+    .filter((l) => typeof l === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(l)).slice(0, 5);
   settings.collectRecipients = settings.collectRecipients !== false;
   if (!settings.contactsSync || typeof settings.contactsSync !== 'object') settings.contactsSync = { accountId: '' };
   return settings;

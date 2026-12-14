@@ -168,6 +168,9 @@ function htmlToText(rootEl) {
       const block = /^(P|DIV|BLOCKQUOTE|LI|UL|OL|H\d|PRE|TABLE|TR)$/.test(tag);
       if (block && line) flush();
       if (tag === 'LI') line += '• ';
+      // Table cells side by side, separated by a bar.
+      if ((tag === 'TD' || tag === 'TH') && n.previousElementSibling) line += ' | ';
+      if (tag === 'IMG') { if (n.alt) line += `[${n.alt}]`; continue; }
       if (tag === 'BLOCKQUOTE') {
         const start = lines.length;
         walk(n, depth + 1);
@@ -249,6 +252,8 @@ async function editDraft(m) {
     to: fmtAddrs(m.to), cc: fmtAddrs(m.cc), bcc: fmtAddrs(m.bcc),
     subject: m.subject,
     html: m.html ? DOMPurify.sanitize(m.html, { FORBID_TAGS: ['style', 'form', 'input', 'button'] }) : textToHtml(m.text),
+    // A draft saved without HTML was written as plain text.
+    plain: !m.html,
     inReplyTo: m.inReplyTo || undefined,
     references: m.references,
     attachments,
@@ -266,8 +271,107 @@ const FORMAT_TOOLS = [
   ['underline', 'underline', null, 'fmtUnderline'], ['strike', 'strikeThrough', null, 'fmtStrike'], '|',
   ['listUl', 'insertUnorderedList', null, 'fmtBullets'], ['listOl', 'insertOrderedList', null, 'fmtNumbers'],
   ['quote', 'formatBlock', 'blockquote', 'fmtQuote'], '|',
-  ['link', 'createLink', null, 'fmtLink'], ['clearFormat', 'removeFormat', null, 'fmtClear']
+  ['link', 'createLink', null, 'fmtLink'], ['clearFormat', 'removeFormat', null, 'fmtClear'], '|',
+  // Not execCommand: handled by the composer itself (see openCompose).
+  ['image', 'msImage', null, 'insertImage'], ['table', 'msTable', null, 'insertTable']
 ];
+
+/** Tools shown while the cursor is in a table: [icon, action, title key] */
+const TABLE_TOOLS = [
+  ['rowAdd', 'rowAdd', 'tableRowAdd'], ['colAdd', 'colAdd', 'tableColAdd'],
+  ['rowRemove', 'rowRemove', 'tableRowRemove'], ['colRemove', 'colRemove', 'tableColRemove'],
+  ['trash', 'tableRemove', 'tableRemove']
+];
+
+/** Sizes offered for a selected picture, in percent of its own size. */
+const IMAGE_SIZES = [25, 50, 75, 100];
+
+/** Largest picture placed into the text (the same limit as in main.js). */
+const MAX_INLINE_IMAGE = 10 * 1024 * 1024;
+
+/** Width a newly inserted picture gets at most (it fits a mail window). */
+const DEFAULT_IMAGE_WIDTH = 600;
+
+/**
+ * Ask for the size of a new table. Resolves to { rows, cols } or null.
+ */
+function askTableSize() {
+  return new Promise((resolve) => {
+    const dlg = $('#picker');
+    dlg.innerHTML = `<form method="dialog">
+      <div class="modal-head">${icon('table')} ${esc(t('insertTable'))}</div>
+      <div class="modal-body table-size">
+        <label class="field">${esc(t('tableColumns'))} <input type="number" name="cols" min="1" max="20" value="3"></label>
+        <label class="field">${esc(t('tableRows'))} <input type="number" name="rows" min="1" max="100" value="3"></label>
+      </div>
+      <div class="modal-foot"><button type="button" id="p-cancel">${esc(t('cancel'))}</button>
+        <button value="ok" class="primary">${esc(t('insert'))}</button></div></form>`;
+    let result = null;
+    const num = (n, max) => Math.min(max, Math.max(1, Math.round(Number($(`[name="${n}"]`, dlg).value) || 1)));
+    $('form', dlg).onsubmit = () => { result = { rows: num('rows', 100), cols: num('cols', 20) }; };
+    $('#p-cancel', dlg).onclick = () => dlg.close();
+    dlg.onclose = () => { dlg.onclose = null; resolve(result); };
+    dlg.showModal();
+    $('[name="cols"]', dlg).select();
+  });
+}
+
+/** HTML of an empty table. Borders are attributes, so every mail program draws them. */
+function tableHtml(rows, cols) {
+  const row = `<tr>${'<td><br></td>'.repeat(cols)}</tr>`;
+  return `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;min-width:50%">` +
+    `<tbody>${row.repeat(rows)}</tbody></table><p><br></p>`;
+}
+
+/** A File (pasted or dropped picture) as data: URL. */
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Natural width of a picture given as URL (0 when it cannot be read). */
+function imageWidth(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img.naturalWidth || 0);
+    img.onerror = () => resolve(0);
+    img.src = url;
+  });
+}
+
+/**
+ * Does the editor content use anything plain text cannot keep (pictures,
+ * tables, links, lists or text formatting)? Asked before switching to plain
+ * text. The signature and quotes do not count: they become plain text well.
+ */
+function hasRichContent(editor) {
+  const c = editor.cloneNode(true);
+  c.querySelectorAll('[data-ms-signature], blockquote, [data-ms-quote]').forEach((n) => n.remove());
+  return !!c.querySelector('img, table, a, ul, ol, b, strong, i, em, u, s, strike, font, h1, h2, h3, h4, [style]');
+}
+
+/**
+ * Show the languages of the spelling check in a list: the system language
+ * first, then every language Chromium can check, named in the program's
+ * language (e.g. "Deutsch (Deutschland)").
+ */
+async function fillSpellLanguages(select) {
+  const info = await api.spellLanguages().catch(() => null);
+  if (!info?.supported || !info.available.length) return false;
+  let names = null;
+  try { names = new Intl.DisplayNames([document.documentElement.lang || 'en'], { type: 'language' }); } catch { /* names stay the codes */ }
+  const label = (code) => { try { return names?.of(code) || code; } catch { return code; } };
+  const chosen = state.settings.spellLanguages || [];
+  select.innerHTML = `<option value="">${esc(t('spellSystem'))}</option>` + info.available
+    .map((code) => ({ code, name: label(code) }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((x) => `<option value="${esc(x.code)}" ${chosen[0] === x.code ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  return true;
+}
 
 /**
  * Open the compose window.
@@ -302,10 +406,20 @@ function openCompose(draft = {}) {
           <option value="high" ${draft.priority === 'high' ? 'selected' : ''}>${esc(t('priorityHigh'))}</option>
           <option value="low" ${draft.priority === 'low' ? 'selected' : ''}>${esc(t('priorityLow'))}</option></select></label>
         <label class="check"><input type="checkbox" name="receipt" ${draft.receipt ? 'checked' : ''}> ${icon('receipt')}<span>${esc(t('requestReceipt'))}</span></label>
+        <label class="check" title="${esc(t('plainTextHint'))}"><input type="checkbox" name="plain" data-local="1"> ${icon('plainText')}<span>${esc(t('plainText'))}</span></label>
+        <label class="spell hidden" title="${esc(t('spellLanguage'))}">${icon('spell')}<select name="spell" data-local="1" aria-label="${esc(t('spellLanguage'))}"></select></label>
       </div>
       <div class="editor-tools">${FORMAT_TOOLS.map((x) => (x === '|' ? '<span class="sep"></span>'
-        : `<button type="button" class="icon-btn" data-cmd="${x[1]}" ${x[2] ? `data-arg="${x[2]}"` : ''} title="${esc(t(x[3]))}">${icon(x[0])}</button>`)).join('')}</div>
-      <div class="editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true"></div>
+        : `<button type="button" class="icon-btn" data-cmd="${x[1]}" ${x[2] ? `data-arg="${x[2]}"` : ''} title="${esc(t(x[3]))}">${icon(x[0])}</button>`)).join('')}
+        <span class="table-tools hidden"><span class="sep"></span>${TABLE_TOOLS.map((x) =>
+          `<button type="button" class="icon-btn" data-table="${x[1]}" title="${esc(t(x[2]))}">${icon(x[0])}</button>`).join('')}</span>
+        <span class="image-tools hidden"><span class="sep"></span>${IMAGE_SIZES.map((p) =>
+          `<button type="button" class="size-btn" data-size="${p}" title="${esc(t('imageSize'))}">${p} %</button>`).join('')}
+          <button type="button" class="icon-btn" data-image="remove" title="${esc(t('imageRemove'))}">${icon('trash')}</button></span></div>
+      <div class="editor-wrap">
+        <div class="editor" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true"></div>
+        <div class="img-handle hidden" title="${esc(t('imageResize'))}"></div>
+      </div>
       <div class="chips" id="att-list"></div>
       <div class="drop-hint hidden">${icon('attach')}<span>${esc(t('dropToAttach'))}</span></div>
     </div>
@@ -334,9 +448,21 @@ function openCompose(draft = {}) {
     else editor.append(sig.firstElementChild);
   }
   // Another sender: swap the signature.
+  // In plain text the old signature text is replaced, if it is still there.
+  let lastSignature = identity()?.signature || '';
   field('from').addEventListener('change', () => {
-    const box = editor.querySelector('[data-ms-signature]');
-    if (box) box.outerHTML = signatureHtml(identity()?.signature || '');
+    const next = identity()?.signature || '';
+    if (plain) {
+      const text = plainText();
+      const old = lastSignature ? `-- \n${lastSignature}` : '';
+      const at = old ? text.lastIndexOf(old) : -1;
+      if (at >= 0) editor.textContent = text.slice(0, at) + (next ? `-- \n${next}` : '') + text.slice(at + old.length);
+      else if (next && !old) editor.textContent = `${text.replace(/\n+$/, '')}\n\n-- \n${next}\n`;
+    } else {
+      const box = editor.querySelector('[data-ms-signature]');
+      if (box) box.outerHTML = signatureHtml(next);
+    }
+    lastSignature = next;
   });
   // Completion of addresses from the address book (contacts.js).
   for (const n of ['to', 'cc', 'bcc']) attachAddressCompletion(field(n));
@@ -346,6 +472,8 @@ function openCompose(draft = {}) {
   dlg.querySelectorAll('[data-cmd]').forEach((b) => {
     b.onmousedown = (e) => e.preventDefault(); // keep the selection in the editor
     b.onclick = async () => {
+      if (b.dataset.cmd === 'msImage') return insertImages();
+      if (b.dataset.cmd === 'msTable') return insertTable();
       let arg = b.dataset.arg || null;
       if (b.dataset.cmd === 'createLink') {
         const sel = window.getSelection();
@@ -360,9 +488,271 @@ function openCompose(draft = {}) {
       changed();
     };
   });
-  // Pasted content: keep simple formatting, drop scripts, styles and images.
+  /* --- Pictures in the text --- */
+  // Remember where the cursor was: the file dialog takes the focus away.
+  let savedRange = null;
+  const rememberRange = () => {
+    const sel = window.getSelection();
+    if (sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer)) savedRange = sel.getRangeAt(0).cloneRange();
+  };
+  const restoreRange = () => {
+    editor.focus();
+    if (!savedRange) return;
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(savedRange);
+  };
+  /** Place pictures ({ name, url }) at the cursor, at most DEFAULT_IMAGE_WIDTH wide. */
+  const placeImages = async (images) => {
+    let html = '';
+    for (const img of images) {
+      const natural = await imageWidth(img.url);
+      if (!natural) continue;
+      const width = Math.min(natural, DEFAULT_IMAGE_WIDTH);
+      html += `<img src="${esc(img.url)}" alt="${esc(img.name || '')}" width="${width}" style="width:${width}px;max-width:100%;height:auto">`;
+    }
+    if (!html) return;
+    restoreRange();
+    document.execCommand('insertHTML', false, html);
+    changed();
+  };
+  /** Too large pictures are named in a message instead of being inserted. */
+  const tooLarge = (list) => list.filter((x) => x.tooLarge || x.size > MAX_INLINE_IMAGE)
+    .forEach((x) => toast(t('imageTooLarge', { name: x.name }), true));
+  const insertImages = async () => {
+    rememberRange();
+    const picked = await guard(api.pickImages) || [];
+    tooLarge(picked);
+    await placeImages(picked.filter((x) => x.url));
+  };
+  /** Pictures from the clipboard or from a drop: File objects. */
+  const insertImageFiles = async (files) => {
+    const list = files.map((f) => ({ name: f.name, size: f.size, file: f }));
+    tooLarge(list);
+    const ok = list.filter((x) => x.size <= MAX_INLINE_IMAGE);
+    await placeImages(await Promise.all(ok.map(async (x) => ({ name: x.name, url: await readAsDataUrl(x.file) }))));
+  };
+
+  /* --- Selected picture: sizes and the handle to resize it --- */
+  let selectedImg = null;
+  const handle = $('.img-handle', dlg);
+  const imageTools = $('.image-tools', dlg);
+  const placeHandle = () => {
+    if (!selectedImg || !editor.contains(selectedImg)) { selectImage(null); return; }
+    const wrap = editor.parentElement.getBoundingClientRect();
+    const r = selectedImg.getBoundingClientRect();
+    const ed = editor.getBoundingClientRect();
+    // Hidden when the corner is scrolled out of the editor.
+    const visible = r.bottom <= ed.bottom && r.bottom >= ed.top;
+    handle.classList.toggle('hidden', !visible);
+    handle.style.left = `${r.right - wrap.left - 6}px`;
+    handle.style.top = `${r.bottom - wrap.top - 6}px`;
+  };
+  function selectImage(img) {
+    if (selectedImg) selectedImg.classList.remove('ms-selected');
+    selectedImg = img;
+    if (img) img.classList.add('ms-selected');
+    imageTools.classList.toggle('hidden', !img);
+    handle.classList.toggle('hidden', !img);
+    if (img) placeHandle();
+  }
+  /** Set the width of the selected picture (pixels); the height follows. */
+  const setImageWidth = (width) => {
+    if (!selectedImg) return;
+    const w = Math.max(16, Math.round(width));
+    selectedImg.setAttribute('width', String(w));
+    selectedImg.removeAttribute('height');
+    selectedImg.style.width = `${w}px`;
+    selectedImg.style.height = 'auto';
+    selectedImg.style.maxWidth = '100%';
+    placeHandle();
+    changed();
+  };
+  editor.addEventListener('click', (e) => selectImage(e.target.tagName === 'IMG' ? e.target : null));
+  editor.addEventListener('scroll', placeHandle);
+  editor.addEventListener('input', () => { if (selectedImg) placeHandle(); });
+  imageTools.querySelectorAll('[data-size]').forEach((b) => {
+    b.onmousedown = (e) => e.preventDefault();
+    b.onclick = () => { if (selectedImg) setImageWidth((selectedImg.naturalWidth || selectedImg.width) * Number(b.dataset.size) / 100); };
+  });
+  $('[data-image="remove"]', imageTools).onclick = () => {
+    if (!selectedImg) return;
+    selectedImg.remove();
+    selectImage(null);
+    changed();
+  };
+  // Drag the corner: the picture keeps its proportions.
+  handle.addEventListener('pointerdown', (e) => {
+    if (!selectedImg) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const startX = e.clientX;
+    const startW = selectedImg.getBoundingClientRect().width;
+    const maxW = editor.clientWidth - 24;
+    const move = (ev) => setImageWidth(Math.min(maxW, Math.max(16, startW + ev.clientX - startX)));
+    const up = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+  });
+
+  /* --- Tables --- */
+  const tableTools = $('.table-tools', dlg);
+  /** The table cell the cursor is in (or null). */
+  const currentCell = () => {
+    const sel = window.getSelection();
+    const node = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+    const el = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement);
+    const cell = el?.closest('td, th');
+    return cell && editor.contains(cell) ? cell : null;
+  };
+  const updateTableTools = () => tableTools.classList.toggle('hidden', plain || !currentCell());
+  const insertTable = async () => {
+    rememberRange();
+    const size = await askTableSize();
+    if (!size) return;
+    restoreRange();
+    document.execCommand('insertHTML', false, tableHtml(size.rows, size.cols));
+    changed();
+    updateTableTools();
+  };
+  /** Put the cursor into a cell. */
+  const focusCell = (cell) => {
+    if (!cell) return;
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    range.collapse(true);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  const emptyCell = (like) => { const c = document.createElement(like?.tagName === 'TH' ? 'th' : 'td'); c.innerHTML = '<br>'; return c; };
+  const tableAction = (action) => {
+    const cell = currentCell();
+    if (!cell) return;
+    const row = cell.parentElement;
+    const table = cell.closest('table');
+    const col = [...row.children].indexOf(cell);
+    const rows = [...table.rows];
+    if (action === 'rowAdd') {
+      const fresh = document.createElement('tr');
+      for (const c of row.children) fresh.append(emptyCell(c));
+      row.after(fresh);
+      focusCell(fresh.children[Math.min(col, fresh.children.length - 1)]);
+    } else if (action === 'colAdd') {
+      for (const r of rows) {
+        const ref = r.children[Math.min(col, r.children.length - 1)];
+        if (ref) ref.after(emptyCell(ref)); else r.append(emptyCell());
+      }
+      focusCell(row.children[col + 1]);
+    } else if (action === 'rowRemove') {
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      if (!table.rows.length) table.remove(); else focusCell(next.children[Math.min(col, next.children.length - 1)]);
+    } else if (action === 'colRemove') {
+      for (const r of rows) r.children[col]?.remove();
+      if (![...table.rows].some((r) => r.children.length)) table.remove();
+      else focusCell(row.children[Math.max(0, col - 1)]);
+    } else if (action === 'tableRemove') {
+      table.remove();
+    }
+    editor.focus();
+    changed();
+    updateTableTools();
+  };
+  tableTools.querySelectorAll('[data-table]').forEach((b) => {
+    b.onmousedown = (e) => e.preventDefault(); // keep the cursor in the cell
+    b.onclick = () => tableAction(b.dataset.table);
+  });
+  // Tab moves to the next cell (a new row after the last one), Shift+Tab back.
+  editor.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || plain) return;
+    const cell = currentCell();
+    if (!cell) return;
+    e.preventDefault();
+    const cells = [...cell.closest('table').querySelectorAll('td, th')];
+    const i = cells.indexOf(cell) + (e.shiftKey ? -1 : 1);
+    if (i >= cells.length) {
+      // After the last cell: a new row, starting in its first cell.
+      tableAction('rowAdd');
+      focusCell(cell.parentElement.nextElementSibling?.firstElementChild);
+    } else if (i >= 0) focusCell(cells[i]);
+  });
+  const onSelection = () => { if (dlg.open) updateTableTools(); };
+  document.addEventListener('selectionchange', onSelection);
+
+  /* --- Plain text or formatted text --- */
+  let plain = false;
+  const plainBox = field('plain');
+  /** Text of the editor in plain text mode (no-break spaces become spaces). */
+  const plainText = () => editor.innerText.replace(/\u00a0/g, ' ').replace(/\n{3,}/g, '\n\n');
+  /** Show the editor as plain text: formatting tools disappear. */
+  const setPlainView = (on) => {
+    plain = on;
+    plainBox.checked = on;
+    editor.setAttribute('contenteditable', on ? 'plaintext-only' : 'true');
+    editor.classList.toggle('plain', on);
+    $('.editor-tools', dlg).classList.toggle('hidden', on);
+    selectImage(null);
+    updateTableTools();
+  };
+  /** Turn the content into plain text (the signature stays recognisable). */
+  const toPlain = () => {
+    const sig = editor.querySelector('[data-ms-signature]');
+    const sigText = sig ? htmlToText(sig).trimEnd() : '';
+    if (sig) sig.remove();
+    let text = htmlToText(editor).replace(/\n+$/, '');
+    if (sigText) text += `\n\n${sigText}`;
+    editor.textContent = `${text}\n`;
+    setPlainView(true);
+  };
+  /** Turn plain text into formatted text again; the signature becomes the marked block. */
+  const toHtml = () => {
+    let text = plainText();
+    const sigText = identity()?.signature ? `-- \n${identity().signature}` : '';
+    let sig = '';
+    const at = sigText ? text.lastIndexOf(sigText) : -1;
+    if (at >= 0) { text = text.slice(0, at) + text.slice(at + sigText.length); sig = signatureHtml(identity().signature); }
+    editor.innerHTML = text.replace(/\n+$/, '').split(/\n/).map((l) => `<p>${esc(l) || '<br>'}</p>`).join('') + sig;
+    setPlainView(false);
+  };
+  plainBox.addEventListener('change', () => {
+    if (plainBox.checked) {
+      // Pictures, tables and formatting are lost: ask first.
+      if (hasRichContent(editor) && !confirm(t('plainTextLoses'))) { plainBox.checked = false; return; }
+      toPlain();
+    } else {
+      toHtml();
+    }
+    changed();
+  });
+
+  /* --- Language of the spelling check --- */
+  fillSpellLanguages(field('spell')).then((shown) => { if (shown) $('.spell', dlg).classList.remove('hidden'); });
+  field('spell').addEventListener('change', async () => {
+    const code = field('spell').value;
+    const info = await guard(() => api.setSpellLanguages(code ? [code] : []));
+    if (!info) return;
+    state.settings.spellLanguages = code ? [code] : [];
+    // Check the text again with the new dictionary.
+    editor.spellcheck = false;
+    requestAnimationFrame(() => { editor.spellcheck = true; });
+  });
+
+  // Pasted content: keep simple formatting, drop scripts and styles.
+  // Pictures from the clipboard (screenshots, copied images) are placed
+  // into the text; pictures inside pasted HTML are left out (they would
+  // load from the internet).
   editor.addEventListener('paste', (e) => {
+    if (plain) return; // plaintext-only takes the text alone
+    const images = [...(e.clipboardData.files || [])].filter((f) => f.type.startsWith('image/'));
     const html = e.clipboardData.getData('text/html');
+    const htmlText = html ? new DOMParser().parseFromString(html, 'text/html').body.textContent.trim() : '';
+    if (images.length && !htmlText) {
+      e.preventDefault();
+      rememberRange();
+      insertImageFiles(images);
+      return;
+    }
     if (!html) return;
     e.preventDefault();
     document.execCommand('insertHTML', false, DOMPurify.sanitize(html, {
@@ -385,24 +775,44 @@ function openCompose(draft = {}) {
   dlg.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $('.drop-hint', dlg).classList.add('hidden'); } });
   dlg.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
   // Capture phase: files must not be inserted into the editor as images.
+  // Pictures dropped onto the text are placed there (formatted text only);
+  // everything else becomes an attachment.
   dlg.addEventListener('drop', async (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepth = 0;
     $('.drop-hint', dlg).classList.add('hidden');
-    addFiles(await guard(() => api.droppedFiles(e.dataTransfer.files)));
+    let files = [...e.dataTransfer.files];
+    if (!plain && editor.contains(e.target)) {
+      const images = files.filter((f) => f.type.startsWith('image/'));
+      if (images.length) {
+        files = files.filter((f) => !images.includes(f));
+        const at = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+        if (at) savedRange = at; else rememberRange();
+        await insertImageFiles(images);
+      }
+    }
+    if (files.length) addFiles(await guard(() => api.droppedFiles(files)));
   }, true);
   renderAtt();
 
   /* --- Collect the message --- */
   const collect = () => {
-    const html = DOMPurify.sanitize(editor.innerHTML, { FORBID_TAGS: ['style', 'form', 'input', 'button'] });
+    // Plain text: no HTML part at all.
+    let html;
+    if (!plain) {
+      const copy = editor.cloneNode(true);
+      // The selection mark of a picture is not part of the message.
+      copy.querySelectorAll('.ms-selected').forEach((n) => { n.classList.remove('ms-selected'); if (!n.classList.length) n.removeAttribute('class'); });
+      const body = DOMPurify.sanitize(copy.innerHTML, { FORBID_TAGS: ['style', 'form', 'input', 'button'] });
+      html = `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`;
+    }
     return {
       to: field('to').value.trim(), cc: field('cc').value.trim(), bcc: field('bcc').value.trim(),
       subject: field('subject').value,
-      html: `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${html}</body></html>`,
-      text: htmlToText(editor),
+      html,
+      text: plain ? `${plainText().replace(/\s+$/, '')}\n` : htmlToText(editor),
       inReplyTo: draft.inReplyTo, references: draft.references,
       replyTo: draft.replyTo,
       identity: fromIdentity(),
@@ -449,7 +859,8 @@ function openCompose(draft = {}) {
     clearTimeout(saveTimer);
     if (autosave) saveTimer = setTimeout(saveDraftNow, 4000);
   };
-  dlg.querySelectorAll('input, select').forEach((el) => el.addEventListener('input', changed));
+  // Settings of the window itself (format switch, spelling language) are no change of the message.
+  dlg.querySelectorAll('input:not([data-local]), select:not([data-local])').forEach((el) => el.addEventListener('input', changed));
   field('from').addEventListener('change', changed);
   editor.addEventListener('input', changed);
 
@@ -530,7 +941,17 @@ function openCompose(draft = {}) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
   });
   // #modal is shared with other dialogs: remove everything set up here.
-  dlg.onclose = () => { delete dlg.dataset.kind; dlg.classList.remove('compose'); dlg.oncancel = null; dlg.onclose = null; };
+  dlg.onclose = () => {
+    delete dlg.dataset.kind;
+    dlg.classList.remove('compose');
+    dlg.oncancel = null;
+    dlg.onclose = null;
+    document.removeEventListener('selectionchange', onSelection);
+  };
+
+  // Plain text: drafts saved as plain text, or the format chosen in the
+  // settings for new messages (replies and forwards included).
+  if (draft.plain ?? state.settings.composeFormat === 'text') toPlain();
 
   dlg.showModal();
   if (draft.to || draft.draftRef) {

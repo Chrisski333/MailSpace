@@ -138,7 +138,7 @@ function createWindow(view = null) {
 
 /** IPC calls whose changes the other main windows have to show. */
 const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:delete', 'accounts:setGroups', 'accounts:reorder',
-  'accounts:importThunderbird', 'backup:import', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
+  'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
 const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync']);
 const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
   'mail:importMessages', 'rules:apply', 'mail:cleanup']);
@@ -673,6 +673,28 @@ function registerIpc() {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'] });
     return canceled ? [] : filePaths.map((p) => ({ path: p, name: path.basename(p), size: fs.statSync(p).size }));
   });
+  // Choose pictures to place into the text of a message. They are returned
+  // as data: URLs (the composer shows them directly; sending turns them into
+  // inline parts, see mail.js inlineDataImages). Too large files are skipped.
+  handle('dialog:pickImages', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] }]
+    });
+    if (canceled) return [];
+    return filePaths.map((p) => imageDataUrl(p)).filter(Boolean);
+  }, true);
+
+  // Spelling check: the languages Chromium can check and the chosen ones.
+  handle('spell:languages', () => spellLanguages());
+  handle('spell:set', (codes) => {
+    const s = store.getSettings();
+    const saved = store.saveSettings({ ...s, spellLanguages: Array.isArray(codes) ? codes : [] });
+    applySpellLanguages(saved.spellLanguages);
+    return spellLanguages();
+  });
+
   // Size and name of dropped files (the renderer only knows their paths).
   handle('files:info', (paths) => paths
     .filter((p) => typeof p === 'string' && fs.existsSync(p) && fs.statSync(p).isFile())
@@ -760,7 +782,55 @@ app.on('web-contents-created', (_e, contents) => {
 app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   bodyview.install(protocol);
+  applySpellLanguages(store.getSettings().spellLanguages);
 });
+
+/** Image types the composer accepts, by file extension. */
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+/** Largest picture placed into a message (bigger ones belong in attachments). */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Read a picture file as { name, size, url } with a data: URL, or null when
+ * it is no known image type or too large.
+ */
+function imageDataUrl(file) {
+  const type = IMAGE_TYPES[path.extname(file).slice(1).toLowerCase()];
+  if (!type) return null;
+  const size = fs.statSync(file).size;
+  if (size > MAX_IMAGE_BYTES) return { name: path.basename(file), size, tooLarge: true };
+  return { name: path.basename(file), size, url: `data:${type};base64,${fs.readFileSync(file).toString('base64')}` };
+}
+
+/**
+ * Languages of the spelling check. macOS checks with the system's own
+ * service (the language follows the system), so there is nothing to choose.
+ * @returns {{supported: boolean, available: string[], current: string[]}}
+ */
+function spellLanguages() {
+  if (process.platform === 'darwin') return { supported: false, available: [], current: [] };
+  const ses = session.defaultSession;
+  return { supported: true, available: ses.availableSpellCheckerLanguages || [], current: ses.getSpellCheckerLanguages() };
+}
+
+/**
+ * Switch the spelling check to the chosen languages (only those Chromium
+ * offers). An empty choice goes back to the operating system's language.
+ * Chromium downloads the dictionaries itself the first time.
+ */
+function applySpellLanguages(codes) {
+  if (process.platform === 'darwin') return;
+  const ses = session.defaultSession;
+  const available = ses.availableSpellCheckerLanguages || [];
+  let chosen = (codes || []).filter((c) => available.includes(c));
+  if (!chosen.length) {
+    // The system language, as Chromium names it ("de-DE", else "de").
+    const locale = app.getLocale();
+    const base = locale.split('-')[0];
+    chosen = [available.find((c) => c === locale) || available.find((c) => c === base) || available.find((c) => c.startsWith(`${base}-`))].filter(Boolean);
+  }
+  try { if (chosen.length) ses.setSpellCheckerLanguages(chosen); } catch { /* an unknown language must not break the start */ }
+}
 
 // macOS delivers mailto: links through "open-url" (also before "ready").
 app.on('open-url', (e, url) => { e.preventDefault(); openMailto(url); });

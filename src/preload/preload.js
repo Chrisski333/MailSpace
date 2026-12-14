@@ -65,6 +65,9 @@ contextBridge.exposeInMainWorld('mailspace', {
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
   previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
   pickFiles: () => call('dialog:pickFiles'),
+  pickImages: () => call('dialog:pickImages'),
+  spellLanguages: () => call('spell:languages'),
+  setSpellLanguages: (codes) => call('spell:set', codes),
   /** Move to the spam folder / back to where it came from ({folder, uid} afterwards). */
   markSpam: (id, folder, uid, info) => call('mail:spam', id, folder, uid, info),
   notSpam: (id, folder, uid, info) => call('mail:notSpam', id, folder, uid, info),

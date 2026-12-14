@@ -146,6 +146,25 @@
     tag: ['M3 4v7.2a1 1 0 0 0 .3.7l9 9a1 1 0 0 0 1.4 0l7.2-7.2a1 1 0 0 0 0-1.4l-9-9A1 1 0 0 0 11.2 3H4a1 1 0 0 0-1 1z', 'M7.5 7.5h.01'],
     // Check mark (a set tag in a menu)
     check: ['M5 12.5l4.5 4.5L19 7.5'],
+    // Arrows up and down: move an entry in a list
+    arrowUp: ['M12 19V5', 'M6 11l6-6 6 6'],
+    arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],
+    // Picture: a framed landscape (insert an image into the text)
+    image: ['M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z', 'M20 15l-5-5L5 20'],
+    // Grid: insert a table
+    table: ['M4 5h16v14H4z', 'M4 10h16', 'M4 15h16', 'M10 5v14'],
+    // Table with a plus at the bottom: add a row
+    rowAdd: ['M4 4h16v9H4z', 'M4 8.5h16', 'M12 16v5', 'M9.5 18.5h5'],
+    // Table with a plus at the side: add a column
+    colAdd: ['M4 4h9v16H4z', 'M8.5 4v16', 'M16 12h5', 'M18.5 9.5v5'],
+    // Table with a cross below: delete a row
+    rowRemove: ['M4 4h16v9H4z', 'M4 8.5h16', 'M10 16.5l4 4', 'M14 16.5l-4 4'],
+    // Table with a cross at the side: delete a column
+    colRemove: ['M4 4h9v16H4z', 'M8.5 4v16', 'M16 10l4 4', 'M20 10l-4 4'],
+    // Letter "T" in a frame: plain text (no formatting)
+    plainText: ['M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M8 8h8', 'M12 8v9'],
+    // "abc" with a check mark: spelling
+    spell: ['M3 13l2.5-7 2.5 7', 'M3.8 11h3.4', 'M10 6v7h2.2a1.8 1.8 0 0 0 0-3.6H10', 'M19 7.2a3 3 0 1 0 0 4.6', 'M9 18l2.5 2.5L17 15'],
     // Person: a contact
     person: ['M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21c.8-4 3.8-6 8-6s7.2 2 8 6'],
     // Several persons: a contact list

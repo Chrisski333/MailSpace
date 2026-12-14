@@ -21,6 +21,17 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Folder management**: create, rename and delete folders and subfolders (right-click a folder or account)
 - **Rich-text editor** (bold, italic, lists, quotes, links) with automatic **drafts** in the server's
   Drafts folder; drafts can be reopened and finished later
+- **Pictures in the text**: insert them with the picture button, paste a screenshot or drop an image
+  onto the text; click a picture to set 25/50/75/100 % or drag its corner to resize it. They are sent
+  as inline parts of the message (Content-ID), so every mail program shows them
+- **Tables**: insert with rows and columns; while the cursor is in a table, rows and columns can be
+  added or deleted, `Tab` moves to the next cell (and adds a row after the last one); the plain-text
+  part of the message shows the cells separated by `|`
+- **Plain-text mode** per message ("Plain text" in the composer) or for all new messages (Settings →
+  Format of new messages); such messages have no HTML part, and drafts saved as plain text reopen so
+- **Spelling language** chosen in the composer (Windows and Linux, all languages Chromium offers;
+  Chromium downloads each dictionary once from Google's servers, no text is sent). macOS uses the
+  system's own spelling check and its languages
 - **Send later** and **Remind me** (snooze): a message disappears into a "Snoozed" folder and returns
   to the inbox as unread at the chosen time
 - **Attachments** by drag and drop into the composer; **preview** of images and PDFs
@@ -59,8 +70,8 @@ inspired by Apple Mail and Mozilla Thunderbird.
   each. A slow or hanging server or a crash affects only that process, never the window or the other
   accounts; a process that stopped is started again automatically
 - **Collapsible sidebar** like Thunderbird: the arrow (or a click on the name) collapses the folder
-  list of an account, folders with subfolders have their own arrow; collapsed entries show their
-  unread messages and are remembered
+  list of an account, folders with subfolders have their own arrow; the sections "Mailboxes" and
+  "Tags" collapse the same way; collapsed entries show their unread messages and are remembered
 - **Local cache** (can be switched off and deleted in the settings): fast start with the folders and
   messages as last seen, **offline reading** and **full-text search**. The newest 50 messages of every
   folder (and every opened message) are kept on the computer, the server is asked right afterwards.
@@ -99,8 +110,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
   on the server, so they also appear in other mail programs and on other computers - as IMAP keywords
   on IMAP servers (the five standard tags use Thunderbird's `$label1`–`$label5`), as labels in Gmail
   (created when missing) and as categories in Outlook.com / Microsoft 365; POP3 accounts keep them on
-  the computer. Every tag is also a mailbox in the sidebar; rules can set tags; names and colours are
-  managed in Message → Manage Tags
+  the computer. Every tag is also a mailbox in the sidebar, whose order can be changed by dragging
+  (or "Move up"/"Move down" in its context menu; the keys `1`–`9` follow it); rules can set tags;
+  names and colours are managed in Message → Manage Tags
 - **Several main windows** (File → New Window, `Ctrl/Cmd+Shift+N`, or "Open in new window" on a folder,
   unified inbox, smart mailbox or tag): each window has its own folder, selection and search; changes
   made in one window (messages, settings, accounts, folders) appear in the others

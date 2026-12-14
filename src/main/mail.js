@@ -623,11 +623,53 @@ function buildMessage(account, mail) {
     references: mail.references?.length ? mail.references : undefined,
     attachments: (mail.attachments || []).map((a) => ({ path: a.path, filename: a.name || path.basename(a.path) }))
   };
+  // Images placed into the text (pasted or inserted in the composer) arrive
+  // as data: URLs. Most mail programs do not show those, so they are sent as
+  // inline parts of the message that the HTML refers to by Content-ID.
+  if (message.html) {
+    const inline = inlineDataImages(message.html);
+    message.html = inline.html;
+    message.attachments.push(...inline.attachments);
+  }
   // Importance: Nodemailer writes X-Priority, X-MSMail-Priority and Importance.
   if (mail.priority === 'high' || mail.priority === 'low') message.priority = mail.priority;
   // Ask for a read receipt (the recipient's program decides whether to send one).
   if (mail.receipt) message.headers = { 'Disposition-Notification-To': from.email };
   return message;
+}
+
+/** Largest single inline image that is embedded (larger ones are dropped). */
+const MAX_INLINE_IMAGE = 15 * 1024 * 1024;
+
+/**
+ * Replace the data: URLs of <img> elements in an HTML body by cid: links and
+ * return the images as inline attachments (related parts) for Nodemailer.
+ * Only base64 image types are taken: anything else in a data: URL is left
+ * out of the message instead of being sent in an unknown form.
+ * The same image used twice is attached once.
+ * @param {string} html
+ * @returns {{html: string, attachments: Array<object>}}
+ */
+function inlineDataImages(html) {
+  const attachments = [];
+  const seen = new Map();
+  const out = String(html).replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])data:([^;,"']*);base64,([^"']*)\2/gi,
+    (match, prefix, quote, type, data) => {
+      const mime = type.trim().toLowerCase();
+      if (!/^image\/(png|jpe?g|gif|webp|bmp|svg\+xml)$/.test(mime)) return `${prefix}${quote}${quote}`;
+      const content = Buffer.from(data.replace(/\s+/g, ''), 'base64');
+      if (!content.length || content.length > MAX_INLINE_IMAGE) return `${prefix}${quote}${quote}`;
+      const key = `${mime}:${data.length}:${data.slice(0, 64)}:${data.slice(-64)}`;
+      let cid = seen.get(key);
+      if (!cid) {
+        cid = `${require('node:crypto').randomUUID()}@mailspace`;
+        seen.set(key, cid);
+        const ext = mime.split('/')[1].replace('jpeg', 'jpg').replace('svg+xml', 'svg');
+        attachments.push({ cid, content, contentType: mime, filename: `image-${attachments.length + 1}.${ext}`, contentDisposition: 'inline' });
+      }
+      return `${prefix}${quote}cid:${cid}${quote}`;
+    });
+  return { html: out, attachments };
 }
 
 /**
@@ -1110,5 +1152,5 @@ for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 module.exports = {
   ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
-  thunderbirdProfiles, thunderbirdAccounts, smartList, identitiesOf, SMART_KINDS
+  thunderbirdProfiles, thunderbirdAccounts, smartList, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages
 };
