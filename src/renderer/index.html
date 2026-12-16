@@ -112,6 +112,8 @@
           <!-- Tags of the message (see tags.js) -->
           <div id="msg-tags" class="tag-pills hidden"></div>
         </header>
+        <!-- Blocked trackers / suspicious links: always above the blue notes -->
+        <div id="msg-privacy" class="privacy-note hidden"></div>
         <!-- The sender asks for a read receipt (see renderReceipt() in app.js) -->
         <div id="mdn-banner" class="banner hidden">
           <span data-icon="receipt"></span><span id="mdn-text"></span><span class="spacer"></span>
@@ -127,7 +129,6 @@
           <button id="btn-hide-list" data-i18n="hideForList" data-i18n-title="hideForListTip"></button>
           <button id="btn-unsub-close" class="icon-btn banner-close" data-i18n-title="hideNote"><span data-icon="close"></span></button>
         </div>
-        <div id="msg-privacy" class="privacy-note hidden"></div>
         <!-- External content blocked. "Load images" has an arrow with
              "Always load external content from this sender"; the X hides
              the note for this message until MailSpace restarts. -->

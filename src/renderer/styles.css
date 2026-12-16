@@ -518,18 +518,29 @@ button.danger-btn:hover { filter: brightness(1.1); }
 /* Settings: an option that only exists while the one above is on. */
 .sub-option { margin-left: 26px; }
 
-/* --- 3.1.3: notes above the message as separate boxes ------------------- */
-/* Each note (read receipt, newsletter, privacy, external content) is a box
-   with a blue line around it and a little space between, so two notes in a
-   row no longer run into each other. The last box keeps some space to the
-   message body. */
-#reader .banner, #reader .privacy-note {
-  margin: 6px 14px 0; border: 1px solid var(--brand); border-radius: 8px; padding: 6px 12px;
+/* --- 3.1.3: notes above the message ------------------------------------ */
+/* The notes (read receipt, newsletter, external content) run edge to edge,
+   without rounded corners and without space between them, so they take as
+   little room as possible. A single line separates them: blue in the light
+   theme, grey in the dark one. Every note draws a line above and below and
+   moves up by one pixel, so its top line covers the line of whatever comes
+   before it (header, privacy line or the previous note): two notes in a row
+   share one line instead of showing a double one. */
+#reader .banner {
+  --note-line: var(--brand);
+  margin: -1px 0 0; border-radius: 0;
+  border: 0; border-top: 1px solid var(--note-line); border-bottom: 1px solid var(--note-line);
 }
-#reader .privacy-note { background: transparent; }
-#reader #msg-body { margin-top: 6px; border-top: 1px solid var(--border); }
+/* The tracker / suspicious-link line stays a plain, quiet line. It sits
+   right below the header, above all blue notes (see index.html and
+   message.html), so it never ends up between them. */
+#reader .privacy-note { margin: 0; border-radius: 0; background: transparent; }
 @media (prefers-color-scheme: dark) {
-  #reader .banner, #reader .privacy-note { border-color: var(--accent); }
+  /* Dark theme: a darker blue than the light theme's note colour, with
+     light text (contrast well above WCAG AA), and grey separating lines. */
+  #reader .banner { --note-line: #5b6475; background: #22344f; color: #e3ebf8; }
+  #reader .banner button:not(.banner-close) { border-color: #6a7a96; }
+  #reader .banner button:hover { background: rgba(255,255,255,.1); }
 }
 
 /* "Undo send": one bar per held message, bottom left, above the toast. */
