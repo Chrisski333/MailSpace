@@ -290,6 +290,15 @@ For the optional extras enable the **Google Drive API** as well and add the scop
 sees the files it uploads itself). They are only requested when these features are used.
 Alternatively use an app password (requires 2-step verification).
 
+**Test users / publishing status (cause of "Error 403: access_denied"):** a new OAuth app starts in
+the *Testing* status. In that status Google only lets the accounts listed under
+*Google Auth Platform → Audience → Test users* sign in; every other account gets
+"Error 403: access_denied" on Google's own page, before MailSpace receives anything. Either add the
+Gmail address you want to use as a test user, or click *Publish app* on the same page. Note that in
+*Testing* the sign-in expires after 7 days and has to be repeated. A published but unverified app
+works for personal use (up to 100 users): Google shows a "Google hasn't verified this app" warning,
+which can be passed with *Advanced → Go to … (unsafe)*.
+
 With browser sign-in, *Connection* can be set to "Gmail API" instead of IMAP/SMTP. Gmail labels are
 shown as folders; moving a message replaces its label. No new sign-in is needed for switching.
 
