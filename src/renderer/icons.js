@@ -61,6 +61,8 @@
     close: ['M6 6l12 12', 'M18 6L6 18'],
     // Magnifier: search
     search: ['M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z', 'M15.5 15.5L20 20'],
+    // Sheet with a folded corner and an envelope flap: a message file (.eml)
+    eml: ['M6 3h8l4 4v14H6z', 'M14 3v4h4', 'M9 12h6v5H9z', 'M9 12l3 2.5 3-2.5'],
     // Three stacked cards: account groups
     groups: ['M4 5h16v4H4z', 'M4 11h16v4H4z', 'M4 17h10'],
     // Arrow pointing up out of a tray: update

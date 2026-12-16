@@ -20,7 +20,7 @@ const { backendName } = require('./backends/names');
 /** Pause before watching again after an account process ended unexpectedly. */
 const RESTART_DELAY = 30 * 1000;
 
-/** accountId -> kind of the watched backend ('imap', 'graph', 'gmail'). */
+/** accountId -> kind of the watched backend ('imap', 'graph', 'gmail', 'jmap'). */
 const watched = new Map();
 const restartTimers = new Map();
 let notify = () => {};

@@ -19,6 +19,17 @@ publish:
   repo: MailSpace
   releaseType: release
 
+# .eml files: MailSpace is offered as a program to open them (the user
+# chooses it as default if wanted). Hits of the system search are .eml
+# files (see src/main/sysindex.js) and open in MailSpace then.
+fileAssociations:
+  - ext: eml
+    name: E-Mail message
+    description: E-Mail message
+    mimeType: message/rfc822
+    role: Viewer
+    rank: Alternate
+
 # Windows: NSIS installer + portable executable
 win:
   target: [nsis, portable]
@@ -45,7 +56,7 @@ linux:
   icon: build/icon.png
   maintainer: MailSpace Contributors
   synopsis: Cross-platform mail client
-  mimeTypes: [x-scheme-handler/mailto]
+  mimeTypes: [x-scheme-handler/mailto, message/rfc822]
 deb:
   depends: [libnss3, libgtk-3-0, libxss1, libasound2t64 | libasound2, libsecret-1-0]
 rpm:

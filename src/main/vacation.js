@@ -6,6 +6,8 @@
  *  - Gmail: the vacation responder of the Gmail API (users.settings.vacation)
  *  - Outlook.com and Microsoft 365: the automatic replies of the mailbox
  *    settings in Microsoft Graph (automaticRepliesSetting)
+ *  - JMAP accounts (Fastmail, Stalwart, ...): the VacationResponse object
+ *    of JMAP itself (see backends/jmap.js)
  *  - other IMAP and POP3 servers: a Sieve "vacation" rule, stored with
  *    ManageSieve (see managesieve.js; e.g. Dovecot/Pigeonhole, mailbox.org,
  *    Posteo, Fastmail, Nextcloud-hosted mail)
@@ -19,6 +21,7 @@
  * and end as "YYYY-MM-DD" (empty: from now on / until switched off).
  */
 const sieve = require('./managesieve');
+const jmap = require('./backends/jmap');
 
 /** Permissions of the one-time sign-ins. */
 const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/gmail.settings.basic openid email';
@@ -29,8 +32,9 @@ const SCRIPT_NAME = 'mailspace';
 const BEGIN = '# BEGIN MailSpace vacation';
 const END = '# END MailSpace vacation';
 
-/** How the reply of an account is stored: 'google' | 'microsoft' | 'sieve' | '' (not possible). */
+/** How the reply of an account is stored: 'google' | 'microsoft' | 'jmap' | 'sieve' | '' (not possible). */
 function methodOf(account) {
+  if (account.protocol === 'jmap') return 'jmap';
   if (account.provider === 'gmail' || account.oauthProvider === 'google') return 'google';
   if (['outlook', 'exchange'].includes(account.provider) || account.oauthProvider === 'microsoft' || account.api === 'graph') return 'microsoft';
   // iCloud has no ManageSieve (the reply is set at icloud.com), on-premises
@@ -279,6 +283,7 @@ async function tokenFor(account, provider, deps) {
 async function get(account, deps, server) {
   const method = methodOf(account);
   if (!method) throw Object.assign(new Error('This account cannot store an out-of-office reply on its server.'), { code: 'VACATION_UNSUPPORTED' });
+  if (method === 'jmap') return { method, ...(await jmap.vacationGet(account)) };
   if (method === 'sieve') {
     const srv = sieveServer(account, server);
     return { method, server: { host: srv.host, port: srv.port }, ...(await sieveGet(account, server)) };
@@ -298,6 +303,7 @@ async function set(account, form, deps, server) {
   const v = clean(form);
   const method = methodOf(account);
   if (!method) throw Object.assign(new Error('This account cannot store an out-of-office reply on its server.'), { code: 'VACATION_UNSUPPORTED' });
+  if (method === 'jmap') return jmap.vacationSet(account, v);
   if (method === 'sieve') return sieveSet(account, v, deps.addresses || [account.email], server);
   const token = await tokenFor(account, method, deps);
   return method === 'google' ? googleSet(token, v, deps.fetch) : microsoftSet(token, v, deps.fetch);

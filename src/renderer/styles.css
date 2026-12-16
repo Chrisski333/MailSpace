@@ -209,7 +209,8 @@ button.link:hover { background: transparent; }
 #reader-multi .row.wrap { flex-wrap: wrap; justify-content: center; max-width: 520px; }
 #message-list li { user-select: none; }
 .folder.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--sel); }
-#drag-ghost { position: fixed; top: -100px; left: 0; padding: 4px 10px; border-radius: 6px; background: var(--brand); color: #fff; font-size: 12px; }
+/* Files from the file manager over the message list (import). */
+#message-list.drop-target { outline: 2px dashed var(--accent); outline-offset: -4px; }
 
 /* Context menu */
 #ctx-menu { position: fixed; z-index: 20; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.25); display: grid; min-width: 200px; }
@@ -370,7 +371,7 @@ div.field { display: grid; grid-template-columns: 130px 1fr; align-items: center
 .prio-note { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted, #777); }
 .prio-note.high { color: var(--danger); font-weight: 600; }
 .prio-note .icon { width: 14px; height: 14px; }
-#mdn-banner .icon { width: 16px; height: 16px; flex: none; }
+#mdn-banner .icon, #file-note .icon { width: 16px; height: 16px; flex: none; }
 
 /* Composer: importance and read receipt */
 .compose-opts { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; font-size: 13px; }
@@ -538,7 +539,7 @@ button.danger-btn:hover { filter: brightness(1.1); }
 @media (prefers-color-scheme: dark) {
   /* Dark theme: a darker blue than the light theme's note colour, with
      light text (contrast well above WCAG AA), and grey separating lines. */
-  #reader .banner { --note-line: #5b6475; background: #22344f; color: #e3ebf8; }
+  #reader .banner { --note-line: #5b6475; background: #2a3f61; color: #e8eefa; }
   #reader .banner button:not(.banner-close) { border-color: #6a7a96; }
   #reader .banner button:hover { background: rgba(255,255,255,.1); }
 }

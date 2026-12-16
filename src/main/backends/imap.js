@@ -5,7 +5,7 @@
  * Every backend in this folder implements the same interface, so that
  * mail.js can treat them alike:
  *
- *   name                                         -> 'imap' | 'pop3' | 'graph' | 'gmail'
+ *   name                                         -> 'imap' | 'pop3' | 'graph' | 'gmail' | 'jmap'
  *   listFolders(account)                         -> [{ path, name, role, unseen, depth }]
  *   listMessages(account, folder, page, query, { pageSize })
  *                                                -> { total, messages: [summary] }
@@ -26,7 +26,7 @@
  *   test(account)                                -> throws when the account does not work
  *   close(accountId)                             -> drop cached connections
  *   rawMany(account, folder, uids, onMessage)    -> optional: bulk download for the cache
- *   changes(account, cursor)                     -> Graph/Gmail only: cheap change check (watch.js)
+ *   changes(account, cursor)                     -> Graph/Gmail/JMAP only: cheap change check (watch.js)
  *   purge(accountId)                             -> POP3 only: remove the local store
  *
  * The backends run in a separate process per account (see
@@ -37,7 +37,7 @@
  * size, hasAttachments, priority ('high' | 'low' | ''), messageId,
  * inReplyTo, threadId } (hasAttachments and priority: see msginfo.js).
  * `uid` is a number for IMAP and POP3 and a string id for the Graph and
- * Gmail APIs.
+ * Gmail APIs and JMAP.
  */
 const { ImapFlow } = require('imapflow');
 const smtp = require('./smtp');

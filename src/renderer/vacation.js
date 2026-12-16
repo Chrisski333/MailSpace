@@ -11,7 +11,7 @@
  */
 
 /** Hints below the form, by the way the reply is stored. */
-const VACATION_HINTS = { google: 'vacationHintGoogle', microsoft: 'vacationHintMicrosoft', sieve: 'vacationHintSieve' };
+const VACATION_HINTS = { google: 'vacationHintGoogle', microsoft: 'vacationHintMicrosoft', jmap: 'vacationHintJmap', sieve: 'vacationHintSieve' };
 
 /** Open the dialog for an account (from its context menu). */
 async function openVacationDialog(acc) {

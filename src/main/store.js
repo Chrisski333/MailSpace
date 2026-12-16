@@ -51,6 +51,10 @@ const DEFAULTS = {
     // (see cache.js); "offlineDownload" also fetches new messages in the
     // background so they can be read without a connection.
     offlineCache: true,
+    // Copies of the cached messages for Spotlight / Windows Search / the
+    // desktop search (sysindex.js). Off: the text would lie unencrypted in
+    // a folder the system search reads.
+    systemSearch: false,
     offlineDownload: true,
     // Collapsed entries of the sidebar: 'a:<accountId>' for an account,
     // 'f:<accountId>:<folderPath>' for a folder with subfolders.

@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { fileURLToPath } = require('node:url');
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard, session, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard, session, protocol, nativeImage } = require('electron');
 const store = require('./store');
 const mail = require('./mail');
 const oauth = require('./oauth');
@@ -42,6 +42,7 @@ const bodyview = require('./bodyview');
 const preview = require('./preview');
 const vacation = require('./vacation');
 const filelink = require('./filelink');
+const sysindex = require('./sysindex');
 
 // Message bodies are served through mailspace-view:// (see bodyview.js);
 // the scheme has to be registered before the app is ready.
@@ -144,7 +145,7 @@ const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:de
   'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
 const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync']);
 const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
-  'mail:importMessages', 'rules:apply', 'mail:cleanup', 'mail:emptyTrash']);
+  'mail:importMessages', 'mail:importDropped', 'rules:apply', 'mail:cleanup', 'mail:emptyTrash']);
 
 /** Notes closed until the program restarts (see notices.js). */
 const hiddenNotes = new Set();
@@ -329,8 +330,12 @@ async function printPage(html, mode, title, parent) {
 /** Windows that show a single message (see message.html). */
 const messageWindows = new Set();
 
-/** Open a message in a window of its own. */
-function openMessageWindow(accountId, folder, uid) {
+/**
+ * Open a message in a window of its own.
+ * @param {string} [fileToken] an opened .eml file to show instead when the
+ *        message is no longer in the account (see openEmlFile)
+ */
+function openMessageWindow(accountId, folder, uid, fileToken) {
   const win = new BrowserWindow({
     width: 900,
     height: 820,
@@ -349,12 +354,146 @@ function openMessageWindow(accountId, folder, uid) {
   messageWindows.add(win);
   win.loadFile(path.join(__dirname, '..', 'renderer', 'message.html'), {
     // uid as JSON: IMAP/POP3 use numbers, Graph/Gmail strings.
-    query: { account: String(accountId), folder: String(folder), uid: JSON.stringify(uid) }
+    query: { account: String(accountId), folder: String(folder), uid: JSON.stringify(uid), ...(fileToken ? { file: fileToken } : {}) }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openLink(url, win); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, win); });
   // The message may have been read, deleted or answered: refresh the list.
   win.on('closed', () => { messageWindows.delete(win); toWindow('mail:changed', { accountId }); });
+}
+
+/* ------------------------------------------------------------------ */
+/* .eml files: opening, dragging out, importing; the system search     */
+/* ------------------------------------------------------------------ */
+
+/** .eml files given to MailSpace before its window was ready. */
+const pendingEml = [];
+
+/** An existing .eml file among command-line arguments (Windows, Linux). */
+function emlFromArgv(argv) {
+  return (argv || []).slice(1).find((a) => /\.eml$/i.test(String(a)) && !String(a).startsWith('-') && fs.existsSync(a)) || null;
+}
+
+/**
+ * Show an .eml file (opened from the file manager or a hit of the system
+ * search). Files written for the system search name their message
+ * (X-MailSpace-Ref, see sysindex.js): it is shown from its account, so it
+ * can be answered, moved and deleted; the file itself is the fallback
+ * when the message is gone. Any other .eml file is shown read-only.
+ */
+function openEmlFile(file) {
+  if (!mainWindow || mainWindow.webContents.isLoading()) { pendingEml.push(file); return; }
+  let head;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try { head = Buffer.alloc(64 * 1024); head = head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)); } finally { fs.closeSync(fd); }
+  } catch {
+    return;
+  }
+  const token = mail.registerFile(file);
+  const ref = sysindex.refOf(head);
+  if (ref && store.listAccounts().some((a) => a.id === ref.accountId)) openMessageWindow(ref.accountId, ref.folder, ref.uid, token);
+  else openMessageWindow(mail.FILE_ACCOUNT, '', token);
+}
+
+/** Icon shown under the pointer while messages are dragged out. */
+let dragIconImage = null;
+function dragIcon() {
+  if (!dragIconImage) dragIconImage = nativeImage.createFromPath(path.join(__dirname, '..', 'renderer', 'icon.png')).resize({ width: 32, height: 32 });
+  return dragIconImage;
+}
+
+/** Most messages one drag takes out (each becomes a file). */
+const MAX_DRAG_OUT = 100;
+
+/**
+ * Drag messages out of the list onto the desktop or into a folder of the
+ * file manager (or another program): each becomes an .eml file. The
+ * sources come from the cache when possible; the files are written into
+ * the temporary folder and handed to the system's drag and drop
+ * (webContents.startDrag), which copies them where they are dropped.
+ */
+async function dragOut(event, refs) {
+  const list = (Array.isArray(refs) ? refs : []).slice(0, MAX_DRAG_OUT)
+    .filter((r) => r && typeof r.accountId === 'string' && typeof r.folder === 'string' && r.uid != null);
+  if (!list.length) return;
+  const dir = freshTempDir();
+  const files = [];
+  const used = new Set();
+  for (const r of list) {
+    try {
+      const raw = await mail.rawMessage(r.accountId, r.folder, r.uid);
+      const base = safeFileName(String(r.subject || '').replace(/\s+/g, ' ').trim(), 'Message').slice(0, 100).trim() || 'Message';
+      let name = `${base}.eml`;
+      for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base} (${i}).eml`;
+      used.add(name.toLowerCase());
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, raw, { mode: 0o600 });
+      files.push(file);
+    } catch { /* a message that cannot be read is left out */ }
+  }
+  if (!files.length || event.sender.isDestroyed()) return;
+  event.sender.startDrag({ file: files[0], files, icon: dragIcon() });
+}
+
+/** Files dropped from the file manager that may hold messages. */
+function importablePaths(paths) {
+  return (Array.isArray(paths) ? paths : []).filter((p) => {
+    if (typeof p !== 'string' || !path.isAbsolute(p)) return false;
+    try {
+      const st = fs.statSync(p);
+      // Folders (Apple Mail exports, folders of .eml files), .eml/.emlx,
+      // mbox files (often without an extension, like Thunderbird's "Inbox").
+      return st.isDirectory() || /\.(eml|emlx|mbox)$/i.test(p) || !path.extname(p);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Folder of the files for the system search (see sysindex.js):
+ *  - macOS: in MailSpace's own folder under ~/Library/Application Support
+ *    (Spotlight reads it; it is not synchronised with iCloud like
+ *    "Documents" may be);
+ *  - Windows: "MailSpace Search" in the user's folder (Windows Search
+ *    indexes the user folders, but not AppData; not in "Documents", which
+ *    OneDrive may upload);
+ *  - Linux: "MailSpace Search" in the documents folder, which GNOME's and
+ *    KDE's desktop search index.
+ */
+function systemSearchDir() {
+  if (process.platform === 'darwin') return path.join(app.getPath('userData'), 'Spotlight');
+  if (process.platform === 'win32') return path.join(app.getPath('home'), 'MailSpace Search');
+  return path.join(app.getPath('documents'), 'MailSpace Search');
+}
+
+/** The running update of the system search files (one at a time). */
+let systemIndexRun = null;
+
+/**
+ * Bring the system search files up to date with the cache, or remove them
+ * when the option (or the cache) is off.
+ * @returns {Promise<{total:number}|null>}
+ */
+function updateSystemIndex() {
+  if (systemIndexRun) return systemIndexRun;
+  systemIndexRun = (async () => {
+    const settings = store.getSettings();
+    const dir = systemSearchDir();
+    if (!settings.systemSearch || settings.offlineCache === false) {
+      if (fs.existsSync(dir)) await host.cache().call('systemIndexClear', dir);
+      return null;
+    }
+    // Trash and junk are never offered to the system search.
+    const accounts = [];
+    for (const a of store.listAccounts()) {
+      const folders = await mail.cachedFolders(a.id).catch(() => null) || [];
+      accounts.push({ id: a.id, exclude: folders.filter((f) => f.role === 'trash' || f.role === 'junk').map((f) => f.path) });
+    }
+    return host.cache().call('systemIndex', dir, accounts);
+  })().finally(() => { systemIndexRun = null; });
+  return systemIndexRun;
 }
 
 /** Window that sent an IPC request (for dialogs), else the main window. */
@@ -423,7 +562,10 @@ function registerIpc() {
 
   handle('settings:get', () => store.getSettings());
   handle('settings:save', (s) => {
+    const before = store.getSettings();
     const saved = store.saveSettings(s);
+    // The system search files follow the option and the cache at once.
+    if (before.systemSearch !== saved.systemSearch || before.offlineCache !== saved.offlineCache) updateSystemIndex().catch(() => {});
     nativeTheme.themeSource = saved.theme;
     buildMenu(); // the menu follows the selected language
     tray.refresh(saved.showTray !== false, translator());
@@ -605,7 +747,11 @@ function registerIpc() {
   handle('cache:list', (id, folder) => mail.cachedList(id, folder));
   handle('cache:search', (ids, query) => mail.searchAll(ids, query));
   handle('cache:stats', () => mail.cacheStats());
-  handle('cache:clear', () => mail.clearCache());
+  handle('cache:clear', async () => {
+    await mail.clearCache();
+    // The system search must not offer messages of a deleted cache.
+    updateSystemIndex().catch(() => {});
+  });
 
   // Print / PDF, separate message windows
   handle('mail:print', (event, html, mode, title) => printPage(html, mode === 'pdf' ? 'pdf' : 'print', title, senderWindow(event)), true);
@@ -779,6 +925,24 @@ function registerIpc() {
     });
     if (canceled || !filePath) return null;
     return mail.exportFolder(id, folder, filePath, (done, total) => toMainWindow('progress', { done, total }));
+  });
+  // Files dropped from the file manager onto a folder or the message list.
+  handle('mail:importDropped', async (id, folder, paths) => {
+    const files = importablePaths(paths);
+    if (!files.length) return 0;
+    return mail.importFiles(id, folder, files, (done, total) => toMainWindow('progress', { done, total }));
+  });
+  // Messages dragged out of the list (see dragOut). A plain message: the
+  // drag has to start while the mouse button is still held down.
+  ipcMain.on('drag:messages', (event, refs) => { if (ownPage(event)) dragOut(event, refs).catch(() => {}); });
+  // System search (Spotlight, Windows Search, desktop search).
+  handle('syssearch:info', () => ({ dir: systemSearchDir(), exists: fs.existsSync(systemSearchDir()) }));
+  handle('syssearch:update', () => updateSystemIndex());
+  handle('syssearch:open', async () => {
+    const dir = systemSearchDir();
+    if (!fs.existsSync(dir)) return false;
+    await shell.openPath(dir);
+    return true;
   });
   handle('mail:importMessages', async (id, folder, asFolder) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -956,6 +1120,8 @@ function applySpellLanguages(codes) {
 
 // macOS delivers mailto: links through "open-url" (also before "ready").
 app.on('open-url', (e, url) => { e.preventDefault(); openMailto(url); });
+// ... and files opened with MailSpace (.eml) through "open-file".
+app.on('open-file', (e, file) => { e.preventDefault(); if (/\.eml$/i.test(file)) openEmlFile(file); });
 
 /*
  * Message bodies are shown in a sandboxed iframe (no scripts, own strict
@@ -976,9 +1142,13 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   pendingMailto = parseMailto(fromArgv(process.argv));
+  const startEml = emlFromArgv(process.argv);
+  if (startEml) pendingEml.push(startEml);
   app.on('second-instance', (_e, argv) => {
     const url = fromArgv(argv);
+    const eml = emlFromArgv(argv);
     if (url) openMailto(url);
+    else if (eml) openEmlFile(eml);
     else tray.showWindow();
   });
   // Messages held back for "Undo send" are sent before MailSpace ends (at
@@ -1032,6 +1202,13 @@ if (!app.requestSingleInstanceLock()) {
     };
     setTimeout(housekeeping, 2 * 60 * 1000);
     setInterval(housekeeping, 6 * 60 * 60 * 1000);
+    // System search files: a minute after start-up, then every ten minutes
+    // (only new and changed messages are written).
+    setTimeout(() => updateSystemIndex().catch(() => {}), 60 * 1000);
+    setInterval(() => updateSystemIndex().catch(() => {}), 10 * 60 * 1000);
+    // .eml files given at start-up (Windows, Linux) or before the window
+    // was ready (macOS): as soon as the window has loaded.
+    mainWindow?.webContents.once('did-finish-load', () => { for (const f of pendingEml.splice(0)) openEmlFile(f); });
     const autoCheck = () => { if (store.getSettings().autoUpdate) updater.check(false); };
     setTimeout(autoCheck, 10 * 1000);
     setInterval(autoCheck, 12 * 60 * 60 * 1000);

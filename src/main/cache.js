@@ -448,13 +448,44 @@ function contactHistory(accounts, addresses, { limit = 500 } = {}) {
   return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
 }
 
+/**
+ * Cached messages for the system search index (sysindex.js), newest first:
+ * only their row ids, so that a large cache never has to be held in
+ * memory at once (indexRow reads one message after the other).
+ * @param {Array<{id:string, exclude?:string[]}>} accounts with folders to leave out
+ * @param {number} limit most messages
+ * @returns {number[]}
+ */
+function indexIds(accounts, limit) {
+  if (!accounts.length) return [];
+  const parts = [];
+  const params = [];
+  for (const a of accounts) {
+    const ex = (a.exclude || []).filter((f) => typeof f === 'string');
+    parts.push(`(account = ?${ex.length ? ` AND folder NOT IN (${ex.map(() => '?').join(',')})` : ''})`);
+    params.push(a.id, ...ex);
+  }
+  return database().prepare(`SELECT id FROM messages WHERE ${parts.join(' OR ')} ORDER BY date DESC LIMIT ?`)
+    .all(...params, Math.max(1, Number(limit) || 1)).map((r) => r.id);
+}
+
+/**
+ * One message for the system search index: { account, folder, uid, summary,
+ * body } (uid and summary as stored: JSON text; body '' when the source
+ * was never downloaded), or null when it is gone meanwhile.
+ */
+function indexRow(id) {
+  return database().prepare(`SELECT m.account, m.folder, m.uid, m.summary, s.body FROM messages m
+    LEFT JOIN search s ON s.rowid = m.id WHERE m.id = ?`).get(id) || null;
+}
+
 /** Directory of the database. */
 function directory() {
   return dbDir || defaultDir();
 }
 
 module.exports = {
-  directory, loadSqlite, searchIn, smartList, contactHistory,
+  directory, loadSqlite, searchIn, smartList, contactHistory, indexIds, indexRow,
   setDirectory, close, saveFolders, getFolders, saveList, getList, hasList, getRaw, missingRaw, saveRaw,
   setFlags, setTags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW
 };

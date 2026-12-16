@@ -42,14 +42,34 @@ inspired by Apple Mail and Mozilla Thunderbird.
   API are asked every 30 seconds only *whether* something changed (a Gmail history id, two tiny Graph
   requests), the message list is only reloaded then; regular polling remains as a fallback
 - **Microsoft Graph API** (Outlook.com, Microsoft 365) and **Gmail API** as alternatives to IMAP/SMTP
+- **JMAP** (RFC 8620/8621): Fastmail signs in with an **API token** (Fastmail → Settings → Privacy &
+  Security → Integrations → API tokens, scopes "Email" and "Email submission"); other JMAP servers
+  with password or token. Folders, flags, tags (keywords), search, sending (the copy in "Sent" is
+  stored by MailSpace), quota, change detection every 30 seconds and the out-of-office reply
+  (VacationResponse) work like with the other account types
 - **Default mail program** for `mailto:` links (Settings → "Use as default mail program")
 - **Unread counter** on the Dock icon (macOS), taskbar overlay (Windows) or launcher (Linux),
   **tray icon** with an optional "keep running when the window is closed"
 - **Import / export**: accounts from Thunderbird (without passwords), messages from mbox, `.eml`,
   Apple Mail `.emlx` and Apple Mail mailbox exports; any folder can be exported as mbox
+- **Drag and drop with the file manager**: drag messages from the list onto the desktop or into a
+  folder of Finder / Explorer / Files - each becomes an `.eml` file (up to 100 at once). `.eml`,
+  `.emlx` and mbox files dragged from the file manager onto a folder in the sidebar or onto the
+  message list are imported into that folder. A double-clicked `.eml` file opens in a MailSpace
+  window (MailSpace is registered as a viewer for `.eml`; choose it as default in the system's
+  "Open with" dialog if wanted)
+- **System search** (Settings → "Find messages with the system search", off by default; needs the local
+  cache): MailSpace writes the cached messages (sender, recipients, subject, date and text, no
+  attachments, not trash or spam) as small `.eml` files into a folder that **Spotlight** (macOS),
+  **Windows Search** or a Linux desktop search (KDE Baloo, GNOME Tracker/LocalSearch) indexes.
+  A hit opens the message in MailSpace. Folder: `~/Library/Application Support/MailSpace/Spotlight`
+  (macOS), `%USERPROFILE%\MailSpace Search` (Windows), `~/Documents/MailSpace Search` (Linux). The
+  files are only readable by the user; switching the option off or clearing the cache deletes them.
+  Note: anybody who can read your user files can read these excerpts, like the cache itself
 - Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
-  **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, generic **IMAP** and **POP3**
+  **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, **Fastmail** and other
+  **JMAP** servers (e.g. Stalwart, Cyrus), generic **IMAP** and **POP3**
 - Sign-in with OAuth2 (PKCE; Microsoft in an own window, Gmail in the browser), or password / app password
 - Read, reply, reply all, forward, flag, mark unread, move, archive, delete, search
 - **Print** and **save as PDF** (button "…" in the reading pane, `Ctrl/Cmd+P`, `Ctrl/Cmd+Shift+P`)
@@ -109,7 +129,8 @@ inspired by Apple Mail and Mozilla Thunderbird.
   on the server, so it also works while the computer is off - for Gmail in the Gmail settings, for
   Outlook.com / Microsoft 365 as automatic reply of the mailbox, for other IMAP accounts as a Sieve
   filter via ManageSieve (port 4190, STARTTLS; other filters of the active script are kept, only
-  the marked MailSpace part is changed). With dates the reply is only sent in that period. iCloud
+  the marked MailSpace part is changed), for JMAP accounts (Fastmail) as VacationResponse.
+  With dates the reply is only sent in that period. iCloud
   does not allow other programs to set it
 - **Large attachments as links** like Thunderbird's Filelink (Settings → Large attachments as links):
   files are uploaded to **Nextcloud/ownCloud**, any **WebDAV** web space, **OneDrive** or **Google

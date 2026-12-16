@@ -192,7 +192,7 @@ const folderName = (f) => (TRANSLATED_ROLES[f.role] ? t(TRANSLATED_ROLES[f.role]
 
 /** Translated label of an account type preset. */
 function providerLabel(key, p) {
-  return { imap: t('imapOther'), pop3: t('popOther'), exchangeServer: t('exchangeServer') }[key] || p.label;
+  return { imap: t('imapOther'), pop3: t('popOther'), jmap: t('jmapOther'), exchangeServer: t('exchangeServer') }[key] || p.label;
 }
 
 /* ------------------------------------------------------------------ */
@@ -802,9 +802,20 @@ async function moveTag(movedId, targetId, after) {
   nameDefaultTags();
 }
 
-/** Let messages be dropped onto a folder entry (moves them there). */
+/**
+ * Let messages be dropped onto a folder entry (moves them there), and
+ * files from the file manager (imports them into the folder).
+ */
 function makeDropTarget(el, accountId, folderPath) {
   el.addEventListener('dragover', (e) => {
+    if (draggingFiles(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'copy';
+      clearDropMarks();
+      el.classList.add('drop-target');
+      return;
+    }
     if (!canDrop(accountId, folderPath)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -814,6 +825,13 @@ function makeDropTarget(el, accountId, folderPath) {
   });
   el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
   el.addEventListener('drop', (e) => {
+    if (draggingFiles(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearDropMarks();
+      importDroppedFiles(accountId, folderPath, [...e.dataTransfer.files]);
+      return;
+    }
     if (!canDrop(accountId, folderPath)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1403,18 +1421,11 @@ function renderList() {
     li.onclick = (e) => clickRow(row, index, e);
     li.ondblclick = () => openMessageWindow(row.latest);
     li.addEventListener('contextmenu', (e) => rowMenu(e, row, index));
-    // Drag messages onto a folder in the sidebar.
+    // Drag messages: onto a folder in the sidebar (moves them there), or
+    // out of the window onto the desktop, into a folder of the file
+    // manager or into another program (each becomes an .eml file).
     li.draggable = true;
-    li.addEventListener('dragstart', (e) => {
-      if (!state.sel.has(row.key)) { state.sel = new Set([row.key]); state.anchor = index; markSelection(); }
-      state.dragMessages = selectedMessages();
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('application/x-mailspace-messages', String(state.dragMessages.length));
-      const ghost = $('#drag-ghost');
-      ghost.textContent = t('nMessages', { n: state.dragMessages.length });
-      e.dataTransfer.setDragImage(ghost, 10, 10);
-    });
-    li.addEventListener('dragend', () => { state.dragMessages = null; clearDropMarks(); });
+    li.addEventListener('dragstart', (e) => startMessageDrag(e, row, index));
     ul.append(li);
   });
   $('#folder-count').textContent = state.total ? ` ${state.total}` : '';
@@ -1632,6 +1643,52 @@ const currentRowIndex = () => (state.selected ? state.rows.findIndex((r) => r.me
 
 function clearDropMarks() {
   document.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+}
+
+/**
+ * Start dragging the selected messages. The browser's own drag is
+ * replaced by the system's (main.js dragOut): it carries the messages as
+ * .eml files, so they can leave the window. Inside the window the folders
+ * of the sidebar still take them as a move: they recognise the drag by
+ * state.dragMessages, not by its files.
+ */
+function startMessageDrag(e, row, index) {
+  if (!state.sel.has(row.key)) { state.sel = new Set([row.key]); state.anchor = index; markSelection(); }
+  const list = selectedMessages();
+  if (!list.length) return;
+  e.preventDefault();
+  state.dragMessages = list;
+  api.dragMessages(list.map((m) => ({ accountId: m.accountId, folder: m.folder, uid: m.uid, subject: m.subject || '' })));
+  // The system's drag ends without an event here when it is dropped
+  // outside the window: the next mouse movement without a pressed button
+  // (or a click) ends it for the window.
+  const end = (ev) => {
+    if (ev.type === 'mousemove' && ev.buttons) return;
+    document.removeEventListener('mousemove', end, true);
+    document.removeEventListener('mousedown', end, true);
+    state.dragMessages = null;
+    clearDropMarks();
+  };
+  setTimeout(() => {
+    document.addEventListener('mousemove', end, true);
+    document.addEventListener('mousedown', end, true);
+  }, 300);
+}
+
+/** Are files from outside (the file manager) being dragged? (not own messages) */
+const draggingFiles = (e) => !state.dragMessages && [...(e.dataTransfer?.types || [])].includes('Files');
+
+/**
+ * Import files dropped from the file manager (.eml, .emlx, mbox, Apple
+ * Mail export folders) into a folder.
+ */
+async function importDroppedFiles(accountId, folder, files) {
+  if (!files?.length) return;
+  const n = await guard(() => api.importDropped(accountId, folder, files));
+  if (n == null) return;
+  toast(n ? t('importedN', { n }) : t('noMessagesInFiles'), !n);
+  await refreshCounts([{ accountId }]);
+  if (state.current?.accountId === accountId && state.current.folder === folder) loadMessages(false, true);
 }
 
 /** Can the dragged messages be dropped onto this folder? (same account only) */
@@ -2414,7 +2471,7 @@ function openAccountDialog(existing) {
         ${groups().map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <label class="field" id="api-row">${esc(t('connection'))} <select name="api"></select></label>
       <label class="field">${esc(t('signIn'))} <select name="authType"></select></label>
-      <label class="field" id="pw-row">${esc(t('password'))} <input name="password" type="password" placeholder="${existing ? esc(t('unchanged')) : ''}"></label>
+      <label class="field" id="pw-row"><span id="pw-label">${esc(t('password'))}</span> <input name="password" type="password" placeholder="${existing ? esc(t('unchanged')) : ''}"></label>
       <p class="hint" id="auth-hint"></p>
       <!-- Shown when browser sign-in is chosen but no client ID is configured -->
       <div id="client-id-box" class="notice hidden">
@@ -2447,7 +2504,8 @@ function openAccountDialog(existing) {
           <label class="field">${esc(t('username'))} <input name="username" placeholder="${esc(t('sameAsEmail'))}"></label>
           <label id="pop-del" class="hint"><input type="checkbox" name="deleteFromServer"> ${esc(t('deleteFromServer'))}</label>
         </fieldset>
-        <fieldset><legend>${esc(t('outgoing'))} (SMTP)</legend>
+        <!-- JMAP accounts send through JMAP itself: no SMTP server -->
+        <fieldset id="smtp-box"><legend>${esc(t('outgoing'))} (SMTP)</legend>
           <div class="grid3"><input name="smtpHost" placeholder="${esc(t('host'))}"><input name="smtpPort" type="number" placeholder="${esc(t('port'))}">
           <select name="smtpSecure"><option value="1">SSL/TLS</option><option value="0">STARTTLS</option></select></div>
         </fieldset>
@@ -2475,12 +2533,16 @@ function openAccountDialog(existing) {
     $('#advanced', dlg).classList.toggle('hidden', viaApi);
     const oauthSel = f('authType').value === 'oauth2';
     $('#pw-row', dlg).classList.toggle('hidden', oauthSel);
+    // JMAP: the password field takes an API token when that is chosen.
+    $('#pw-label', dlg).textContent = f('authType').value === 'token' ? t('apiToken') : t('password');
     // Microsoft hints: Exchange Online accepts only browser sign-in; for
     // Outlook.com password sign-in is switched off and app passwords may
     // no longer work, so browser sign-in is recommended.
     let hint;
     if (key === 'exchange') hint = `${t('exchangeOAuthOnly')} ${t('oauthHint')}`;
     else if (key === 'outlook') hint = (oauthSel ? t('oauthHint') : t('outlookPwHint')) + ' ' + (viaApi ? t('graphHint') : t('outlookImapHint'));
+    else if (key === 'fastmail') hint = t('fastmailHint');
+    else if (p.protocol === 'jmap') hint = t('jmapHint');
     else if (oauthSel) hint = t('oauthHint');
     else hint = key === 'icloud' || key === 'gmail' ? t('appPwHint') : (p.custom ? t('customHint') : '');
     $('#auth-hint', dlg).textContent = hint;
@@ -2493,7 +2555,8 @@ function openAccountDialog(existing) {
   };
   const fill = (key, keepServers) => {
     const p = P[key];
-    f('authType').innerHTML = p.auth.map((a) => `<option value="${a}">${esc(a === 'oauth2' ? t('oauth') : t('passwordAuth'))}</option>`).join('');
+    const authLabel = { oauth2: t('oauth'), token: t('apiToken'), password: t('passwordAuth') };
+    f('authType').innerHTML = p.auth.map((a) => `<option value="${a}">${esc(authLabel[a] || a)}</option>`).join('');
     // Connection type: IMAP/SMTP or the provider's own web API.
     const apiName = p.oauthProvider === 'microsoft' ? 'graph' : p.oauthProvider === 'google' ? 'gmail' : '';
     f('api').innerHTML = `<option value="">IMAP / SMTP</option>` +
@@ -2501,6 +2564,10 @@ function openAccountDialog(existing) {
     $('#api-row', dlg).classList.toggle('hidden', !apiName);
     $('#proto', dlg).textContent = p.protocol.toUpperCase();
     $('#pop-del', dlg).classList.toggle('hidden', p.protocol !== 'pop3');
+    // JMAP: server name or URL of the session resource; no SMTP server.
+    const jmap = p.protocol === 'jmap';
+    $('#smtp-box', dlg).classList.toggle('hidden', jmap);
+    f('inHost').placeholder = jmap ? t('jmapHostPh') : t('host');
     if (!keepServers) {
       f('inHost').value = p.incoming.host; f('inPort').value = p.incoming.port; f('inSecure').value = p.incoming.secure ? '1' : '0';
       f('smtpHost').value = p.smtp.host; f('smtpPort').value = p.smtp.port; f('smtpSecure').value = p.smtp.secure ? '1' : '0';
@@ -2626,7 +2693,7 @@ function openAccountDialog(existing) {
       smtp: { host: f('smtpHost').value.trim(), port: Number(f('smtpPort').value), secure: f('smtpSecure').value === '1' }
     };
     if (!/^[^@\s]+@[^@\s]+$/.test(record.email)) { toast(t('invalidEmail'), true); return; }
-    if (!record.api && (!record.incoming.host || !record.smtp.host)) { toast(t('needHosts'), true); $('#advanced', dlg).open = true; return; }
+    if (!record.api && (!record.incoming.host || (p.protocol !== 'jmap' && !record.smtp.host))) { toast(t('needHosts'), true); $('#advanced', dlg).open = true; return; }
 
     if (record.authType === 'oauth2' && !clientIdOf(p.oauthProvider) && !(await saveClientId(p.oauthProvider))) return;
 
@@ -3133,6 +3200,12 @@ function openSettings() {
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
       <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
       <label class="check indent"><input type="checkbox" name="offlineDownload"> ${esc(t('offlineDownload'))}</label>
+      <label class="check indent"><input type="checkbox" name="systemSearch"> ${esc(t('systemSearchSetting'))}</label>
+      <div class="sub-option" id="s-syssearch-box">
+        <p class="hint">${esc(t('systemSearchHint'))}</p>
+        <div class="row"><span id="s-syssearch-dir" class="hint"></span><span class="spacer"></span>
+          <button id="s-syssearch-open">${icon('folder')}<span>${esc(t('showFolder'))}</span></button></div>
+      </div>
       <div class="row"><span id="s-cache-info" class="hint"></span><span class="spacer"></span>
         <button id="s-cache-clear">${icon('trash')}<span>${esc(t('clearCache'))}</span></button></div>
       <label class="check"><input type="checkbox" name="showTray"> ${esc(t('showTray'))}</label>
@@ -3206,7 +3279,20 @@ function openSettings() {
   f('offlineCache').checked = s.offlineCache !== false;
   f('offlineDownload').checked = s.offlineDownload !== false;
   f('offlineDownload').disabled = !f('offlineCache').checked;
-  f('offlineCache').onchange = () => { f('offlineDownload').disabled = !f('offlineCache').checked; };
+  // System search: works from the cache, so only with the cache switched on.
+  f('systemSearch').checked = !!s.systemSearch;
+  const showSystemSearch = () => {
+    f('systemSearch').disabled = !f('offlineCache').checked;
+    $('#s-syssearch-box', dlg).classList.toggle('hidden', !f('systemSearch').checked || !f('offlineCache').checked);
+  };
+  f('systemSearch').onchange = showSystemSearch;
+  f('offlineCache').onchange = () => { f('offlineDownload').disabled = !f('offlineCache').checked; showSystemSearch(); };
+  showSystemSearch();
+  api.systemSearchInfo().then((info) => { $('#s-syssearch-dir', dlg).textContent = t('systemSearchFolder', { dir: info.dir }); }).catch(() => {});
+  $('#s-syssearch-open', dlg).onclick = async () => {
+    // Write the files first when the option was just switched on.
+    if (!(await guard(() => api.openSystemSearchFolder()))) toast(t('systemSearchNotYet'));
+  };
   const showCache = async () => {
     const st = await api.cacheStats().catch(() => null);
     $('#s-cache-info', dlg).textContent = st ? t('cacheInfo', { n: st.messages, offline: st.offline, size: fmtSize(st.bytes) }) : '';
@@ -3259,6 +3345,7 @@ function openSettings() {
       trackingProtection: f('trackingProtection').checked,
       offlineCache: f('offlineCache').checked,
       offlineDownload: f('offlineDownload').checked,
+      systemSearch: f('systemSearch').checked && f('offlineCache').checked,
       push: f('push').checked,
       conversationView: f('conversationView').checked,
       smartMailboxes: f('smartMailboxes').checked,
@@ -3476,6 +3563,24 @@ async function init() {
     loadScheduled();
   });
   api.onMailto((fields) => openCompose({ ...fields, text: fields.body }));
+  // Files from the file manager dropped onto the message list are imported
+  // into the folder shown (only a folder of an account, not a smart view).
+  const list = $('#message-list');
+  const listTarget = () => (state.current?.type === 'folder' ? state.current : null);
+  list.addEventListener('dragover', (e) => {
+    if (!draggingFiles(e) || !listTarget()) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    list.classList.add('drop-target');
+  });
+  list.addEventListener('dragleave', (e) => { if (!list.contains(e.relatedTarget)) list.classList.remove('drop-target'); });
+  list.addEventListener('drop', (e) => {
+    list.classList.remove('drop-target');
+    const target = listTarget();
+    if (!draggingFiles(e) || !target) return;
+    e.preventDefault();
+    importDroppedFiles(target.accountId, target.folder, [...e.dataTransfer.files]);
+  });
   // Another main window changed settings, accounts or folders.
   api.onStateChanged(onStateChanged);
   api.onComposeFor(composeFor);

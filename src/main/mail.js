@@ -25,6 +25,7 @@
 const fs = require('node:fs');
 const { parsedPriority } = require('./backends/msginfo');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { safeFileName } = require('./filenames');
 const MailComposer = require('nodemailer/lib/mail-composer');
 const { EventEmitter } = require('node:events');
@@ -382,8 +383,42 @@ async function listMessages(accountId, folder, page = 0, query = '') {
   return res;
 }
 
+/* ------------------------------------------------------------------ */
+/* .eml files opened with MailSpace                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Pseudo account of messages that are shown from a file (an .eml file
+ * opened with MailSpace, e.g. a hit of the system search whose account is
+ * gone). Such a message is read from its file; it has no folder and
+ * cannot be moved, flagged or deleted. The message window gets only a
+ * random token, never the path: the window cannot make MailSpace read
+ * other files.
+ */
+const FILE_ACCOUNT = '@file';
+/** Largest .eml file that is opened. */
+const MAX_FILE = 50 * 1024 * 1024;
+/** token -> path of the opened files. */
+const openedFiles = new Map();
+
+/** Remember an opened .eml file; returns the token for the message window. */
+function registerFile(file) {
+  const token = crypto.randomUUID();
+  openedFiles.set(token, file);
+  return token;
+}
+
+/** The source of an opened file. */
+function fileRaw(token) {
+  const file = openedFiles.get(String(token));
+  if (!file) throw Object.assign(new Error('The file is no longer available.'), { code: 'NOT_FOUND' });
+  if (fs.statSync(file).size > MAX_FILE) throw new Error('The file is too large.');
+  return fs.readFileSync(file);
+}
+
 /** Source of a message: from the cache when available, else from the server (and cached). */
 async function rawMessage(accountId, folder, uid) {
+  if (accountId === FILE_ACCOUNT) return fileRaw(uid);
   const { account, backend } = open(accountId);
   const useCache = cacheOn(account);
   if (useCache) {
@@ -409,7 +444,7 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
   const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
   // Marking as read runs in the background: the message must be shown even
   // when the server is slow to confirm it (or its connection hangs).
-  if (markSeen) setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
+  if (markSeen && accountId !== FILE_ACCOUNT) setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
   const attachments = (parsed.attachments || [])
     // Inline images of HTML mails are part of the body, not attachments.
     .map((a, i) => ({ index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related }))
@@ -1347,5 +1382,6 @@ for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 module.exports = {
   ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
-  thunderbirdProfiles, thunderbirdAccounts, smartList, contactHistory, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages, freeName
+  thunderbirdProfiles, thunderbirdAccounts, smartList, contactHistory, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages, freeName,
+  registerFile, FILE_ACCOUNT
 };

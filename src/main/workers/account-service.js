@@ -12,7 +12,7 @@
  * network work:
  *
  *  - backend(method, account, ...args): one call of the account's backend
- *    (backends/imap.js, local.js, graph.js, gmail.js);
+ *    (backends/imap.js, local.js, graph.js, gmail.js, jmap.js);
  *  - prefetch / syncFolders: background downloads for the offline cache.
  *    The sources go straight to the cache process through a direct
  *    channel (MessagePort), not through the main process;
@@ -28,7 +28,8 @@ const BACKENDS = {
   imap: require('../backends/imap'),
   pop3: require('../backends/local'),
   graph: require('../backends/graph'),
-  gmail: require('../backends/gmail')
+  gmail: require('../backends/gmail'),
+  jmap: require('../backends/jmap')
 };
 const watch = require('../backends/watch');
 

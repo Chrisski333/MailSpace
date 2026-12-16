@@ -9,25 +9,28 @@
  *    connection is not busy; the server then announces new messages
  *    immediately ("EXISTS"). Lost connections are rebuilt with an
  *    increasing delay (30 s ... 10 min).
- *  - Microsoft Graph and Gmail API: a desktop program cannot receive push
- *    messages from these services, so every 30 seconds it asks only
- *    WHETHER something changed (backend.changes: a Gmail history id, or
- *    two tiny Graph requests) - not for the message list.
+ *  - Microsoft Graph, Gmail API and JMAP: a desktop program cannot receive
+ *    push messages from the first two, so every 30 seconds it asks only
+ *    WHETHER something changed (backend.changes: a Gmail history id, two
+ *    tiny Graph requests, or the JMAP state of the account's Emails) - not
+ *    for the message list. (JMAP push through EventSource would also be
+ *    possible; the cheap state check works with every JMAP server.)
  */
 const imap = require('./imap');
 const graph = require('./graph');
 const gmail = require('./gmail');
+const jmap = require('./jmap');
 
 /** Pause between two change checks of API accounts (30 seconds). */
 const API_INTERVAL = 30 * 1000;
 /** Longest pause after errors (offline, expired sign-in). */
 const MAX_DELAY = 10 * 60 * 1000;
-const API_BACKENDS = { graph, gmail };
+const API_BACKENDS = { graph, gmail, jmap };
 
 /**
  * Start watching an account.
  * @param {object} account account with its secret
- * @param {'imap'|'graph'|'gmail'} kind backend of the account
+ * @param {'imap'|'graph'|'gmail'|'jmap'} kind backend of the account
  * @param {() => void} notify called when new mail arrived / the inbox changed
  * @returns {{stop: () => void}}
  */

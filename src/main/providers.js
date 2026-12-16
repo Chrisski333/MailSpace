@@ -6,7 +6,8 @@
  * provider so that the user only has to enter an e-mail address (and a
  * password or an OAuth2 sign-in). Generic IMAP / POP3 accounts and on-premise
  * Microsoft Exchange servers use the "custom" style presets, where the user
- * supplies host names and ports manually.
+ * supplies host names and ports manually. JMAP accounts (protocol 'jmap')
+ * need no SMTP server: JMAP sends messages itself (backends/jmap.js).
  *
  * NOTE: No personal data or credentials are stored here - only public,
  * documented server host names of the providers.
@@ -72,6 +73,26 @@ const PROVIDERS = {
     incoming: { host: '', port: 993, secure: true },
     smtp: { host: '', port: 465, secure: true }
   },
+  fastmail: {
+    label: 'Fastmail (JMAP)',
+    protocol: 'jmap',
+    // Fastmail lets third-party programs use JMAP with an API token
+    // (Settings > Privacy & Security > Integrations > API tokens). The
+    // token goes into the password field and is sent as "Bearer" token.
+    auth: ['token'],
+    incoming: { host: 'api.fastmail.com', port: 443, secure: true },
+    smtp: { host: '', port: 0, secure: true }
+  },
+  jmap: {
+    label: 'JMAP (other provider)',
+    protocol: 'jmap',
+    // Any JMAP server (Stalwart, Cyrus, Apache James, ...): server name or
+    // URL of the session resource, user name and password or API token.
+    auth: ['password', 'token'],
+    custom: true,
+    incoming: { host: '', port: 443, secure: true },
+    smtp: { host: '', port: 0, secure: true }
+  },
   pop3: {
     label: 'POP3 (other provider)',
     protocol: 'pop3',
@@ -92,6 +113,7 @@ function guessProvider(email) {
   if (['gmail.com', 'googlemail.com'].includes(domain)) return 'gmail';
   if (/^(outlook|hotmail|live|msn)\.[a-z.]+$/.test(domain)) return 'outlook';
   if (['icloud.com', 'me.com', 'mac.com'].includes(domain)) return 'icloud';
+  if (['fastmail.com', 'fastmail.fm', 'fastmail.de', 'messagingengine.com'].includes(domain)) return 'fastmail';
   return null;
 }
 

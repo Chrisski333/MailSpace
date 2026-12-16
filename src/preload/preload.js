@@ -130,6 +130,19 @@ contextBridge.exposeInMainWorld('mailspace', {
   searchAll: (ids, query) => call('cache:search', ids, query),
   cacheStats: () => call('cache:stats'),
   clearCache: () => call('cache:clear'),
+  // System search: folder of the index files, update now, show the folder.
+  systemSearchInfo: () => call('syssearch:info'),
+  updateSystemSearch: () => call('syssearch:update'),
+  openSystemSearchFolder: () => call('syssearch:open'),
+  /**
+   * Drag messages out of the window (they become .eml files). Sent as a
+   * plain message: the system's drag has to start at once, while the
+   * mouse button is still down; the main process answers with the drag.
+   */
+  dragMessages: (refs) => ipcRenderer.send('drag:messages', refs),
+  /** Import files dropped from the file manager (paths looked up here). */
+  importDropped: (id, folder, files) => call('mail:importDropped', id, folder,
+    Array.from(files).map((f) => webUtils.getPathForFile(f)).filter(Boolean)),
   /** Print (mode 'print') or save as PDF (mode 'pdf') a page built by render.js. */
   printMessage: (html, mode, title) => call('mail:print', html, mode, title),
   /** Show a message in a window of its own. */

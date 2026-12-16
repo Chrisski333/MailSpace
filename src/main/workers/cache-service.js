@@ -14,6 +14,7 @@
 const path = require('node:path');
 const { simpleParser } = require('mailparser');
 const cache = require('../cache');
+const sysindex = require('../sysindex');
 
 /**
  * @param {{inUtility: boolean, userData?: string}} ctx
@@ -52,6 +53,14 @@ function create(ctx) {
     removeFolder: (accountId, folder) => safe(() => cache.removeFolder(accountId, folder)),
     purge: (accountId) => safe(() => cache.purge(accountId)),
     stats: () => safe(() => cache.stats(), { messages: 0, offline: 0, bytes: 0 }),
+    /**
+     * System search (sysindex.js): write the index files of the cached
+     * messages into `dir` / remove them again. Errors are reported.
+     * @param {Array<{id:string, exclude?:string[]}>} accounts without trash and junk
+     */
+    systemIndex: (dir, accounts) => sysindex.sync(dir, cache.indexIds(accounts, sysindex.MAX_MESSAGES), cache.indexRow),
+    systemIndexClear: (dir) => sysindex.clear(dir),
+
     /** Delete the whole cache (errors are reported: the user asked for it). */
     clear: () => { cache.clear(); return true; },
     /** Close the database (before the process ends; tests). */

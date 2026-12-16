@@ -7,7 +7,9 @@
 
 /** Backend name of an account: the API it uses, else its protocol. */
 function backendName(account) {
-  return account.api === 'graph' || account.api === 'gmail' ? account.api : (account.protocol === 'pop3' ? 'pop3' : 'imap');
+  if (account.api === 'graph' || account.api === 'gmail') return account.api;
+  if (account.protocol === 'jmap') return 'jmap';
+  return account.protocol === 'pop3' ? 'pop3' : 'imap';
 }
 
 /**
@@ -19,7 +21,8 @@ const META = {
   imap: { name: 'imap', TRASH: undefined },
   pop3: { name: 'pop3', TRASH: undefined },
   graph: { name: 'graph', TRASH: 'deleteditems' },
-  gmail: { name: 'gmail', TRASH: 'TRASH' }
+  gmail: { name: 'gmail', TRASH: 'TRASH' },
+  jmap: { name: 'jmap', TRASH: undefined }
 };
 
 module.exports = { backendName, META };

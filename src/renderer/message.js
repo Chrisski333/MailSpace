@@ -23,6 +23,14 @@ const ref = {
   folder: params.get('folder'),
   uid: (() => { try { return JSON.parse(params.get('uid')); } catch { return params.get('uid'); } })()
 };
+/**
+ * An .eml file opened with MailSpace (main.js openEmlFile): its token. For
+ * a file of the system search the window shows the message from its
+ * account and falls back to the file when the message is gone.
+ */
+const fileToken = params.get('file');
+/** Pseudo account of messages shown from a file (mail.js FILE_ACCOUNT). */
+const FILE_ACCOUNT = '@file';
 
 let settings = {};
 let message = null;
@@ -122,6 +130,8 @@ function render() {
 
 async function action(act) {
   if (!message) return;
+  // A message shown from a file only offers printing and PDF.
+  if (ref.accountId === FILE_ACCOUNT && !['print', 'savePdf'].includes(act)) return;
   switch (act) {
     case 'reply':
     case 'replyAll':
@@ -209,8 +219,30 @@ async function init() {
     if (e.key === 'Delete') action('delete');
   });
 
-  message = await guard(() => api.get(ref.accountId, ref.folder, ref.uid));
+  if (ref.accountId === FILE_ACCOUNT) {
+    message = await guard(() => api.get(ref.accountId, '', ref.uid));
+  } else {
+    message = await api.get(ref.accountId, ref.folder, ref.uid).catch(() => null);
+    // The message left its folder (moved, deleted): show the file instead.
+    if (!message && fileToken) {
+      Object.assign(ref, { accountId: FILE_ACCOUNT, folder: '', uid: fileToken });
+      message = await guard(() => api.get(ref.accountId, '', ref.uid));
+    } else if (!message) {
+      message = await guard(() => api.get(ref.accountId, ref.folder, ref.uid));
+    }
+  }
   if (!message) { $('#reader-empty').textContent = t('messageGone'); return; }
+  if (ref.accountId === FILE_ACCOUNT) {
+    // A file: it can be read, printed and saved, but it belongs to no
+    // account, so it cannot be answered, moved or deleted from here.
+    document.querySelectorAll('.toolbar [data-act]').forEach((b) => {
+      if (!['print', 'savePdf'].includes(b.dataset.act)) b.classList.add('hidden');
+    });
+    $('#file-note').classList.remove('hidden');
+    remoteAllowed = Notices.remoteAllowedFor(message, settings);
+    render();
+    return;
+  }
   // External content: allowed for all messages, or for this sender.
   remoteAllowed = Notices.remoteAllowedFor(message, settings);
   render();
