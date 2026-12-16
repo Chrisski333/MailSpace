@@ -36,9 +36,15 @@
         <div id="msg-date" class="muted"></div>
       </header>
       <div id="msg-privacy" class="privacy-note hidden"></div>
+      <!-- External content blocked. "Load images" has an arrow with
+           "Always load external content from this sender"; the X hides
+           the note for this message until MailSpace restarts. -->
       <div id="remote-banner" class="banner hidden">
-        <span data-i18n="remoteBlocked"></span>
-        <button id="btn-load-remote" data-i18n="loadImages"></button>
+        <span data-i18n="remoteBlocked"></span><span class="spacer"></span>
+        <span class="split-btn">
+          <button id="btn-load-remote" data-i18n="loadImages"></button><button id="btn-remote-more" class="split-arrow" data-i18n-title="moreChoices" aria-haspopup="menu"><span data-icon="caretDown"></span></button>
+        </span>
+        <button id="btn-remote-close" class="icon-btn banner-close" data-i18n-title="hideNote"><span data-icon="close"></span></button>
       </div>
       <iframe id="msg-body" sandbox="allow-popups allow-popups-to-escape-sandbox" title="Message"></iframe>
       <div id="msg-attachments"></div>
@@ -52,6 +58,7 @@
   <script src="icons.js"></script>
   <script src="render.js"></script>
   <script src="attachments.js"></script>
+  <script src="notices.js"></script>
   <script src="message.js"></script>
 </body>
 </html>

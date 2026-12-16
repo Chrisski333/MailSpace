@@ -20,7 +20,8 @@
  *   send(account, message, raw, sentFolder)      -> deliver a message (and file it in
  *                                                   sentFolder when the server does not)
  *   purgeOlder(account, folder, days)            -> delete messages older than `days`
- *                                                   permanently; returns how many
+ *                                                   permanently (0 = all, "Empty trash");
+ *                                                   returns how many
  *   quota(account)                               -> { used, limit } in bytes, or null
  *   test(account)                                -> throws when the account does not work
  *   close(accountId)                             -> drop cached connections
@@ -489,9 +490,10 @@ async function send(account, message, raw, sentFolder) {
  * (IMAP SEARCH BEFORE compares the internal date, i.e. the arrival day).
  */
 async function purgeOlder(account, folder, days) {
-  const before = new Date(Date.now() - days * 86400000);
+  // days <= 0 selects every message of the folder ("Empty trash").
+  const query = days > 0 ? { before: new Date(Date.now() - days * 86400000) } : { all: true };
   return withBox(account, folder, async (client) => {
-    const uids = await client.search({ before }, { uid: true });
+    const uids = await client.search(query, { uid: true });
     if (!uids?.length) return 0;
     await client.messageDelete(uids.join(','), { uid: true });
     return uids.length;

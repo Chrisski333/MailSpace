@@ -230,19 +230,24 @@ async function send(account, message, raw) {
 
 /** Delete messages received more than `days` days ago (permanently). */
 async function purgeOlder(account, folder, days) {
+  // days <= 0 takes every message of the folder ("Empty trash"): no filter.
   const before = new Date(Date.now() - days * 86400000).toISOString();
-  const filter = encodeURIComponent(`receivedDateTime lt ${before}`);
-  let url = `/mailFolders/${encodeURIComponent(folder)}/messages?$filter=${filter}&$select=id&$top=100`;
+  const filter = days > 0 ? `$filter=${encodeURIComponent(`receivedDateTime lt ${before}`)}&` : '';
+  const url = `/mailFolders/${encodeURIComponent(folder)}/messages?${filter}$select=id&$top=100`;
   let count = 0;
-  while (url) {
+  // The first page is asked for again after each round: following a
+  // nextLink taken before the deletions would skip messages. The round
+  // limit guards against a server that keeps returning the same ids.
+  for (let round = 0; round < 1000; round++) {
     const res = await call(account, 'GET', url);
-    for (const m of res.value || []) {
+    const list = res.value || [];
+    if (!list.length) break;
+    for (const m of list) {
       // permanentDelete skips "Recoverable Items"; plain DELETE as fallback.
       await call(account, 'POST', `/messages/${encodeURIComponent(m.id)}/permanentDelete`)
         .catch(() => call(account, 'DELETE', `/messages/${encodeURIComponent(m.id)}`));
       count++;
     }
-    url = res['@odata.nextLink'] || null;
   }
   return count;
 }

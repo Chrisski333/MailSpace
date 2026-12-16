@@ -436,6 +436,9 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     // Newsletter or mailing list that can be left (see unsubscribe.js):
     // only which way, the addresses stay in the main process.
     unsubscribe: unsubscribeKind(unsubscribe.parse(parsed.headerLines)),
+    // Name of the newsletter/list (List-Id or sender) for "hide this note
+    // for all messages of this newsletter".
+    listKey: unsubscribe.listKey(parsed.headerLines, parsed.from?.value?.[0]?.address),
     attachments
   };
 }
@@ -1110,6 +1113,26 @@ async function cleanup(accountId) {
   return count;
 }
 
+/**
+ * "Empty trash": delete every message of the account's trash folder
+ * permanently. Only the folder with the trash role (or the fixed trash of
+ * the Gmail/Graph APIs) can be emptied this way, so a wrong folder name
+ * from the window can never wipe another folder.
+ * @returns {Promise<number>} number of deleted messages
+ */
+async function emptyTrash(accountId, folder) {
+  const { account, backend } = open(accountId);
+  const trash = await folderByRole(accountId, 'trash').catch(() => null) || (backend.TRASH ? { path: backend.TRASH } : null);
+  if (!trash || trash.path !== folder) {
+    throw Object.assign(new Error('Only the trash folder can be emptied.'), { code: 'NOT_TRASH', explained: true });
+  }
+  const count = await backend.purgeOlder(account, trash.path, 0);
+  // The cached listing of the folder is dropped; it is rebuilt (empty) on
+  // the next listing.
+  await cached('removeFolder', [accountId, trash.path]);
+  return count;
+}
+
 /** Storage used on the server: { used, limit } in bytes, or null. */
 async function quota(accountId) {
   const { account, backend } = open(accountId);
@@ -1317,7 +1340,7 @@ const api = {
   listFolders, listMessages, getMessage, getAttachment, extractAttachments, attachmentList, saveAttachmentsTo, setFlags, setTags, cleanKeyword, moveMessage,
   deleteMessage, findByMessageId, sendMail, unsubscribeFrom, saveDraft, deleteDraft, createFolder, renameFolder,
   deleteFolder, ensureFolder, exportFolder, importFiles, testAccount, markSpam, unmarkSpam,
-  restoreMessage, answerReceipt, applyRules, cleanup, quota, sentRecipients, appendRaw, expungeRaw, rawMessage
+  restoreMessage, answerReceipt, applyRules, cleanup, emptyTrash, quota, sentRecipients, appendRaw, expungeRaw, rawMessage
 };
 for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 

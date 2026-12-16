@@ -92,7 +92,10 @@ inspired by Apple Mail and Mozilla Thunderbird.
   a bar with an "Unsubscribe" button. MailSpace uses the one-click method of RFC 8058 when the sender
   offers it (one POST request to the sender's https address, without cookies or other data), else it
   sends the unsubscribe e-mail from the address the message was sent to, or opens the sender's web
-  page in the browser. Nothing happens without a confirmation
+  page in the browser. Nothing happens without a confirmation. The bar can be closed with its X (for
+  this message until MailSpace is restarted) or hidden for good for all messages of the newsletter
+  ("Hide for this newsletter"; recognised by its `List-Id`, otherwise by the sender). The settings
+  switch the bar off completely or show all hidden bars again
 - **Attachments**: "Save all" saves every attachment of a message into a chosen folder (existing files
   are never replaced: `name (2).ext`). Previews for pictures, PDF, text files (`.txt`, `.csv`, `.log`,
   `.json`, source code, …), **audio** and **video** in the window. View → *Attachments in this folder*
@@ -124,7 +127,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Backup and restore** of settings, accounts and groups (Settings or File → Import/Export), e.g. for
   a new computer. The file contains **no passwords or sign-ins**; restored accounts ask for them once
 - Privacy: remote images blocked by default ("Load images" allows them for the shown message), HTML mails
-  sanitised and shown in a script-free sandbox with a content policy of their own
+  sanitised and shown in a script-free sandbox with a content policy of their own. The arrow next to
+  "Load images" offers "Always load external content in messages from this sender"; the settings
+  block external content for everybody again. The bar's X hides it for this message until restart
 - **Tracking protection** (can be switched off in the settings): tracking pixels (tiny or hidden images,
   known read-receipt services) are removed even when remote images are loaded, and tracking
   parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed from links. A line above the
@@ -173,6 +178,11 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Importance** (X-Priority / Importance): messages of high importance have a mark in the list and a
   note in the reading pane; the composer can send with high or low importance. Messages with
   **attachments** have a paper-clip mark in the list
+- **Deleting safely**: MailSpace asks before messages go to the trash (Delete key, toolbar, dragging
+  onto the trash) and before they are deleted for good (deleting in the trash). Each warning has a
+  "Don't ask again" box that switches off only that warning; both can be switched on and off in the
+  settings. **"Empty trash"** in the context menu of a trash folder deletes everything in it for good,
+  after the same warning as permanent deletion (IMAP, Gmail API, Microsoft Graph and POP3)
 - **Clean-up**: the trash and spam folder of an account can be emptied automatically of messages
   older than a chosen number of days (account settings → Cleaning up and storage); IMAP servers with the QUOTA
   extension show how much of the mailbox is used

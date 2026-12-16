@@ -119,14 +119,25 @@
           <button id="btn-mdn-ignore" data-i18n="ignore"></button>
         </div>
         <!-- Newsletter / mailing list: leave it with one click (see unsubscribe.js) -->
+        <!-- Newsletter / mailing list: unsubscribe, hide the note for all
+             messages of this newsletter (for good), or close it with the X
+             for this message (until MailSpace restarts). -->
         <div id="unsub-banner" class="banner hidden">
           <span data-icon="unsubscribe"></span><span data-i18n="unsubscribeNote"></span><span class="spacer"></span>
           <button id="btn-unsubscribe" data-i18n="unsubscribe"></button>
+          <button id="btn-hide-list" data-i18n="hideForList" data-i18n-title="hideForListTip"></button>
+          <button id="btn-unsub-close" class="icon-btn banner-close" data-i18n-title="hideNote"><span data-icon="close"></span></button>
         </div>
         <div id="msg-privacy" class="privacy-note hidden"></div>
+        <!-- External content blocked. "Load images" has an arrow with
+             "Always load external content from this sender"; the X hides
+             the note for this message until MailSpace restarts. -->
         <div id="remote-banner" class="banner hidden">
-          <span data-i18n="remoteBlocked"></span>
-          <button id="btn-load-remote" data-i18n="loadImages"></button>
+          <span data-i18n="remoteBlocked"></span><span class="spacer"></span>
+          <span class="split-btn">
+            <button id="btn-load-remote" data-i18n="loadImages"></button><button id="btn-remote-more" class="split-arrow" data-i18n-title="moreChoices" aria-haspopup="menu"><span data-icon="caretDown"></span></button>
+          </span>
+          <button id="btn-remote-close" class="icon-btn banner-close" data-i18n-title="hideNote"><span data-icon="close"></span></button>
         </div>
         <iframe id="msg-body" sandbox="allow-popups allow-popups-to-escape-sandbox" title="Message"></iframe>
         <div id="msg-attachments"></div>
@@ -154,6 +165,7 @@
   <script src="attachments.js"></script>
   <script src="vacation.js"></script>
   <script src="filelink.js"></script>
+  <script src="notices.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -47,6 +47,26 @@ function parse(headerLines) {
   return result.oneClick || result.mailto || result.web ? result : null;
 }
 
+/**
+ * A stable name for the newsletter or mailing list a message comes from,
+ * used to hide the newsletter note for all of its messages ("Don't show
+ * for this newsletter"). It is the List-Id (RFC 2919, the part in angle
+ * brackets) when the message has one, otherwise the sender's address.
+ * Lower case, at most 300 characters; '' when neither is known.
+ * @param {Array<{key:string, line:string}>} headerLines
+ * @param {string} [fromAddress]
+ */
+function listKey(headerLines, fromAddress = '') {
+  const h = (headerLines || []).find((x) => x.key === 'list-id');
+  if (h) {
+    const value = h.line.slice(h.line.indexOf(':') + 1).replace(/\r?\n[ \t]+/g, ' ').trim();
+    const id = (value.match(/<\s*([^>]+?)\s*>/)?.[1] || value).trim().toLowerCase();
+    if (id) return `list:${id}`.slice(0, 300);
+  }
+  const from = String(fromAddress || '').trim().toLowerCase();
+  return from ? `from:${from}`.slice(0, 300) : '';
+}
+
 /** Is it a well-formed web address (no user name or password in it)? */
 function validUrl(u) {
   try {
@@ -91,4 +111,4 @@ async function oneClick(url, fetchFn = globalThis.fetch) {
   return true;
 }
 
-module.exports = { parse, parseMailto, oneClick };
+module.exports = { parse, parseMailto, oneClick, listKey };

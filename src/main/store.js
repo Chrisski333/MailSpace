@@ -67,6 +67,20 @@ const DEFAULTS = {
     fontSize: 'normal',
     compactList: false,
     readingPane: 'right',
+    // Warnings (3.1.2): ask before moving messages to the trash and before
+    // deleting them permanently (also "Empty trash"). Each can be switched
+    // off on its own, in the settings or with "Don't ask again" in the
+    // warning itself.
+    confirmTrash: true,
+    confirmDelete: true,
+    // Newsletter note above messages with List-Unsubscribe (3.1.2): shown at
+    // all, and the newsletters/lists it is hidden for for good (keys from
+    // unsubscribe.listKey: 'list:<List-Id>' or 'from:<address>').
+    newsletterNote: true,
+    hiddenLists: [],
+    // Senders whose external content is always loaded (lower-case
+    // addresses, "Always load external content from this sender").
+    remoteSenders: [],
     // Order of the message list: field 'date'|'from'|'subject'|'size',
     // direction 'desc'|'asc', and headings between groups (Today, ...).
     listSort: { field: 'date', dir: 'desc', groups: false },
@@ -186,6 +200,20 @@ function cleanBlocked(list) {
  * Repair settings that would break MailSpace (from an edited file or a
  * restored backup): e.g. an unknown theme makes Electron throw at start.
  */
+/**
+ * A list of short lower-case strings without repeats (hidden newsletters,
+ * trusted senders): at most 5000 entries of at most `max` characters.
+ */
+function cleanKeys(list, max) {
+  const out = new Set();
+  for (const x of Array.isArray(list) ? list : []) {
+    if (typeof x !== 'string') continue;
+    const v = x.trim().toLowerCase();
+    if (v && v.length <= max) out.add(v);
+  }
+  return [...out].slice(-5000);
+}
+
 function cleanSettings(settings) {
   if (!THEMES.includes(settings.theme)) settings.theme = 'system';
   if (!Array.isArray(settings.groups)) settings.groups = [];
@@ -208,6 +236,10 @@ function cleanSettings(settings) {
   if (!FONT_SIZES.includes(settings.fontSize)) settings.fontSize = 'normal';
   settings.compactList = settings.compactList === true;
   if (!READING_PANES.includes(settings.readingPane)) settings.readingPane = 'right';
+  // Warnings and notes are on unless switched off explicitly.
+  for (const k of ['confirmTrash', 'confirmDelete', 'newsletterNote']) settings[k] = settings[k] !== false;
+  settings.hiddenLists = cleanKeys(settings.hiddenLists, 300);
+  settings.remoteSenders = cleanKeys(settings.remoteSenders, 320).filter((a) => /^[^@\s]+@[^@\s]+$/.test(a));
   const interval = Number(settings.checkInterval);
   settings.checkInterval = Number.isFinite(interval) && interval >= 1 ? interval : DEFAULTS.settings.checkInterval;
   if (typeof settings.language !== 'string') settings.language = 'auto';

@@ -94,6 +94,8 @@
     read: ['M3 7h18v11H3z', 'M3 7l9 6 9-6'],
     // Chevron: thread disclosure
     chevron: ['M9 6l6 6-6 6'],
+    // Chevron pointing down: arrow of a split button (more choices)
+    caretDown: ['M7 10l5 5 5-5'],
     // Three dots: more actions
     more: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
     // Printer: print

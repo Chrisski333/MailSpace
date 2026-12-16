@@ -1003,6 +1003,8 @@ async function onStateChanged() {
   const gone = cur?.type === 'folder' && !(state.folders[cur.accountId] || []).some((f) => f.path === cur.folder);
   if (state.accounts.length && (!cur || gone)) await openGroupStart(activeGroup());
   else if (cur) { renderList(); scheduleChecks(); }
+  // Notes may have been hidden or switched off in another window.
+  try { updateNotes(); } catch (err) { console.error(err); }
 }
 
 /** Open a saved search (full-text search over all folders of the group). */
@@ -1638,8 +1640,59 @@ function canDrop(accountId, folderPath) {
   return !!list?.length && list.every((m) => m.accountId === accountId) && list.some((m) => m.folder !== folderPath);
 }
 
+/**
+ * Is deleting this message permanent? Yes when it already is in the trash
+ * of its account, or the account has no trash folder at all (the main
+ * process deletes it for good then, see mail.deleteMessage). While the
+ * folder list is not known yet, the message goes to the trash.
+ */
+function deletesForever(m) {
+  if (!state.folders[m.accountId]) return false;
+  const trash = folderWithRole(m.accountId, 'trash');
+  return !trash || trash.path === m.folder;
+}
+
+/**
+ * Warning before messages go to the trash ('trash') or are deleted for good
+ * ('delete'), unless it was switched off (settings, or "Don't ask again" in
+ * the warning). Resolves to true when the messages may go.
+ */
+function askRemoval(kind, list) {
+  const one = list.length === 1;
+  const subject = one ? (list[0].subject || t('noSubject')) : '';
+  const text = kind === 'trash'
+    ? (one ? t('confirmTrashOne', { subject }) : t('confirmTrashN', { n: list.length }))
+    : (one ? t('confirmDeleteOne', { subject }) : t('confirmDeleteN', { n: list.length }));
+  return Notices.confirmRemoval(kind, { settings: state.settings, text, onSettings: (s) => { state.settings = s; } });
+}
+
+/** "Empty trash" (context menu of a trash folder): everything in it, for good. */
+async function emptyTrashOf(acc, f) {
+  const ok = await Notices.confirmRemoval('delete', {
+    settings: state.settings,
+    text: t('confirmEmptyTrash', { account: accountLabel(acc) }),
+    okLabel: t('emptyTrash'),
+    onSettings: (s) => { state.settings = s; }
+  });
+  if (!ok) return;
+  const n = await guard(() => api.emptyTrash(acc.id, f.path));
+  if (n === undefined) return;
+  toast(t('trashEmptied', { n }));
+  f.unseen = 0;
+  renderSidebar();
+  updateBadge();
+  if (state.current?.type === 'folder' && state.current.accountId === acc.id && state.current.folder === f.path) {
+    await loadMessages(false, true);
+  }
+  refreshCounts([{ accountId: acc.id }]);
+}
+
 /** Move messages to a folder of their account. */
 async function moveMessages(list, target) {
+  // Moving into the trash (drag and drop, "Move to…") asks first, like
+  // deleting does.
+  const leaving = list.filter((m) => m.folder !== target);
+  if (leaving.length && folderWithRole(leaving[0].accountId, 'trash')?.path === target && !(await askRemoval('trash', leaving))) return;
   const moved = [];
   const undo = [];
   for (const m of list) {
@@ -1753,7 +1806,8 @@ async function loadAndShow(summary, ticket) {
     try { changeUnread(summary.accountId, summary.folder, -1); } catch (err) { console.error(err); }
   }
   state.selected = { ...msg, summary };
-  state.remoteAllowed = state.settings.loadRemoteImages;
+  // External content: allowed for all messages, or for this sender.
+  state.remoteAllowed = Notices.remoteAllowedFor(msg, state.settings);
   // Keep the selection in step with the open message.
   const row = rowOf(summary);
   if (row && !state.sel.has(row.key)) { state.sel = new Set([row.key]); }
@@ -1772,6 +1826,46 @@ async function loadAndShow(summary, ticket) {
 function changeUnread(accountId, folderPath, delta) {
   const f = state.folders[accountId]?.find((x) => x.path === folderPath);
   if (f) { f.unseen = Math.max(0, (f.unseen || 0) + delta); renderSidebar(); updateBadge(); }
+}
+
+/**
+ * Show or hide the notes above the open message: external content blocked
+ * (not when it is loaded or the note was closed for this message) and
+ * newsletter (see Notices.newsletterShown).
+ */
+function updateNotes() {
+  const m = state.selected;
+  if (!m) return;
+  const ref = m.summary;
+  const key = Notices.messageKey(m, ref);
+  $('#remote-banner').classList.toggle('hidden', !state.hasRemote || state.remoteAllowed || Notices.isHidden('remote', key));
+  $('#unsub-banner').classList.toggle('hidden', !Notices.newsletterShown(m, ref, state.settings));
+}
+
+/** "Always load external content from this sender" (arrow of "Load images"). */
+async function trustSender() {
+  const m = state.selected;
+  const from = Notices.senderOf(m);
+  if (!from) return;
+  const list = [...new Set([...(state.settings.remoteSenders || []), from])];
+  const saved = await guard(() => api.saveSettings({ remoteSenders: list }));
+  if (!saved) return;
+  state.settings = saved;
+  state.remoteAllowed = true;
+  toast(t('remoteSenderSaved', { who: from }));
+  renderMessage();
+}
+
+/** "Hide for this newsletter": the note no longer appears for its messages. */
+async function hideNewsletter() {
+  const m = state.selected;
+  if (!m?.listKey) return;
+  const list = [...new Set([...(state.settings.hiddenLists || []), m.listKey])];
+  const saved = await guard(() => api.saveSettings({ hiddenLists: list }));
+  if (!saved) return;
+  state.settings = saved;
+  toast(t('newsletterHidden'));
+  updateNotes();
 }
 
 function renderMessage() {
@@ -1793,8 +1887,9 @@ function renderMessage() {
   const body = MailRender.body(m, { remoteAllowed: state.remoteAllowed, protect: protectOn() });
   const remote = state.remoteAllowed;
   MailRender.showInFrame($('#msg-body'), body.html, (html) => api.viewBody(html, remote));
-  $('#remote-banner').classList.toggle('hidden', !body.hasRemote || state.remoteAllowed);
-  $('#unsub-banner').classList.toggle('hidden', !m.unsubscribe || !!m.unsubscribed);
+  // Does the body use external content? (for the note, see updateNotes)
+  state.hasRemote = body.hasRemote;
+  updateNotes();
 
   // Additions around the message. Each one on its own: a problem in one of
   // them must not keep the message from being shown (it is reported in the
@@ -2022,6 +2117,13 @@ async function messageAction(act) {
       return renderList();
     }
     case 'delete': {
+      // Warnings first: one for the messages that go to the trash, one for
+      // those deleted for good (already in the trash). Each can be
+      // switched off separately.
+      const forever = list.filter(deletesForever);
+      const toTrash = list.filter((x) => !deletesForever(x));
+      if (toTrash.length && !(await askRemoval('trash', toTrash))) return undefined;
+      if (forever.length && !(await askRemoval('delete', forever))) return undefined;
       const done = [];
       const undo = [];
       for (const x of list) {
@@ -2726,6 +2828,8 @@ function folderMenu(e, acc, f) {
     } },
     { label: t('importMessages'), icon: 'import', action: () => importMessagesInto(acc.id, f.path) },
     { label: t('exportFolder'), icon: 'export', action: () => exportFolder(acc.id, f.path, folderName(f)) },
+    // Trash folders: delete everything in them for good (after a warning).
+    ...(f.role === 'trash' ? ['-', { label: t('emptyTrash'), icon: 'trash', danger: true, action: () => emptyTrashOf(acc, f) }] : []),
     '-',
     ...folderMoveItems(acc.id, f.path)
   ]);
@@ -2903,7 +3007,7 @@ function openShortcuts() {
 /** Thunderbird-like single-key shortcuts in the main window. */
 function onKey(e) {
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable;
-  if ($('#modal').open || $('#picker').open) return;
+  if ($('#modal').open || $('#picker').open || document.getElementById('confirm-removal')?.open) return;
   const cmd = e.ctrlKey || e.metaKey;
   if (cmd && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); $('#search').select(); return; }
   if (e.key === 'Escape') {
@@ -2999,6 +3103,8 @@ function openSettings() {
       <label class="field">${esc(t('readingPane'))} <select name="readingPane">
         ${READING_PANES.map((v) => `<option value="${v}">${esc(t(`readingPane_${v}`))}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" name="compactList"> ${esc(t('compactList'))}</label>
+      <label class="check"><input type="checkbox" name="confirmTrash"> ${esc(t('confirmTrashSetting'))}</label>
+      <label class="check"><input type="checkbox" name="confirmDelete"> ${esc(t('confirmDeleteSetting'))}</label>
       <label class="field">${esc(t('checkEvery'))} <span><input name="checkInterval" type="number" min="1" style="width:80px"> ${esc(t('minutes'))}</span></label>
       <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
@@ -3016,6 +3122,11 @@ function openSettings() {
       </fieldset>
       ${filelinkSettingsHtml(s)}
       <label class="check"><input type="checkbox" name="loadRemoteImages"> ${esc(t('remoteAuto'))}</label>
+      <div class="row"><span id="s-remote-info" class="hint"></span><span class="spacer"></span>
+        <button id="s-remote-reset">${icon('shield')}<span>${esc(t('resetRemote'))}</span></button></div>
+      <label class="check"><input type="checkbox" name="newsletterNote"> ${esc(t('newsletterNoteSetting'))}</label>
+      <div class="row sub-option" id="s-lists-row"><span id="s-lists-info" class="hint"></span><span class="spacer"></span>
+        <button id="s-lists-reset">${icon('unsubscribe')}<span>${esc(t('resetNewsletterNotes'))}</span></button></div>
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
       <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
       <label class="check indent"><input type="checkbox" name="offlineDownload"> ${esc(t('offlineDownload'))}</label>
@@ -3050,6 +3161,44 @@ function openSettings() {
   f('compactList').checked = !!s.compactList;
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
+  f('confirmTrash').checked = s.confirmTrash !== false;
+  f('confirmDelete').checked = s.confirmDelete !== false;
+  f('newsletterNote').checked = s.newsletterNote !== false;
+  // Reset buttons: they take effect at once (like "Clear cache").
+  const showResets = () => {
+    const senders = (state.settings.remoteSenders || []).length;
+    const lists = (state.settings.hiddenLists || []).length;
+    $('#s-remote-info', dlg).textContent = t('remoteSendersInfo', { n: senders });
+    $('#s-remote-reset', dlg).disabled = !senders && !f('loadRemoteImages').checked;
+    $('#s-lists-info', dlg).textContent = t('hiddenListsInfo', { n: lists });
+    // The reset of hidden newsletter notes only exists while the notes are on.
+    $('#s-lists-row', dlg).classList.toggle('hidden', !f('newsletterNote').checked);
+  };
+  showResets();
+  f('newsletterNote').onchange = showResets;
+  f('loadRemoteImages').onchange = showResets;
+  // External content blocked again for everybody: the senders' list is
+  // emptied and "always load" for all messages is switched off.
+  $('#s-remote-reset', dlg).onclick = async () => {
+    const saved = await guard(() => api.saveSettings({ remoteSenders: [], loadRemoteImages: false }));
+    if (!saved) return;
+    state.settings = saved;
+    f('loadRemoteImages').checked = false;
+    state.remoteAllowed = false;
+    showResets();
+    toast(t('remoteReset'));
+  };
+  // All newsletter notes come back: hidden newsletters (for good) and notes
+  // closed with their X (until restart).
+  $('#s-lists-reset', dlg).onclick = async () => {
+    const saved = await guard(() => api.saveSettings({ hiddenLists: [] }));
+    if (!saved) return;
+    state.settings = saved;
+    await guard(() => api.clearNotes('newsletter:'));
+    await Notices.load();
+    showResets();
+    toast(t('newsletterNotesReset'));
+  };
   f('trackingProtection').checked = s.trackingProtection !== false;
   f('offlineCache').checked = s.offlineCache !== false;
   f('offlineDownload').checked = s.offlineDownload !== false;
@@ -3100,6 +3249,9 @@ function openSettings() {
       compactList: f('compactList').checked,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
+      confirmTrash: f('confirmTrash').checked,
+      confirmDelete: f('confirmDelete').checked,
+      newsletterNote: f('newsletterNote').checked,
       trackingProtection: f('trackingProtection').checked,
       offlineCache: f('offlineCache').checked,
       offlineDownload: f('offlineDownload').checked,
@@ -3235,6 +3387,8 @@ function onUpdateEvent(ev) {
 async function init() {
   state.info = await api.info();
   state.settings = await api.getSettings();
+  // Notes closed in other windows of this program run (notices.js).
+  await Notices.load();
   document.body.classList.add(state.info.platform);
   applyIcons();
   applyLanguage();
@@ -3252,6 +3406,18 @@ async function init() {
   $('#group-select').onchange = (e) => switchGroup(e.target.value);
   api.onUpdate(onUpdateEvent);
   $('#btn-load-remote').onclick = () => { state.remoteAllowed = true; renderMessage(); };
+  // Arrow of "Load images": always load external content of this sender.
+  $('#btn-remote-more').onclick = (e) => Notices.dropdown(e.currentTarget, [{ label: t('remoteAlwaysSender'), action: trustSender }]);
+  // The X of a note hides it for this message until MailSpace restarts.
+  $('#btn-remote-close').onclick = () => {
+    if (state.selected) Notices.hide('remote', Notices.messageKey(state.selected, state.selected.summary));
+    updateNotes();
+  };
+  $('#btn-unsub-close').onclick = () => {
+    if (state.selected) Notices.hide('newsletter', Notices.messageKey(state.selected, state.selected.summary));
+    updateNotes();
+  };
+  $('#btn-hide-list').onclick = () => hideNewsletter();
   $('#btn-unsubscribe').onclick = () => unsubscribeSelected();
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   $('#btn-edit-draft').onclick = () => messageAction('editDraft');

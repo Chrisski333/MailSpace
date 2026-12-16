@@ -29,6 +29,8 @@ let message = null;
 let remoteAllowed = false;
 /** Is the message in the account's spam folder? (decides Spam / Not spam) */
 let inJunk = false;
+/** Would deleting be permanent (in the trash, or the account has none)? */
+let deletesForever = false;
 
 /* --- Helpers (as in app.js) ------------------------------------------- */
 
@@ -53,6 +55,31 @@ async function guard(fn) {
 
 /* --- Rendering ---------------------------------------------------------- */
 
+/** Does the body use external content? (set by render(), for the note) */
+let hasRemote = false;
+
+/**
+ * Note "External content blocked": not when the content is loaded or the
+ * note was closed with its X for this message (until restart).
+ */
+function updateNotes() {
+  const hidden = Notices.isHidden('remote', Notices.messageKey(message, ref));
+  $('#remote-banner').classList.toggle('hidden', !hasRemote || remoteAllowed || hidden);
+}
+
+/** "Always load external content from this sender" (arrow of "Load images"). */
+async function trustSender() {
+  const from = Notices.senderOf(message);
+  if (!from) return;
+  const current = await api.getSettings();
+  const saved = await guard(() => api.saveSettings({ remoteSenders: [...new Set([...(current.remoteSenders || []), from])] }));
+  if (!saved) return;
+  settings = saved;
+  remoteAllowed = true;
+  toast(t('remoteSenderSaved', { who: from }));
+  render();
+}
+
 function render() {
   const m = message;
   document.title = m.subject || t('noSubject');
@@ -76,7 +103,8 @@ function render() {
   const body = MailRender.body(m, { remoteAllowed, protect: protectOn() });
   const remote = remoteAllowed;
   MailRender.showInFrame($('#msg-body'), body.html, (html) => api.viewBody(html, remote));
-  $('#remote-banner').classList.toggle('hidden', !body.hasRemote || remoteAllowed);
+  hasRemote = body.hasRemote;
+  updateNotes();
   const parts = [];
   if (body.warnings) parts.push(t('suspiciousLinks', { n: body.warnings }));
   if (body.trackers) parts.push(t('trackersBlocked', { n: body.trackers }));
@@ -100,9 +128,19 @@ async function action(act) {
     case 'forward':
       await guard(() => api.composeFor(act, ref.accountId, ref.folder, ref.uid));
       break;
-    case 'delete':
-      if (await guard(() => api.remove(ref.accountId, ref.folder, ref.uid).then(() => true))) window.close();
+    case 'delete': {
+      // Warning first (unless switched off): to the trash, or for good
+      // when the message already is in the trash or there is none.
+      const kind = deletesForever ? 'delete' : 'trash';
+      const subject = message.subject || t('noSubject');
+      const ok = await Notices.confirmRemoval(kind, {
+        settings,
+        text: t(kind === 'trash' ? 'confirmTrashOne' : 'confirmDeleteOne', { subject }),
+        onSettings: (s) => { settings = s; }
+      });
+      if (ok && await guard(() => api.remove(ref.accountId, ref.folder, ref.uid).then(() => true))) window.close();
       break;
+    }
     // Spam / not spam: the message leaves this folder, so the window closes
     // (the main window refreshes its list when a message window closes).
     case 'junk':
@@ -147,6 +185,7 @@ async function action(act) {
 async function init() {
   const info = await api.info();
   settings = await api.getSettings();
+  await Notices.load();
   const lang = window.I18N.resolveLanguage(settings.language, info.locale);
   t = window.I18N.translator(lang);
   document.documentElement.lang = lang;
@@ -159,21 +198,27 @@ async function init() {
 
   document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => action(b.dataset.act); });
   $('#btn-load-remote').onclick = () => { remoteAllowed = true; render(); };
+  $('#btn-remote-more').onclick = (e) => Notices.dropdown(e.currentTarget, [{ label: t('remoteAlwaysSender'), action: trustSender }]);
+  // The X hides the note for this message until MailSpace restarts.
+  $('#btn-remote-close').onclick = () => { Notices.hide('remote', Notices.messageKey(message, ref)); updateNotes(); };
   // Commands of the native menu (print, reply, ...) when this window has focus.
   api.onMenu((cmd) => action(cmd));
   document.addEventListener('keydown', (e) => {
-    if ($('#picker').open) return;
+    if ($('#picker').open || document.getElementById('confirm-removal')?.open) return;
     if (e.key === 'Escape') window.close();
     if (e.key === 'Delete') action('delete');
   });
 
   message = await guard(() => api.get(ref.accountId, ref.folder, ref.uid));
   if (!message) { $('#reader-empty').textContent = t('messageGone'); return; }
-  remoteAllowed = !!settings.loadRemoteImages;
+  // External content: allowed for all messages, or for this sender.
+  remoteAllowed = Notices.remoteAllowedFor(message, settings);
   render();
   // Spam or Not spam, depending on the folder (cached folder list first).
   const folders = await api.cachedFolders(ref.accountId).catch(() => null) || await api.folders(ref.accountId).catch(() => []);
   inJunk = folders.find((f) => f.role === 'junk')?.path === ref.folder;
+  const trash = folders.find((f) => f.role === 'trash');
+  deletesForever = folders.length > 0 && (!trash || trash.path === ref.folder);
   $(`[data-act="${inJunk ? 'notJunk' : 'junk'}"]`).classList.remove('hidden');
 }
 

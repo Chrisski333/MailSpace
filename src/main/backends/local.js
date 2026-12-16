@@ -224,9 +224,10 @@ async function send(account, message, raw, sentFolder) {
   if (sentFolder !== null) await storeLocal(account.id, 'Sent', raw);
 }
 
-/** Delete local messages of a folder older than `days` days. */
+/** Delete local messages of a folder older than `days` days (0 = all of them). */
 async function purgeOlder(account, folder, days) {
-  const limit = Date.now() - days * 86400000;
+  // days <= 0 empties the folder completely ("Empty trash").
+  const limit = days > 0 ? Date.now() - days * 86400000 : Infinity;
   const old = readIndex(account.id).messages.filter((m) => m.folder === folder && Date.parse(m.date) < limit);
   for (const m of old) await expunge(account, folder, m.uid);
   return old.length;

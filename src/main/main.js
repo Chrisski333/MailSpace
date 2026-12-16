@@ -144,7 +144,10 @@ const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:de
   'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
 const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync']);
 const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
-  'mail:importMessages', 'rules:apply', 'mail:cleanup']);
+  'mail:importMessages', 'rules:apply', 'mail:cleanup', 'mail:emptyTrash']);
+
+/** Notes closed until the program restarts (see notices.js). */
+const hiddenNotes = new Set();
 
 /** Open the composer for a mailto: link (now or as soon as the window is ready). */
 function openMailto(url) {
@@ -503,6 +506,25 @@ function registerIpc() {
   handle('mail:contactHistory', (ids, addresses) => mail.contactHistory(Array.isArray(ids) ? ids : [], Array.isArray(addresses) ? addresses : []));
   handle('rules:apply', (id) => mail.applyRules(id));
   handle('mail:cleanup', (id) => mail.cleanup(id));
+  // Notes above a message closed with their X ("newsletter:<key>",
+  // "remote:<key>"): kept in memory only, so they come back after a
+  // restart, but shared by all windows of this run.
+  handle('notes:hidden', () => [...hiddenNotes]);
+  handle('notes:hide', (key) => {
+    if (typeof key !== 'string' || !key || key.length > 1100) return false;
+    if (hiddenNotes.size >= 20000) hiddenNotes.delete(hiddenNotes.values().next().value);
+    hiddenNotes.add(key);
+    return true;
+  });
+  // "Show all newsletter notes again" in the settings: forget the closed
+  // notes of one kind ("newsletter:").
+  handle('notes:clear', (prefix) => {
+    if (typeof prefix !== 'string' || !prefix) return false;
+    for (const key of [...hiddenNotes]) if (key.startsWith(prefix)) hiddenNotes.delete(key);
+    return true;
+  });
+  // "Empty trash" from the folder's context menu (after the user confirmed).
+  handle('mail:emptyTrash', (id, folder) => mail.emptyTrash(id, folder));
   handle('mail:quota', (id) => mail.quota(id));
 
   // Address book (contacts.js) with import/export and synchronisation.

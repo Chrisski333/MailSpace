@@ -286,18 +286,21 @@ async function send(account, message, raw) {
 
 /** Delete messages of a label older than `days` days (permanently). */
 async function purgeOlder(account, folder, days) {
-  const q = encodeURIComponent(`older_than:${Math.max(1, Math.round(days))}d`);
+  // days <= 0 takes every message with the label ("Empty trash"): no query.
+  const q = days > 0 ? `&q=${encodeURIComponent(`older_than:${Math.max(1, Math.round(days))}d`)}` : '';
   const spamTrash = folder === 'TRASH' || folder === 'SPAM' ? '&includeSpamTrash=true' : '';
   let count = 0;
-  let token = '';
-  do {
-    const res = await call(account, 'GET', `/messages?maxResults=500&labelIds=${encodeURIComponent(folder)}&q=${q}${spamTrash}` +
-      (token ? `&pageToken=${encodeURIComponent(token)}` : ''));
+  // Always ask for the first page again: the deleted messages are gone from
+  // the result, and a page token taken before a deletion would skip
+  // messages. The round limit only guards against a server that keeps
+  // returning the same ids.
+  for (let round = 0; round < 1000; round++) {
+    const res = await call(account, 'GET', `/messages?maxResults=500&labelIds=${encodeURIComponent(folder)}${q}${spamTrash}`);
     const ids = (res.messages || []).map((m) => m.id);
-    if (ids.length) await call(account, 'POST', '/messages/batchDelete', { ids });
+    if (!ids.length) break;
+    await call(account, 'POST', '/messages/batchDelete', { ids });
     count += ids.length;
-    token = res.nextPageToken || '';
-  } while (token);
+  }
   return count;
 }
 
