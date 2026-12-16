@@ -145,7 +145,8 @@ contextBridge.exposeInMainWorld('mailspace', {
    */
   droppedFiles: (files) => call('files:info', Array.from(files).map((f) => webUtils.getPathForFile(f)).filter(Boolean)),
 
-  scheduleSend: (id, message, at) => call('schedule:send', id, message, at),
+  scheduleSend: (id, message, at, opts) => call('schedule:send', id, message, at, opts),
+  takeBackSend: (jobId) => call('schedule:takeBack', jobId),
   snooze: (id, folder, uid, at, info) => call('schedule:snooze', id, folder, uid, at, info),
   scheduledList: () => call('schedule:list'),
   cancelScheduled: (jobId) => call('schedule:cancel', jobId),

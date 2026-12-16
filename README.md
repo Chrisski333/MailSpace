@@ -7,8 +7,8 @@ inspired by Apple Mail and Mozilla Thunderbird.
 
 - Three-pane layout (accounts & folders · message list · reading pane), light/dark theme
   in the MailSpace brand colours, with a custom icon set
-- User interface in 12 languages: Danish, Dutch, English, French, German, Irish, Italian,
-  Norwegian, Portuguese, Spanish, Swedish and Welsh (follows the OS language or can be chosen in the settings)
+- User interface in 15 languages: Czech, Danish, Dutch, English, French, German, Irish, Italian,
+  Norwegian, Polish, Portuguese, Slovak, Spanish, Swedish and Welsh (follows the OS language or can be chosen in the settings)
 - Own name per account (e.g. "Work", "Private") independent of the sender name;
   the order of the accounts in the sidebar can be changed by drag and drop
 - Account groups (e.g. Private, Work, University); the switcher at the top of the sidebar shows
@@ -34,6 +34,9 @@ inspired by Apple Mail and Mozilla Thunderbird.
   system's own spelling check and its languages
 - **Send later** and **Remind me** (snooze): a message disappears into a "Snoozed" folder and returns
   to the inbox as unread at the chosen time
+- **Undo send** (off by default; Settings → "Undo send"): a sent message is held back for 5, 10, 20
+  or 30 seconds. A bar at the bottom left counts down and offers "Undo", which opens the message
+  in the composer again. Held messages are kept on disk and are sent before MailSpace quits
 - **Attachments** by drag and drop into the composer; **preview** of images and PDFs
 - **Push**: new mail appears immediately (IMAP IDLE); accounts using the Microsoft Graph or Gmail
   API are asked every 30 seconds only *whether* something changed (a Gmail history id, two tiny Graph
@@ -122,7 +125,7 @@ inspired by Apple Mail and Mozilla Thunderbird.
   keeps working with the cache. The cache is a SQLite database in the user data folder (only
   readable by the user); POP3 accounts keep their messages locally anyway
 - **Forgotten attachment warning**: if the text mentions an attachment ("attached", "Anhang",
-  "pièce jointe", … in all 12 languages) but no file is attached, MailSpace asks before sending;
+  "pièce jointe", … in all 15 languages) but no file is attached, MailSpace asks before sending;
   quoted and forwarded text is ignored
 - **Backup and restore** of settings, accounts and groups (Settings or File → Import/Export), e.g. for
   a new computer. The file contains **no passwords or sign-ins**; restored accounts ask for them once

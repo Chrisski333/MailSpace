@@ -3109,6 +3109,9 @@ function openSettings() {
       <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
       <label class="check"><input type="checkbox" name="smartMailboxes"> ${esc(t('showSmartMailboxes'))}</label>
+      <label class="field">${esc(t('undoSendSetting'))} <select name="undoSend">
+        ${[0, 5, 10, 20, 30].map((n) => `<option value="${n}">${esc(n ? t('nSeconds', { n }) : t('undoSendOff'))}</option>`).join('')}</select></label>
+      <p class="hint">${esc(t('undoSendHint'))}</p>
       <label class="field">${esc(t('composeFormat'))} <select name="composeFormat">
         <option value="html">${esc(t('formatHtml'))}</option><option value="text">${esc(t('formatText'))}</option></select></label>
       <label class="field">${esc(t('receiptPolicy'))} <select name="mdnPolicy">
@@ -3219,6 +3222,7 @@ function openSettings() {
   f('smartMailboxes').checked = s.smartMailboxes !== false;
   f('mdnPolicy').value = s.mdnPolicy || 'ask';
   f('composeFormat').value = s.composeFormat === 'text' ? 'text' : 'html';
+  f('undoSend').value = String(s.undoSend || 0);
   f('collectRecipients').checked = s.collectRecipients !== false;
   f('contactsSync').value = s.contactsSync?.accountId || '';
   f('showTray').checked = s.showTray !== false;
@@ -3260,6 +3264,7 @@ function openSettings() {
       smartMailboxes: f('smartMailboxes').checked,
       mdnPolicy: f('mdnPolicy').value,
       composeFormat: f('composeFormat').value,
+      undoSend: Number(f('undoSend').value) || 0,
       collectRecipients: f('collectRecipients').checked,
       contactsSync: { accountId: f('contactsSync').value },
       showTray: f('showTray').checked,
@@ -3464,7 +3469,8 @@ async function init() {
     if (!offline && was && !state.offline.size) refreshAll();
   });
   api.onScheduled((ev) => {
-    if (ev.type === 'sent') toast(t('scheduledSent', { subject: ev.subject || t('noSubject') }));
+    if (ev.type === 'sent' && ev.undo) { undoSendDone(ev.id); toast(t('messageSent')); } else if (ev.type === 'sent') toast(t('scheduledSent', { subject: ev.subject || t('noSubject') }));
+    if (ev.type === 'error') undoSendDone(ev.id);
     if (ev.type === 'returned') api.notify('MailSpace', t('snoozeReturned', { subject: ev.subject || t('noSubject') }));
     if (ev.type === 'error') toast(`${ev.subject}: ${ev.error}`, true);
     loadScheduled();

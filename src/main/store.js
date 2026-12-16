@@ -72,6 +72,9 @@ const DEFAULTS = {
     // off on its own, in the settings or with "Don't ask again" in the
     // warning itself.
     confirmTrash: true,
+    // "Undo send" (3.1.3): seconds a sent message is held back so it can be
+    // taken back; 0 = off (the default: messages go out at once).
+    undoSend: 0,
     confirmDelete: true,
     // Newsletter note above messages with List-Unsubscribe (3.1.2): shown at
     // all, and the newsletters/lists it is hidden for for good (keys from
@@ -238,6 +241,7 @@ function cleanSettings(settings) {
   if (!READING_PANES.includes(settings.readingPane)) settings.readingPane = 'right';
   // Warnings and notes are on unless switched off explicitly.
   for (const k of ['confirmTrash', 'confirmDelete', 'newsletterNote']) settings[k] = settings[k] !== false;
+  settings.undoSend = UNDO_SEND_SECONDS.includes(Number(settings.undoSend)) ? Number(settings.undoSend) : 0;
   settings.hiddenLists = cleanKeys(settings.hiddenLists, 300);
   settings.remoteSenders = cleanKeys(settings.remoteSenders, 320).filter((a) => /^[^@\s]+@[^@\s]+$/.test(a));
   const interval = Number(settings.checkInterval);
@@ -487,6 +491,8 @@ function reorderAccounts(ids) {
 /** Text sizes and places of the reading pane (see the display settings). */
 const FONT_SIZES = ['small', 'normal', 'large', 'larger'];
 const READING_PANES = ['right', 'bottom', 'off'];
+/** Choices for "Undo send" in seconds (0 = off). */
+const UNDO_SEND_SECONDS = [0, 5, 10, 20, 30];
 
 /** Remove an account and its cached data. */
 function deleteAccount(id) {

@@ -40,6 +40,77 @@ function askText(title, value = '', okLabel = t('ok')) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Undo send                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Messages held back for "Undo send": job id → { bar, timer }. Each one has
+ * a bar at the bottom of the window with a countdown and an "Undo" button.
+ * The bar goes away when the time is up or the main process reports the
+ * message as sent (undoSendDone, from the scheduler event in app.js).
+ */
+const heldMessages = new Map();
+
+function showUndoSend(jobId, seconds, subject) {
+  let stack = document.getElementById('undo-send-stack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'undo-send-stack';
+    document.body.appendChild(stack);
+  }
+  const bar = document.createElement('div');
+  bar.className = 'undo-send';
+  bar.setAttribute('role', 'status');
+  bar.innerHTML = `${icon('sent')}<span class="undo-send-text"></span>
+    <button type="button" class="undo-send-btn">${esc(t('undoSend'))}</button>`;
+  stack.appendChild(bar);
+  const end = Date.now() + seconds * 1000;
+  const text = bar.querySelector('.undo-send-text');
+  const tick = () => {
+    const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+    text.textContent = t('sendingIn', { subject: subject || t('noSubject'), n: left });
+    // Kept a moment longer than the wait: the scheduler event closes it.
+    if (Date.now() > end + 4000) undoSendDone(jobId);
+  };
+  tick();
+  const timer = setInterval(tick, 250);
+  heldMessages.set(jobId, { bar, timer });
+  bar.querySelector('.undo-send-btn').onclick = () => undoSend(jobId);
+}
+
+/** Remove the bar of a held message (sent, failed or taken back). */
+function undoSendDone(jobId) {
+  const held = heldMessages.get(jobId);
+  if (!held) return;
+  clearInterval(held.timer);
+  held.bar.remove();
+  heldMessages.delete(jobId);
+}
+
+/** "Undo": take the message back and open it in the composer again. */
+async function undoSend(jobId) {
+  // Only one composer at a time, and #modal is shared with other dialogs.
+  if ($('#modal').open) { toast(t('undoSendBusy'), true); return; }
+  const back = await guard(() => api.takeBackSend(jobId));
+  if (back === undefined) return; // error reported by guard
+  undoSendDone(jobId);
+  if (!back) { toast(t('undoSendTooLate'), true); return; }
+  const m = back.mail;
+  const draft = {
+    ...m,
+    accountId: back.accountId,
+    // The automatic draft (if there was one) is still in the drafts folder:
+    // editing continues there.
+    draftRef: m.draft ? { folder: m.draft.folder, uid: m.draft.uid } : undefined,
+    // Without an HTML part it was written as plain text.
+    plain: !m.html
+  };
+  delete draft.draft;
+  openCompose(draft);
+  toast(t('sendUndone'));
+}
+
+/* ------------------------------------------------------------------ */
 /* Forgotten attachment                                                */
 /* ------------------------------------------------------------------ */
 
@@ -60,7 +131,10 @@ const ATTACHMENT_WORDS = new RegExp('(?<!\\p{L})(' + [
   'anexo', 'anexa', 'em anexo',                        // pt
   'bifoga',                                            // sv (bifogad, bifogat, bifogar)
   'adjunt',                                            // es (adjunto, adjunta)
-  'atodiad', 'ynghlwm'                                 // cy
+  'atodiad', 'ynghlwm',                                // cy
+  'załącz', 'zalacz', 'w załączeniu',                   // pl (załącznik, załączam)
+  'přílo', 'přikládám', 'přiložen', 'v příloze',        // cs (příloha, přílohu)
+  'prílo', 'prikladám', 'priložen', 'v prílohe'         // sk (príloha, prílohu)
 ].join('|') + ')', 'iu');
 
 /**
@@ -981,11 +1055,18 @@ function openCompose(draft = {}) {
       if (saved.accountId === acc) message.draft = { folder: saved.folder, uid: saved.uid };
       else await api.deleteDraft(saved.accountId, saved).catch(() => {});
     }
-    const ok = await guard(() => api.send(acc, message).then(() => true));
+    // "Undo send" (settings, off by default): the message is held back for
+    // a few seconds in the main process and can be taken back meanwhile.
+    const hold = Number(state.settings.undoSend) || 0;
+    let jobId = null;
+    const ok = hold > 0
+      ? await guard(() => api.scheduleSend(acc, message, Date.now() + hold * 1000, { undo: true }).then((id) => { jobId = id; return true; }))
+      : await guard(() => api.send(acc, message).then(() => true));
     if (ok) {
       saved = null;
       dlg.close();
-      toast(t('messageSent'));
+      if (jobId) showUndoSend(jobId, hold, message.subject);
+      else toast(t('messageSent'));
       refreshCurrentDraftsView();
     } else {
       autosave = true;

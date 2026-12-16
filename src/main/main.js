@@ -645,7 +645,9 @@ function registerIpc() {
   }, true);
 
   // Send later / snooze
-  handle('schedule:send', (id, message, at) => scheduler.scheduleSend(id, message, at));
+  // `opts.undo`: held back for "Undo send" (takeBack() returns it).
+  handle('schedule:send', (id, message, at, opts) => scheduler.scheduleSend(id, message, at, { undo: !!opts?.undo }));
+  handle('schedule:takeBack', (jobId) => scheduler.takeBack(jobId));
   handle('schedule:snooze', (id, folder, uid, at, info) => scheduler.snooze(id, folder, uid, at, info));
   handle('schedule:list', () => scheduler.list());
   handle('schedule:cancel', (jobId) => scheduler.cancel(jobId));
@@ -979,7 +981,17 @@ if (!app.requestSingleInstanceLock()) {
     if (url) openMailto(url);
     else tray.showWindow();
   });
-  app.on('before-quit', () => { app.isQuitting = true; });
+  // Messages held back for "Undo send" are sent before MailSpace ends (at
+  // most 20 seconds; whatever is left is sent at the next start).
+  let heldFlushed = false;
+  app.on('before-quit', (e) => {
+    app.isQuitting = true;
+    if (heldFlushed || !scheduler.hasHeld()) return;
+    e.preventDefault();
+    heldFlushed = true;
+    Promise.race([scheduler.sendHeldNow().catch(() => {}), new Promise((r) => setTimeout(r, 20000))])
+      .finally(() => app.quit());
+  });
   app.whenReady().then(() => {
     const settings = store.getSettings();
     nativeTheme.themeSource = settings.theme;
@@ -1028,6 +1040,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('will-quit', () => {
+    scheduler.stop();
     watcher.stopAll();
     // End the background processes (accounts, cache, search, import/export).
     host.stopAll();

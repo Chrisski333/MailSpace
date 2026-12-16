@@ -90,7 +90,7 @@ test('the texts of 3.0.2 exist in every language', () => {
   const keys = ['insertImage', 'insertTable', 'tableRows', 'tableColumns', 'tableRowAdd', 'tableColAdd', 'tableRowRemove',
     'tableColRemove', 'tableRemove', 'imageSize', 'imageRemove', 'imageResize', 'imageTooLarge', 'plainText', 'plainTextHint',
     'plainTextLoses', 'spellLanguage', 'spellSystem', 'composeFormat', 'formatHtml', 'formatText', 'moveDown', 'insert'];
-  assert.strictEqual(Object.keys(i18n.STRINGS).length, 12);
+  assert.strictEqual(Object.keys(i18n.STRINGS).length, 15);
   for (const [lang, texts] of Object.entries(i18n.STRINGS)) {
     for (const k of keys) assert.ok(typeof texts[k] === 'string' && texts[k], `${lang}.${k}`);
   }
