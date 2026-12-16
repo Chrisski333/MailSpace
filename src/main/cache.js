@@ -420,13 +420,41 @@ function smartList(accounts, kind, { since = '', limit = 500, tag = null } = {})
   return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
 }
 
+/**
+ * All cached messages from or to some addresses (history of a contact),
+ * newest first, over several accounts and all their folders except the
+ * ones left out (trash, junk).
+ * @param {Array<{id:string, exclude?:string[]}>} accounts
+ * @param {string[]} addresses the contact's addresses (case is ignored)
+ * @param {{limit?: number}} [opts]
+ * @returns {Array<object>} summaries with accountId and folder
+ */
+function contactHistory(accounts, addresses, { limit = 500 } = {}) {
+  const wanted = [...new Set((addresses || []).map((a) => String(a || '').trim().toLowerCase()).filter((a) => a.includes('@')))].slice(0, 50);
+  if (!accounts.length || !wanted.length) return [];
+  const parts = [];
+  const params = [];
+  for (const a of accounts) {
+    const ex = (a.exclude || []).filter((f) => typeof f === 'string');
+    parts.push(`(account = ?${ex.length ? ` AND folder NOT IN (${ex.map(() => '?').join(',')})` : ''})`);
+    params.push(a.id, ...ex);
+  }
+  const list = wanted.map(() => '?').join(',');
+  const rows = database().prepare(`SELECT account, folder, summary FROM messages
+    WHERE (${parts.join(' OR ')})
+      AND (lower(json_extract(summary, '$.from.address')) IN (${list})
+        OR EXISTS (SELECT 1 FROM json_each(summary, '$.to') WHERE lower(json_extract(json_each.value, '$.address')) IN (${list})))
+    ORDER BY date DESC LIMIT ?`).all(...params, ...wanted, ...wanted, Math.max(1, Math.min(2000, Number(limit) || 500)));
+  return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
+}
+
 /** Directory of the database. */
 function directory() {
   return dbDir || defaultDir();
 }
 
 module.exports = {
-  directory, loadSqlite, searchIn, smartList,
+  directory, loadSqlite, searchIn, smartList, contactHistory,
   setDirectory, close, saveFolders, getFolders, saveList, getList, hasList, getRaw, missingRaw, saveRaw,
   setFlags, setTags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW
 };

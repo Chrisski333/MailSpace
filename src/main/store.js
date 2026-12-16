@@ -61,6 +61,12 @@ const DEFAULTS = {
     // 'saved:<id>'). Unknown entries are placed by default rules.
     sidebarOrder: [],
     mailboxOrder: [],
+    // Order of the folders inside each account: { accountId: [path, ...] }.
+    folderOrder: {},
+    // Display (3.1.1): text size, compact message list, reading pane place.
+    fontSize: 'normal',
+    compactList: false,
+    readingPane: 'right',
     // Order of the message list: field 'date'|'from'|'subject'|'size',
     // direction 'desc'|'asc', and headings between groups (Today, ...).
     listSort: { field: 'date', dir: 'desc', groups: false },
@@ -194,6 +200,14 @@ function cleanSettings(settings) {
   for (const k of ['sidebarOrder', 'mailboxOrder']) {
     settings[k] = (Array.isArray(settings[k]) ? settings[k] : []).filter((x) => typeof x === 'string' && x.length <= 200).slice(0, 500);
   }
+  const folderOrder = settings.folderOrder && typeof settings.folderOrder === 'object' && !Array.isArray(settings.folderOrder) ? settings.folderOrder : {};
+  settings.folderOrder = Object.fromEntries(Object.entries(folderOrder)
+    .filter(([id, list]) => validId(id) && Array.isArray(list))
+    .slice(0, 100)
+    .map(([id, list]) => [id, list.filter((x) => typeof x === 'string' && x.length <= 1000).slice(0, 2000)]));
+  if (!FONT_SIZES.includes(settings.fontSize)) settings.fontSize = 'normal';
+  settings.compactList = settings.compactList === true;
+  if (!READING_PANES.includes(settings.readingPane)) settings.readingPane = 'right';
   const interval = Number(settings.checkInterval);
   settings.checkInterval = Number.isFinite(interval) && interval >= 1 ? interval : DEFAULTS.settings.checkInterval;
   if (typeof settings.language !== 'string') settings.language = 'auto';
@@ -438,6 +452,10 @@ function reorderAccounts(ids) {
   save();
 }
 
+/** Text sizes and places of the reading pane (see the display settings). */
+const FONT_SIZES = ['small', 'normal', 'large', 'larger'];
+const READING_PANES = ['right', 'bottom', 'off'];
+
 /** Remove an account and its cached data. */
 function deleteAccount(id) {
   const data = load();
@@ -447,6 +465,7 @@ function deleteAccount(id) {
   delete data.mdnDone[id];
   data.settings.collapsed = (data.settings.collapsed || []).filter((k) => !k.startsWith(`a:${id}`) && !k.startsWith(`f:${id}:`));
   data.settings.sidebarOrder = (data.settings.sidebarOrder || []).filter((k) => k !== `a:${id}`);
+  if (data.settings.folderOrder) delete data.settings.folderOrder[id];
   save();
 }
 

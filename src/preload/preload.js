@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('mailspace', {
   folders: (id) => call('mail:folders', id),
   list: (id, folder, page, query) => call('mail:list', id, folder, page, query),
   get: (id, folder, uid, opts) => call('mail:get', id, folder, uid, opts),
+  contactHistory: (accountIds, addresses) => call('mail:contactHistory', accountIds, addresses),
   setFlags: (id, folder, uid, flags) => call('mail:flags', id, folder, uid, flags),
   setTags: (id, folder, uid, add, remove) => call('mail:tags', id, folder, uid, add, remove),
   move: (id, folder, uid, target) => call('mail:move', id, folder, uid, target),

@@ -448,3 +448,44 @@ dialog.wide { width: min(1000px, 96vw); }
 .filelink-settings label.inline input { width: 70px; }
 #picker .filelink-form { min-width: 420px; }
 .filelink-settings .fl-row .spacer { flex: 1; }
+
+/* --- Display (3.1.1) -------------------------------------------------------
+   Text size: the panes are zoomed as a whole (text, icons and spacing grow
+   together, the grid keeps its place in the window). */
+body.fs-small #sidebar, body.fs-small #list-pane, body.fs-small #reader { zoom: .9; }
+body.fs-large #sidebar, body.fs-large #list-pane, body.fs-large #reader { zoom: 1.12; }
+body.fs-larger #sidebar, body.fs-larger #list-pane, body.fs-larger #reader { zoom: 1.25; }
+
+
+/* Reading pane below the list: the list on top, the message below it. */
+body.pane-bottom #app { grid-template-columns: 264px 1fr; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-areas: "side list" "side reader"; }
+body.pane-bottom #sidebar { grid-area: side; }
+body.pane-bottom #list-pane { grid-area: list; border-right: none; border-bottom: 1px solid var(--border); }
+body.pane-bottom #reader { grid-area: reader; }
+/* No reading pane: the list uses the whole width; messages open in their
+   own window (double-click or Enter). */
+body.pane-off #app { grid-template-columns: 264px 1fr; }
+body.pane-off #reader { display: none; }
+body.pane-off #list-pane { border-right: none; }
+
+/* Compact list: one line per message (sender, subject, marks, date). */
+#message-list li.compact { padding-top: 4px; padding-bottom: 4px; }
+#message-list li.compact.unread::before { top: 10px; }
+#message-list .row1.one-line { justify-content: flex-start; align-items: center; gap: 10px; }
+#message-list .row1.one-line .sender { flex: 0 0 min(34%, 220px); }
+#message-list .row1.one-line .subject { flex: 1; min-width: 0; }
+#message-list li.compact .account-tag { margin-top: 0; }
+/* With the list as wide as the window, the date column can be wider. */
+body.pane-bottom #message-list .row1.one-line .date, body.pane-off #message-list .row1.one-line .date { min-width: 110px; text-align: right; }
+
+/* History of a contact in the address book (3.1.1) */
+.ab-history { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 6px; }
+.ab-history h4 { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.ab-history h4 .icon { width: 16px; height: 16px; }
+.ab-history-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ab-history-list li { display: grid; grid-template-columns: 18px 1fr auto; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.ab-history-list li:hover { background: var(--sel); }
+.ab-history-list li .icon { width: 15px; height: 15px; color: var(--muted); }
+.ab-h-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-h-meta { font-size: 12px; white-space: nowrap; }

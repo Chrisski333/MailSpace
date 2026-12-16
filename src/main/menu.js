@@ -15,9 +15,14 @@
  * @param {boolean} isMac macOS has the application menu and other window commands
  * @param {object} actions click handlers: send(cmd) and edit(cmd) return
  *        handlers that pass a command to the window; quit, checkUpdates and
- *        newWindow (opens another main window) act in the main process
+ *        newWindow (opens another main window) act in the main process;
+ *        settings: the current settings (display choices are checked)
  */
-function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = () => {} }) {
+function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = () => {}, settings = {} }) {
+  // Display choices are shown with their current state (the menu is
+  // rebuilt whenever the settings are saved).
+  const pane = settings.readingPane || 'right';
+  const font = settings.fontSize || 'normal';
   return [
     ...(isMac ? [{ label: 'MailSpace', submenu: [
       { role: 'about', label: t('menuAbout') },
@@ -93,6 +98,19 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
     { label: t('menuView'), submenu: [
       { label: t('conversationView'), click: send('toggleThreads') },
       { label: t('folderAttachments'), click: send('folderAttachments') },
+      { type: 'separator' },
+      { label: t('readingPane'), submenu: [
+        { label: t('readingPane_right'), type: 'radio', checked: pane === 'right', click: send('paneRight') },
+        { label: t('readingPane_bottom'), type: 'radio', checked: pane === 'bottom', click: send('paneBottom') },
+        { label: t('readingPane_off'), type: 'radio', checked: pane === 'off', click: send('paneOff') }
+      ] },
+      { label: t('compactList'), type: 'checkbox', checked: !!settings.compactList, click: send('toggleCompact') },
+      { label: t('fontSize'), submenu: [
+        { label: t('fontSize_small'), type: 'radio', checked: font === 'small', click: send('fontSmall') },
+        { label: t('fontSize_normal'), type: 'radio', checked: font === 'normal', click: send('fontNormal') },
+        { label: t('fontSize_large'), type: 'radio', checked: font === 'large', click: send('fontLarge') },
+        { label: t('fontSize_larger'), type: 'radio', checked: font === 'larger', click: send('fontLarger') }
+      ] },
       { type: 'separator' },
       { role: 'reload', label: t('menuReload') },
       { role: 'toggleDevTools', label: t('menuDevTools') },

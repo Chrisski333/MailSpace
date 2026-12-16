@@ -1029,6 +1029,63 @@ async function smartList(accountIds, kind, since = '', tag = null) {
 }
 
 /* ------------------------------------------------------------------ */
+/* History of a contact                                                */
+/* ------------------------------------------------------------------ */
+
+/** Folders the history leaves out (deleted and junk messages). */
+const HISTORY_SKIP = new Set(['trash', 'junk']);
+
+/**
+ * All messages from and to a person over all accounts, from the local
+ * cache (and the local store of POP3 accounts), newest first. A message
+ * kept in two folders (Gmail labels, "All Mail") is listed once.
+ * @param {string[]} accountIds
+ * @param {string[]} addresses the contact's e-mail addresses
+ * @returns {Promise<{messages: object[], last: string, received: number, sent: number, total: number}>}
+ *          messages carry `incoming` (true: from the person); `last` is
+ *          the date of the newest message; counts are over all found
+ */
+async function contactHistory(accountIds, addresses) {
+  const wanted = new Set((addresses || []).map((a) => String(a || '').trim().toLowerCase()).filter((a) => a.includes('@')));
+  const empty = { messages: [], last: '', received: 0, sent: 0, total: 0 };
+  if (!wanted.size) return empty;
+  const found = [];
+  const cachedAccounts = [];
+  for (const id of accountIds || []) {
+    let account;
+    try { account = store.getAccount(id); } catch { continue; }
+    const folders = knownFolders.get(id)?.folders || await cached('getFolders', [id], []) || [];
+    const exclude = folders.filter((f) => HISTORY_SKIP.has(f.role)).map((f) => f.path);
+    if (backendName(account) === 'pop3') {
+      const backend = backendFor(account);
+      for (const f of await backend.listFolders(account).catch(() => [])) {
+        if (HISTORY_SKIP.has(f.role)) continue;
+        const { messages } = await backend.listMessages(account, f.path, 0, '', { pageSize: 'all' }).catch(() => ({ messages: [] }));
+        for (const m of messages) {
+          const people = [m.from?.address, ...(m.to || []).map((x) => x.address)].map((x) => String(x || '').toLowerCase());
+          if (people.some((x) => wanted.has(x))) found.push({ ...m, accountId: id, folder: f.path });
+        }
+      }
+    } else if (cacheOn(account)) {
+      cachedAccounts.push({ id, exclude });
+    }
+  }
+  if (cachedAccounts.length) found.push(...await cached('contactHistory', [cachedAccounts, [...wanted], { limit: 1000 }], []));
+  // Newest first; the same message in several folders only once.
+  found.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const seen = new Set();
+  const messages = [];
+  for (const m of found) {
+    const key = m.messageId ? `${m.accountId}|${m.messageId}` : `${m.accountId}|${m.folder}|${JSON.stringify(m.uid)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    messages.push({ ...m, incoming: wanted.has(String(m.from?.address || '').toLowerCase()) });
+  }
+  const received = messages.filter((m) => m.incoming).length;
+  return { messages: messages.slice(0, 300), last: messages[0]?.date || '', received, sent: messages.length - received, total: messages.length };
+}
+
+/* ------------------------------------------------------------------ */
 /* Cleaning up and storage space                                       */
 /* ------------------------------------------------------------------ */
 
@@ -1267,5 +1324,5 @@ for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 module.exports = {
   ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
-  thunderbirdProfiles, thunderbirdAccounts, smartList, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages, freeName
+  thunderbirdProfiles, thunderbirdAccounts, smartList, contactHistory, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages, freeName
 };

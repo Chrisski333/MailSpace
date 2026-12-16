@@ -75,8 +75,15 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Freely arranged sidebar**: the sections "Mailboxes" and "Tags" and every account can be dragged
   by their header to any place in the sidebar ("Move up"/"Move down" in their context menu works
   too); the entries of "Mailboxes" (unified inbox, smart mailboxes, saved searches, scheduled
-  messages) and the single tags can be reordered the same way. Moving an account also changes the
-  order of the accounts in the unified inbox
+  messages), the single tags and the **folders inside each account** (special folders such as Inbox
+  or Trash as well as your own ones) can be reordered the same way. A subfolder moves among the
+  subfolders of its parent and always stays below it; a folder takes its subfolders along. Moving an
+  account also changes the order of the accounts in the unified inbox. Messages are still moved by
+  dropping them onto a folder
+- **Display** (View menu or Settings): **text size** (small, normal, large, very large; also used in
+  message windows), a **compact message list** with one line per message, and the **reading pane**
+  right of the list, below it, or switched off - then a click only selects a message (it stays
+  unread) and Enter or a double-click opens it in its own window
 - **Sorting and groups** (button above the message list): by date, sender (recipient in sent
   folders), subject or size, in both directions. "Show in groups" adds headings such as "Today",
   "Yesterday", "Last week", "Earlier this month", the months and years, the senders, subjects or size
@@ -134,7 +141,11 @@ inspired by Apple Mail and Mozilla Thunderbird.
   categories. Addresses are completed while typing in To/Cc/Bcc; a sender can be added from the
   message (context menu or menu Message), and recipients of sent messages can be collected
   automatically (Settings). Import and export as **vCard** (`.vcf`, versions 2.1/3.0/4.0) and **CSV**
-  (Outlook, Google and Thunderbird columns are recognised). See [Address book](#address-book)
+  (Outlook, Google and Thunderbird columns are recognised). Every contact shows its **history**: the
+  date of the last contact, how many messages were received from and sent to the person, and the
+  newest of them in all accounts (from the local cache, so it also works offline; trash and spam are
+  left out); a click opens a message, "Show in the message list" lists them all. See
+  [Address book](#address-book)
 - **Smart mailboxes**: Unread, Flagged, Today and With attachments over all accounts of the shown
   group (can be switched off in the settings); any search can be **saved** as its own mailbox
   (button next to the search field; rename or delete by right-click)

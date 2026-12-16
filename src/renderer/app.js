@@ -143,7 +143,35 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() +
 /* ------------------------------------------------------------------ */
 
 /** Activate the configured language and translate all static texts. */
+/* --- Display (3.1.1): text size, compact list, reading pane ---------- */
+
+const FONT_SIZES = ['small', 'normal', 'large', 'larger'];
+const READING_PANES = ['right', 'bottom', 'off'];
+
+/**
+ * Apply the display settings to the window: classes on <body> that the
+ * style sheet uses (text size as zoom of the three panes, one-line list
+ * rows, reading pane beside or below the list, or none).
+ */
+function applyDisplay() {
+  const s = state.settings;
+  const b = document.body;
+  FONT_SIZES.forEach((f) => b.classList.toggle(`fs-${f}`, (s.fontSize || 'normal') === f));
+  READING_PANES.forEach((p) => b.classList.toggle(`pane-${p}`, (s.readingPane || 'right') === p));
+  b.classList.toggle('compact-list', !!s.compactList);
+}
+
+/** Change display settings (menu View or the settings) and keep them. */
+async function setDisplay(change) {
+  const listChanged = 'compactList' in change && change.compactList !== !!state.settings.compactList;
+  Object.assign(state.settings, change);
+  applyDisplay();
+  if (listChanged) renderList();
+  state.settings = await guard(() => api.saveSettings(change)) || state.settings;
+}
+
 function applyLanguage() {
+  applyDisplay();
   const lang = window.I18N.resolveLanguage(state.settings.language, state.info.locale);
   t = window.I18N.translator(lang);
   document.documentElement.lang = lang;
@@ -180,12 +208,99 @@ const ROLE_ORDER = ['inbox', 'drafts', 'sent', 'snoozed', 'flagged', 'archive', 
  * parent; Graph and Gmail already deliver them in tree order).
  */
 function sortedFolders(accountId) {
+  return orderedFolderTree(accountId).map((x) => x.f);
+}
+
+/** The standard order (before the user's own order is applied). */
+function standardFolders(accountId) {
   const list = (state.folders[accountId] || []).map((f, i) => ({ f, i }));
   const special = list.filter((x) => x.f.role !== 'folder')
     .sort((a, b) => ROLE_ORDER.indexOf(a.f.role) - ROLE_ORDER.indexOf(b.f.role) || a.i - b.i);
   const own = list.filter((x) => x.f.role === 'folder')
     .sort((a, b) => (a.f.delimiter && b.f.delimiter ? a.f.path.localeCompare(b.f.path) : a.i - b.i));
   return [...special, ...own].map((x) => x.f);
+}
+
+/**
+ * Folders in the order the user chose by dragging (settings.folderOrder:
+ * { accountId: [path, ...] }), each with `parent` (path of the parent
+ * folder, '' at the top). Folders are only moved among their siblings:
+ * subfolders always stay below their parent. Folders the stored order
+ * does not know (new ones) keep their standard place after the known ones.
+ * @returns {Array<{f: object, parent: string}>} in display order
+ */
+function orderedFolderTree(accountId) {
+  const standard = standardFolders(accountId);
+  // Parents from the standard order: the nearest own folder above with
+  // one level less (special folders are always at the top level).
+  const stack = [];
+  const nodes = standard.map((f) => {
+    const depth = f.role === 'folder' ? f.depth || 0 : 0;
+    let parent = '';
+    if (f.role === 'folder') {
+      while (stack.length && stack[stack.length - 1].depth >= depth) stack.pop();
+      parent = stack.length ? stack[stack.length - 1].f.path : '';
+      stack.push({ f, depth });
+    }
+    return { f, parent, kids: [] };
+  });
+  const byPath = new Map(nodes.map((n) => [n.f.path, n]));
+  const top = [];
+  for (const n of nodes) (n.parent && byPath.has(n.parent) ? byPath.get(n.parent).kids : top).push(n);
+  const order = state.settings.folderOrder?.[accountId] || [];
+  const rank = (n, i) => { const at = order.indexOf(n.f.path); return at < 0 ? 100000 + i : at; };
+  const out = [];
+  const walk = (list) => {
+    list.map((n, i) => ({ n, r: rank(n, i) })).sort((a, b) => a.r - b.r).forEach(({ n }) => {
+      out.push({ f: n.f, parent: n.parent });
+      walk(n.kids);
+    });
+  };
+  walk(top);
+  return out;
+}
+
+/**
+ * Move a folder before or after a sibling and store the new order of the
+ * account (all paths in display order).
+ */
+async function moveFolder(accountId, movedPath, targetPath, after) {
+  const tree = orderedFolderTree(accountId);
+  const parentOf = new Map(tree.map((x) => [x.f.path, x.parent]));
+  if (parentOf.get(movedPath) !== parentOf.get(targetPath)) return;
+  // New order of the siblings, then the whole list again with it.
+  const siblings = tree.filter((x) => x.parent === parentOf.get(movedPath)).map((x) => x.f.path);
+  const placed = placeKey(siblings, movedPath, targetPath, after);
+  const folderOrder = { ...(state.settings.folderOrder || {}), [accountId]: siblingsFirst(tree, placed, parentOf.get(movedPath)) };
+  state.settings.folderOrder = folderOrder;
+  renderSidebar();
+  state.settings = await guard(() => api.saveSettings({ folderOrder })) || state.settings;
+}
+
+/** All paths of a tree in display order, with one sibling group reordered. */
+function siblingsFirst(tree, placedSiblings, parent) {
+  const kids = new Map();
+  for (const x of tree) {
+    if (!kids.has(x.parent)) kids.set(x.parent, []);
+    kids.get(x.parent).push(x.f.path);
+  }
+  kids.set(parent, placedSiblings);
+  const out = [];
+  const walk = (p) => (kids.get(p) || []).forEach((path) => { out.push(path); walk(path); });
+  walk('');
+  return out;
+}
+
+/** "Move up" / "Move down" for a folder (its context menu). */
+function folderMoveItems(accountId, path) {
+  const tree = orderedFolderTree(accountId);
+  const parent = tree.find((x) => x.f.path === path)?.parent ?? '';
+  const siblings = tree.filter((x) => x.parent === parent).map((x) => x.f.path);
+  const i = siblings.indexOf(path);
+  return [
+    { icon: 'arrowUp', label: t('moveUp'), disabled: i <= 0, action: () => moveFolder(accountId, path, siblings[i - 1], false) },
+    { icon: 'arrowDown', label: t('moveDown'), disabled: i < 0 || i >= siblings.length - 1, action: () => moveFolder(accountId, path, siblings[i + 1], true) }
+  ];
 }
 
 /**
@@ -361,7 +476,7 @@ async function toggleCollapsed(key) {
  * Subfolders follow their parent with a greater depth (sortedFolders()).
  */
 function folderTree(accountId) {
-  const list = sortedFolders(accountId).map((f) => ({ f, depth: f.role === 'folder' ? f.depth || 0 : 0 }));
+  const list = orderedFolderTree(accountId).map(({ f, parent }) => ({ f, parent, depth: f.role === 'folder' ? f.depth || 0 : 0 }));
   const keys = collapsedKeys();
   let hideBelow = Infinity;
   list.forEach((x, i) => {
@@ -789,6 +904,12 @@ function renderSidebar() {
       });
       item.addEventListener('contextmenu', (e) => folderMenu(e, acc, f));
       makeDropTarget(item, acc.id, f.path);
+      // Folders can be dragged among their siblings (same parent folder).
+      const kind = `folder:${acc.id}:${x.parent}`;
+      item.dataset.path = f.path;
+      item.classList.add('box-item');
+      dragSource(item, item, kind, f.path, folderName(f));
+      dropPlace(item, kind, f.path, (moved, target, after) => moveFolder(acc.id, moved, target, after));
       block.append(item);
     }
   }
@@ -815,6 +936,15 @@ const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); retur
 async function openSmart(kind) {
   const label = SMART_BOXES.find((b) => b[0] === kind)[2];
   state.current = { type: 'smart', kind, name: t(label), accountIds: accountsOf(activeGroup()).map((a) => a.id), role: '' };
+  await openCurrent();
+}
+
+/**
+ * Show the history of a contact in the message list: all cached messages
+ * from and to their addresses in all accounts (see mail.contactHistory).
+ */
+async function openContactHistory(name, addresses) {
+  state.current = { type: 'smart', kind: 'contact', addresses, name: t('historyWith', { name }), accountIds: state.accounts.map((a) => a.id), role: '' };
   await openCurrent();
 }
 
@@ -867,6 +997,7 @@ async function onStateChanged() {
   state.settings = await api.getSettings();
   state.settings.activeGroup = group;
   if (state.settings.language !== lang) applyLanguage();
+  applyDisplay();
   await loadSidebar();
   const cur = state.current;
   const gone = cur?.type === 'folder' && !(state.folders[cur.accountId] || []).some((f) => f.path === cur.folder);
@@ -941,7 +1072,8 @@ async function fetchPage(page) {
     // smartList returns a plain list, searchAll a page ({total, messages}).
     const tag = cur.kind === 'tag' ? allTags().find((x) => x.id === cur.tagId) : null;
     if (cur.kind === 'tag' && !tag) return { total: 0, messages: [] };
-    const found = cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday(), tag ? tagRef(tag) : undefined)
+    const found = cur.kind === 'contact' ? (await api.contactHistory(ids, cur.addresses)).messages || []
+      : cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday(), tag ? tagRef(tag) : undefined)
       : (await api.searchAll(ids, state.query ? `${cur.query} ${state.query}` : cur.query)).messages || [];
     const messages = state.query && cur.type === 'smart'
       ? found.filter((m) => `${m.subject} ${m.from?.name} ${m.from?.address}`.toLowerCase().includes(state.query.toLowerCase()))
@@ -1242,7 +1374,7 @@ function renderList() {
       }
     }
     const li = document.createElement('li');
-    li.className = (row.unread ? 'unread' : '') + (row.flagged ? ' flagged' : '');
+    li.className = (row.unread ? 'unread' : '') + (row.flagged ? ' flagged' : '') + (state.settings.compactList ? ' compact' : '');
     li.dataset.key = row.key;
     if (state.sel.has(row.key)) li.classList.add('selected');
     const who = showRecipient ? fmtAddrs(m.to)
@@ -1254,7 +1386,11 @@ function renderList() {
       (row.messages.some((x) => x.hasAttachments) ? `<span class="att-mark" title="${esc(t('hasAttachments'))}">${icon('attach')}</span>` : '') +
       (row.flagged ? icon('flag', 'flag-mark') : '') +
       tagDotsHtml(row.messages);
-    li.innerHTML = `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
+    li.innerHTML = state.settings.compactList
+      // Compact list: one line - sender, subject, marks, date.
+      ? `<div class="row1 one-line"><span class="sender">${esc(who)}</span>${count}<span class="subject">${esc(m.subject || t('noSubject'))}</span>${marks}<span class="date">${esc(fmtDate(m.date))}</span></div>
+      ${showAccount || showFolder ? `<div class="account-tag">${esc(locationOf(m, showFolder))}</div>` : ''}`
+      : `<div class="row1"><span class="sender">${esc(who)}</span>${count}<span class="date">${esc(fmtDate(m.date))}</span></div>
       <div class="row2"><span class="subject">${esc(m.subject || t('noSubject'))}</span>${marks}</div>
       ${showAccount || showFolder ? `<div class="account-tag">${esc(locationOf(m, showFolder))}</div>` : ''}`;
     // Account name in the account's colour (set through the DOM: the CSP
@@ -1579,6 +1715,9 @@ async function refreshCounts(list) {
 /** Number of the latest request to open a message (older answers are ignored). */
 let openTicket = 0;
 
+/** Is the reading pane switched off (View → Reading pane → Off)? */
+const paneOff = () => state.settings.readingPane === 'off';
+
 function openMessage(summary) {
   state.opening = loadAndShow(summary, ++openTicket);
   return state.opening;
@@ -1587,7 +1726,9 @@ function openMessage(summary) {
 async function loadAndShow(summary, ticket) {
   let msg;
   try {
-    msg = await api.get(summary.accountId, summary.folder, summary.uid);
+    // Without reading pane a message is only selected, not read: it stays
+    // unread until it is opened in its own window (Enter, double-click).
+    msg = await api.get(summary.accountId, summary.folder, summary.uid, paneOff() ? { markSeen: false } : undefined);
   } catch (err) {
     if (ticket !== openTicket) return;
     // The message no longer exists on the server (deleted or moved in
@@ -1605,7 +1746,7 @@ async function loadAndShow(summary, ticket) {
   // answer that arrives late must not replace what is shown now.
   if (ticket !== openTicket || !msg) return;
   if (wasRemoved(summary)) return;
-  if (!summary.seen) {
+  if (!summary.seen && !paneOff()) {
     summary.seen = true;
     // The unread badge is cosmetic: a problem there must never keep the
     // message from being shown.
@@ -1833,6 +1974,14 @@ async function messageAction(act) {
     case 'manageTags': return openTagsDialog();
     case 'saveSearch': return saveSearch();
     case 'folderAttachments': return openFolderAttachments();
+    case 'paneRight': return setDisplay({ readingPane: 'right' });
+    case 'paneBottom': return setDisplay({ readingPane: 'bottom' });
+    case 'paneOff': return setDisplay({ readingPane: 'off' });
+    case 'toggleCompact': return setDisplay({ compactList: !state.settings.compactList });
+    case 'fontSmall': return setDisplay({ fontSize: 'small' });
+    case 'fontNormal': return setDisplay({ fontSize: 'normal' });
+    case 'fontLarge': return setDisplay({ fontSize: 'large' });
+    case 'fontLarger': return setDisplay({ fontSize: 'larger' });
     case 'toggleThreads':
       state.settings = await guard(() => api.saveSettings({ conversationView: !threadsOn() })) || state.settings;
       toast(threadsOn() ? t('conversationOn') : t('conversationOff'));
@@ -2576,7 +2725,9 @@ function folderMenu(e, acc, f) {
       openFolderAttachments();
     } },
     { label: t('importMessages'), icon: 'import', action: () => importMessagesInto(acc.id, f.path) },
-    { label: t('exportFolder'), icon: 'export', action: () => exportFolder(acc.id, f.path, folderName(f)) }
+    { label: t('exportFolder'), icon: 'export', action: () => exportFolder(acc.id, f.path, folderName(f)) },
+    '-',
+    ...folderMoveItems(acc.id, f.path)
   ]);
 }
 
@@ -2843,6 +2994,11 @@ function openSettings() {
       <label class="field">${esc(t('appearance'))} <select name="theme">
         <option value="system">${esc(t('system'))}</option><option value="light">${esc(t('light'))}</option>
         <option value="dark">${esc(t('dark'))}</option></select></label>
+      <label class="field">${esc(t('fontSize'))} <select name="fontSize">
+        ${FONT_SIZES.map((v) => `<option value="${v}">${esc(t(`fontSize_${v}`))}</option>`).join('')}</select></label>
+      <label class="field">${esc(t('readingPane'))} <select name="readingPane">
+        ${READING_PANES.map((v) => `<option value="${v}">${esc(t(`readingPane_${v}`))}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" name="compactList"> ${esc(t('compactList'))}</label>
       <label class="field">${esc(t('checkEvery'))} <span><input name="checkInterval" type="number" min="1" style="width:80px"> ${esc(t('minutes'))}</span></label>
       <label class="check"><input type="checkbox" name="push"> ${esc(t('pushSetting'))}</label>
       <label class="check"><input type="checkbox" name="conversationView"> ${esc(t('conversationView'))}</label>
@@ -2889,6 +3045,9 @@ function openSettings() {
   const f = (n) => $(`[name="${n}"]`, dlg);
   f('language').value = s.language || 'auto';
   f('theme').value = s.theme;
+  f('fontSize').value = s.fontSize || 'normal';
+  f('readingPane').value = s.readingPane || 'right';
+  f('compactList').checked = !!s.compactList;
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
   f('trackingProtection').checked = s.trackingProtection !== false;
@@ -2936,6 +3095,9 @@ function openSettings() {
       filelinkThreshold: Math.min(1000, Math.max(1, Number(f('filelinkThreshold').value) || 10)),
       language: f('language').value,
       theme: f('theme').value,
+      fontSize: f('fontSize').value,
+      readingPane: f('readingPane').value,
+      compactList: f('compactList').checked,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
       trackingProtection: f('trackingProtection').checked,

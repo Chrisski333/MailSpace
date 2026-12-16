@@ -35,6 +35,7 @@ function create(ctx) {
     getRaw: (accountId, folder, uid) => safe(() => cache.getRaw(accountId, folder, uid)),
     missingRaw: (accountId, folder, uids) => safe(() => cache.missingRaw(accountId, folder, uids), []),
     smartList: (accounts, kind, opts) => safe(() => cache.smartList(accounts, kind, opts), []),
+    contactHistory: (accounts, addresses, opts) => safe(() => cache.contactHistory(accounts, addresses, opts), []),
 
     /** Parse a downloaded message and store it (with its text for the search). */
     async storeRaw(accountId, folder, uid, raw) {

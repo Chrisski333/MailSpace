@@ -23,6 +23,14 @@ const typeLabel = (type) => t({ home: 'typeHome', work: 'typeWork', mobile: 'typ
 /* The address book window                                             */
 /* ------------------------------------------------------------------ */
 
+/** "today", "yesterday", "5 days ago", ... in the window's language. */
+function relativeDays(date) {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000);
+  try {
+    return new Intl.RelativeTimeFormat(document.documentElement.lang || undefined, { numeric: 'auto' }).format(-days, 'day');
+  } catch { return ''; }
+}
+
 async function openAddressBook() {
   const dlg = $('#modal');
   if (dlg.open && dlg.dataset.kind === 'compose') { toast(t('composerOpen'), true); return; }
@@ -115,7 +123,9 @@ async function openAddressBook() {
         <button id="ab-write" ${c.emails.length ? '' : 'disabled'}>${icon('compose')}<span>${esc(t('newMessage'))}</span></button>
         <button id="ab-edit">${icon('edit')}<span>${esc(t('edit'))}</span></button>
         <button id="ab-del" class="danger">${icon('trash')}<span>${esc(t('delete'))}</span></button>
-      </div>`;
+      </div>
+      ${c.emails.length ? `<section class="ab-history"><h4>${icon('clock')}<span>${esc(t('contactHistory'))}</span></h4>
+        <p class="hint ab-history-info">${esc(t('loading'))}</p><ul class="ab-history-list"></ul></section>` : ''}`;
     if (c.notes) $('.ab-notes', box).textContent = c.notes;
     box.querySelectorAll('[data-mail]').forEach((a) => {
       a.onclick = (e) => { e.preventDefault(); dlg.close(); openCompose({ to: fmtAddr({ name: c.name, address: a.dataset.mail }) }); };
@@ -123,7 +133,53 @@ async function openAddressBook() {
     $('#ab-write', box).onclick = () => writeTo(c);
     $('#ab-edit', box).onclick = () => { editing = structuredClone(c); renderDetail(); };
     $('#ab-del', box).onclick = () => remove(c);
+    if (c.emails.length) showHistory(box, c);
     return undefined;
+  };
+
+  /**
+   * History of the contact (point 46): the newest messages from and to
+   * their addresses in all accounts, from the local cache, with the date
+   * of the last contact. A click opens the message; "Show all" lists
+   * them in the main window.
+   */
+  const showHistory = async (box, c) => {
+    const addresses = c.emails.map((e) => e.value).filter(Boolean);
+    const res = await api.contactHistory(state.accounts.map((a) => a.id), addresses).catch(() => null);
+    // Another contact may be shown by now.
+    if (selected !== c.uid || editing || !box.isConnected) return;
+    const info = $('.ab-history-info', box);
+    const ul = $('.ab-history-list', box);
+    if (!res?.total) { info.textContent = t('noHistory'); return; }
+    const lang = document.documentElement.lang;
+    const last = new Date(res.last);
+    info.textContent = t('historyInfo', {
+      date: last.toLocaleDateString(lang, { day: 'numeric', month: 'long', year: 'numeric' }),
+      ago: relativeDays(last), received: res.received, sent: res.sent
+    });
+    for (const m of res.messages.slice(0, 12)) {
+      const li = document.createElement('li');
+      li.title = t(m.incoming ? 'historyReceived' : 'historySent');
+      li.innerHTML = `${icon(m.incoming ? 'inbox' : 'sent')}<span class="ab-h-subject"></span><span class="ab-h-meta muted"></span>`;
+      $('.ab-h-subject', li).textContent = m.subject || t('noSubject');
+      const acc = accountById(m.accountId);
+      $('.ab-h-meta', li).textContent = `${new Date(m.date).toLocaleDateString(lang)}${state.accounts.length > 1 && acc ? ` · ${accountLabel(acc)}` : ''}`;
+      li.onclick = () => openMessageWindow(m);
+      ul.append(li);
+    }
+    if (res.total > 12) {
+      const more = document.createElement('button');
+      more.className = 'ab-more';
+      more.textContent = t('historyShowAll', { n: res.total });
+      more.onclick = () => { dlg.close(); openContactHistory(c.name || addresses[0], addresses); };
+      ul.after(more);
+    } else {
+      const all = document.createElement('button');
+      all.className = 'ab-more';
+      all.textContent = t('historyInList');
+      all.onclick = () => { dlg.close(); openContactHistory(c.name || addresses[0], addresses); };
+      ul.after(all);
+    }
   };
 
   /** Edit form; lists of addresses and phone numbers can grow. */

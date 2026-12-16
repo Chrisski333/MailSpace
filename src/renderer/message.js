@@ -151,6 +151,8 @@ async function init() {
   t = window.I18N.translator(lang);
   document.documentElement.lang = lang;
   document.body.classList.add(info.platform);
+  // The text size of the main window applies here as well (styles.css).
+  document.body.classList.add(`fs-${settings.fontSize || 'normal'}`);
   document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
   document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
   document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });

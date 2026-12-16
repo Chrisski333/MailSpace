@@ -499,6 +499,8 @@ function registerIpc() {
   handle('mail:receipt', (id, folder, uid, send, texts) => mail.answerReceipt(id, folder, uid, !!send, texts));
   // Smart mailboxes, rules, cleaning up, storage space.
   handle('mail:smart', (ids, kind, since, tag) => mail.smartList(ids, kind, since, tag));
+  // History of a contact: messages from and to their addresses (cache).
+  handle('mail:contactHistory', (ids, addresses) => mail.contactHistory(Array.isArray(ids) ? ids : [], Array.isArray(addresses) ? addresses : []));
   handle('rules:apply', (id) => mail.applyRules(id));
   handle('mail:cleanup', (id) => mail.cleanup(id));
   handle('mail:quota', (id) => mail.quota(id));
@@ -856,7 +858,8 @@ function buildMenu() {
     send, edit,
     quit: () => { app.isQuitting = true; app.quit(); },
     checkUpdates: () => updater.check(true),
-    newWindow: () => createWindow()
+    newWindow: () => createWindow(),
+    settings: store.getSettings()
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
