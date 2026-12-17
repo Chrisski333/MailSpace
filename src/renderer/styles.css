@@ -309,6 +309,18 @@ dialog.compose .modal-body { max-height: 78vh; }
 .vacation summary { cursor: pointer; font-size: 13px; }
 table.keys { border-collapse: collapse; width: 100%; }
 table.keys td { padding: 4px 8px; border-bottom: 1px solid var(--border); }
+/* Help → MailSpace Help: topics on the left, the chosen topic on the right */
+.help-body { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 18px; height: min(560px, 68vh); padding-top: 4px; }
+.help-nav { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.help-nav input { width: 100%; }
+.help-nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+.help-nav li button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; font: inherit; color: inherit; cursor: pointer; }
+.help-nav li button:hover { background: var(--hover); }
+.help-nav li button[aria-current="true"] { background: var(--sel); font-weight: 600; }
+.help-topic { overflow: auto; padding-right: 6px; line-height: 1.55; }
+.help-topic h2 { margin: 2px 0 10px; font-size: 18px; }
+.help-topic p { margin: 0 0 10px; }
+@media (max-width: 640px) { .help-body { grid-template-columns: 1fr; height: auto; } }
 kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 1px 6px; background: var(--bg-list); }
 
 /* 2.1.0: sender verification, tracking protection, print buttons */
@@ -744,6 +756,7 @@ body.resizing iframe { pointer-events: none; }
 .key-details { display: grid; gap: 6px; }
 .kd-row { display: grid; grid-template-columns: 130px 1fr; gap: 10px; font-size: 13px; }
 .kd-row .mono { word-break: break-all; }
+.kd-row .bad-text { color: var(--danger, #c0392b); font-weight: 600; }
 
 /* Keys of a contact in the address book */
 .ab-keys { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 6px; }

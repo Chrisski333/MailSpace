@@ -212,6 +212,10 @@ contextBridge.exposeInMainWorld('mailspace', {
   cryptoExportSecret: (id, passphrase) => call('crypto:exportSecret', id, passphrase),
   cryptoPeers: (emails) => call('crypto:peers', emails),
   cryptoImportPeers: () => call('crypto:importPeers'),
+  cryptoAuthorities: () => call('crypto:authorities'),
+  cryptoPickAuthority: () => call('crypto:pickAuthority'),
+  cryptoTrustAuthority: (token) => call('crypto:trustAuthority', token),
+  cryptoRemoveAuthority: (fingerprint) => call('crypto:removeAuthority', fingerprint),
   cryptoRemovePeer: (email, type) => call('crypto:removePeer', email, type),
   cryptoVerifyPeer: (email, type, verified) => call('crypto:verifyPeer', email, type, verified),
   /** What the message window can do for its recipients (looks up missing keys when `lookup`). */

@@ -66,6 +66,7 @@ function load() {
   if (!Array.isArray(data.own)) data.own = [];
   if (!data.peers || typeof data.peers !== 'object') data.peers = {};
   if (!data.accounts || typeof data.accounts !== 'object') data.accounts = {};
+  if (!Array.isArray(data.authorities)) data.authorities = [];
   return data;
 }
 
@@ -285,11 +286,48 @@ function setAccountPrefs(accountId, prefs) {
   return accountPrefs(accountId);
 }
 
+/* ------------------------------------------------------------------ */
+/* Certificate authorities the user trusts                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Root or intermediate certificates the user trusts for S/MIME in
+ * addition to those of the operating system - e.g. the authority of the
+ * own company on a computer where it is not installed system-wide.
+ * @returns {Array<{fingerprint, pem, label, expires, added}>}
+ */
+function authorities() {
+  return load().authorities.map((a) => ({ ...a }));
+}
+
+/** Trust an authority (same fingerprint: kept once). @returns {boolean} added */
+function addAuthority(entry) {
+  const fp = String(entry.fingerprint || '').toLowerCase();
+  if (!fp || !entry.pem) return false;
+  const d = load();
+  if (d.authorities.some((a) => a.fingerprint === fp)) return false;
+  d.authorities.push({
+    fingerprint: fp, pem: String(entry.pem), label: String(entry.label || '').slice(0, 500),
+    expires: entry.expires || null, added: new Date().toISOString()
+  });
+  save();
+  return true;
+}
+
+/** Stop trusting an authority. */
+function removeAuthority(fingerprint) {
+  const d = load();
+  const fp = String(fingerprint || '').toLowerCase();
+  const before = d.authorities.length;
+  d.authorities = d.authorities.filter((a) => a.fingerprint !== fp);
+  if (d.authorities.length !== before) save();
+}
+
 /** Forget the cached data (tests). */
 function reset() { data = null; }
 
 module.exports = {
   ownKeys, ownKey, ownSecret, addOwn, removeOwn, activeOwn,
   peer, listPeers, setPeer, removePeer, setVerified,
-  accountPrefs, setAccountPrefs, normEmail, onChange, reset
+  accountPrefs, setAccountPrefs, authorities, addAuthority, removeAuthority, normEmail, onChange, reset
 };

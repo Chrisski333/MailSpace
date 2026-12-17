@@ -1057,6 +1057,29 @@ function registerIpc() {
   }, true);
   handle('crypto:removePeer', (email, type) => require('./keystore').removePeer(email, type));
   handle('crypto:verifyPeer', (email, type, verified) => require('./keystore').setVerified(email, type, verified));
+  // Certificate authorities the user trusts in addition to the operating
+  // system's (e.g. a company's own). The window sees only descriptions;
+  // the certificates stay here until the user confirmed.
+  const pendingAuthorities = new Map();
+  handle('crypto:authorities', () => mailcrypt.authorities());
+  handle('crypto:pickAuthority', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(winOf(event), {
+      properties: ['openFile'],
+      filters: [{ name: 'X.509', extensions: ['pem', 'crt', 'cer', 'der'] }, { name: '*', extensions: ['*'] }]
+    });
+    if (canceled || !filePaths[0]) return null;
+    const list = mailcrypt.readAuthorities(fs.readFileSync(filePaths[0]));
+    const token = crypto.randomUUID();
+    pendingAuthorities.set(token, list);
+    return { token, authorities: list.map((a) => ({ ...a, pem: undefined })) };
+  }, true);
+  handle('crypto:trustAuthority', (token) => {
+    const list = pendingAuthorities.get(token);
+    pendingAuthorities.delete(token);
+    if (!list) throw Object.assign(new Error('No file chosen'), { code: 'NO_CA_FOUND' });
+    return mailcrypt.trustAuthorities(list);
+  });
+  handle('crypto:removeAuthority', (fingerprint) => mailcrypt.removeAuthority(fingerprint));
   handle('crypto:plan', (accountId, recipients, lookup) => mailcrypt.plan(accountId, recipients, { lookup: !!lookup }));
   // A public key attached to a message: take it over.
   handle('crypto:importAttachmentKey', async (accountId, folder, uid, index) => {

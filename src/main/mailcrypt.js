@@ -20,6 +20,7 @@ const store = require('./store');
 const keystore = require('./keystore');
 const pgp = require('./pgp');
 const smime = require('./smime');
+const certcheck = require('./certcheck');
 const mimecrypt = require('./mimecrypt');
 
 // Parsed keys are dropped when keys are added or removed.
@@ -102,6 +103,36 @@ function describePgp(results, from) {
  * Description of an S/MIME signature, and the signer's certificate is kept
  * (it is how S/MIME users exchange their keys).
  */
+/**
+ * Check an S/MIME signature completely: the signature itself (smime.js),
+ * then the signer's certificate (certcheck.js): chain up to a root of the
+ * operating system or one the user trusts, downloading missing
+ * intermediates, and revocation (OCSP / revocation list) when the
+ * "check certificates online" setting is on.
+ * @returns {Promise<object>} smime.verify's result, with revocation fields
+ */
+async function checkSmimeSignature(der, content) {
+  const extraRoots = keystore.authorities().map((a) => a.pem);
+  const res = smime.verify(der, content, { extraRoots });
+  res.revocation = 'off';
+  if (res.status !== 'good' || !res.certPem || res.reason === 'expired') return res;
+  const online = store.getSettings().certOnlineCheck !== false;
+  try {
+    const chk = await certcheck.check(res.certPem, res.pool || [], { extraRoots, online, revocation: online });
+    res.trusted = chk.trusted;
+    res.reason = chk.reason;
+    res.revocation = chk.revocation;
+    res.revokedAt = chk.revokedAt || null;
+    res.revokedReason = chk.revokedReason || '';
+    // A revoked certificate makes the signature worthless: whoever had the
+    // key may have signed it.
+    if (chk.reason === 'revoked') res.status = 'bad';
+  } catch {
+    // The offline result of smime.verify stays.
+  }
+  return res;
+}
+
 function describeSmime(res, from, date) {
   const f = String(from || '').toLowerCase();
   const signer = res.signer;
@@ -130,7 +161,10 @@ function describeSmime(res, from, date) {
     trusted: !!res.trusted,
     own: !!owner?.own,
     fromMatch: !!f && emails.includes(f),
-    signedAt: res.signedAt
+    signedAt: res.signedAt,
+    // 'good' | 'revoked' | 'unknown' | 'off' (not checked)
+    revocation: res.revocation || 'off',
+    revokedAt: res.revokedAt || null
   };
 }
 
@@ -157,7 +191,7 @@ async function unwrap(raw, info = {}) {
     },
     smimeDecrypt: async (der) => smime.decrypt(der, ownSmimeKeys()),
     smimeVerify: async (der, content) => {
-      const res = smime.verify(der, content);
+      const res = await checkSmimeSignature(der, content);
       return { description: describeSmime(res, from, info.date), content: res.content };
     }
   };
@@ -250,6 +284,11 @@ async function plan(accountId, recipients, opts = {}) {
   const settings = store.getSettings();
   const prefs = keystore.accountPrefs(accountId);
   const own = { pgp: !!keystore.activeOwn(accountId, 'pgp'), smime: !!keystore.activeOwn(accountId, 'smime') };
+  // S/MIME needs certificates that can receive (RSA or EC; Ed25519 only
+  // signs) - the own one too, for the copy in "Sent".
+  const ownSmime = keystore.activeOwn(accountId, 'smime');
+  const ownSmimeEncrypt = !!ownSmime && smime.canEncryptTo(ownSmime.publicKey);
+  const smimeOk = (k) => usable(k) && smime.canEncryptTo(k.publicKey);
   const list = [...new Set((recipients || []).map(keystore.normEmail).filter(Boolean))].slice(0, 200);
   if (opts.lookup && own.pgp && (settings.wkdLookup || settings.keyserverLookup)) {
     // Missing keys are looked up a few at a time.
@@ -271,7 +310,7 @@ async function plan(accountId, recipients, opts = {}) {
     return {
       email,
       pgp: usable(p.pgp) || self.some((k) => k.type === 'pgp'),
-      smime: usable(p.smime) || self.some((k) => k.type === 'smime'),
+      smime: smimeOk(p.smime) || self.some((k) => k.type === 'smime' && smime.canEncryptTo(k.publicKey)),
       verified: !!(p.pgp?.verified || p.smime?.verified),
       source: p.pgp?.source || p.smime?.source || ''
     };
@@ -280,7 +319,7 @@ async function plan(accountId, recipients, opts = {}) {
     own, prefs,
     recipients: rows,
     pgp: { canEncrypt: own.pgp && rows.length > 0 && rows.every((r) => r.pgp), missing: rows.filter((r) => !r.pgp).map((r) => r.email) },
-    smime: { canEncrypt: own.smime && rows.length > 0 && rows.every((r) => r.smime), missing: rows.filter((r) => !r.smime).map((r) => r.email) }
+    smime: { canEncrypt: ownSmimeEncrypt && rows.length > 0 && rows.every((r) => r.smime), missing: rows.filter((r) => !r.smime).map((r) => r.email) }
   };
   const order = prefs.method === 'smime' ? ['smime', 'pgp'] : ['pgp', 'smime'];
   result.encryptMethod = order.find((m) => result[m].canEncrypt) || null;
@@ -418,12 +457,9 @@ async function exportSecret(id, passphrase) {
   if (k.type === 'pgp') {
     return { name: `${base}-${k.fingerprint.slice(-8).toUpperCase()}-secret.asc`, data: await pgp.backup(keystore.ownSecret(id), passphrase) };
   }
-  // S/MIME: a .p12 file again (AES-256, as current programs expect).
-  const forge = require('node-forge');
-  const key = forge.pki.privateKeyFromPem(keystore.ownSecret(id));
-  const certs = [k.publicKey, ...(k.chain || [])].map((p) => forge.pki.certificateFromPem(p));
-  const p12 = forge.pkcs12.toPkcs12Asn1(key, certs, passphrase, { algorithm: 'aes256', friendlyName: base });
-  return { name: `${base}.p12`, data: Buffer.from(forge.asn1.toDer(p12).getBytes(), 'binary') };
+  // S/MIME: a .p12 file again (AES-256, as current programs expect), for
+  // RSA and elliptic-curve keys.
+  return { name: `${base}.p12`, data: smime.toP12(keystore.ownSecret(id), [k.publicKey, ...(k.chain || [])], passphrase, base) };
 }
 
 /**
@@ -462,6 +498,55 @@ async function importPeerData(buf) {
   return out;
 }
 
+/* ------------------------------------------------------------------ */
+/* Certificate authorities the user trusts (3.3.1)                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Authority certificates in a file (.pem/.crt/.cer/.der), for the dialog
+ * "Trust an authority". Only certificates of authorities (basic
+ * constraints "CA") count: a person's certificate is no authority.
+ * Never called for message attachments: trusting an authority is a
+ * decision the user makes with a file of their own.
+ * @returns {Array<{fingerprint, label, issuer, expires, selfSigned, pem}>}
+ */
+function readAuthorities(buf) {
+  let infos;
+  try { infos = smime.readCerts(buf); } catch { infos = []; }
+  const out = [];
+  for (const info of infos) {
+    const x = smime.x509(info.pem);
+    if (!x || !x.ca) continue;
+    let selfSigned = false;
+    try { selfSigned = x.checkIssued(x) && x.verify(x.publicKey); } catch { selfSigned = false; }
+    out.push({ fingerprint: info.fingerprint, label: info.label || info.subject, issuer: info.issuer, expires: info.expires, selfSigned, pem: info.pem });
+  }
+  if (!out.length) throw fail('The file contains no certificate of an authority.', 'NO_CA_FOUND');
+  return out;
+}
+
+/** The authorities the user trusts, for the dialog (without the certificates). */
+function authorities() {
+  return keystore.authorities().map((a) => {
+    const x = smime.x509(a.pem);
+    return { fingerprint: a.fingerprint, label: a.label, expires: a.expires, added: a.added, issuer: x ? smime.certInfo(x.raw).issuer : '' };
+  });
+}
+
+/** Trust the authorities read by readAuthorities. @returns {number} newly added */
+function trustAuthorities(list) {
+  let added = 0;
+  for (const a of list) if (keystore.addAuthority(a)) added++;
+  certcheck.clearCache();
+  return added;
+}
+
+/** Stop trusting an authority. */
+function removeAuthority(fingerprint) {
+  keystore.removeAuthority(fingerprint);
+  certcheck.clearCache();
+}
+
 /** Keys of other people for the dialog (without the key data). */
 function peers(emails = null) {
   const only = emails ? new Set(emails.map(keystore.normEmail)) : null;
@@ -477,6 +562,7 @@ function peers(emails = null) {
 module.exports = {
   unwrap, unwrapInline, learnAutocrypt, keysInAttachments, importPeerData,
   plan, protect, autocryptFor,
+  readAuthorities, authorities, trustAuthorities, removeAuthority,
   overview, generatePgp, importOwnPgp, importOwnSmime, exportPublic, exportSecret, importPeers, peers,
-  describePgp, describeSmime
+  describePgp, describeSmime, checkSmimeSignature
 };

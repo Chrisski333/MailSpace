@@ -102,7 +102,14 @@ function reloadCurrentMessage() {
 function showSignatureDetails(g, after) {
   const dlg = $('#picker');
   const row = (label, value, cls = '') => (value ? `<div class="kd-row"><span class="muted">${esc(label)}</span><span class="${cls}">${esc(value)}</span></div>` : '');
-  const status = g.status === 'good' ? t(g.verified ? 'sigStatusVerified' : 'sigStatusGood') : g.status === 'bad' ? t('secSignatureBad') : t('sigStatusUnknown');
+  const status = g.status === 'good' ? t(g.verified ? 'sigStatusVerified' : 'sigStatusGood')
+    : g.status === 'bad' ? t(g.reason === 'revoked' ? 'secCertRevokedTip' : 'secSignatureBad') : t('sigStatusUnknown');
+  // S/MIME: was the certificate checked against its authority's
+  // revocation information (OCSP / list)?
+  const revocationKeys = { good: 'revocationGood', revoked: 'revocationRevoked', unknown: 'revocationUnknown', off: 'revocationOff' };
+  const revocation = g.type === 'smime' && g.revocation && revocationKeys[g.revocation]
+    ? t(revocationKeys[g.revocation], { date: g.revokedAt ? new Date(g.revokedAt).toLocaleDateString(document.documentElement.lang || undefined) : '?' })
+    : '';
   // Only keys of others that were checked mathematically can be marked.
   const canMark = g.status === 'good' && !g.own && g.emails?.length && !(g.type === 'smime' && g.trusted);
   dlg.innerHTML = `<div class="modal-head">${icon('seal')} ${esc(t('signatureDetails'))}</div>
@@ -112,6 +119,7 @@ function showSignatureDetails(g, after) {
       ${row(t('sigSigner'), [g.label, ...(g.emails || [])].filter((v, i, a) => v && a.indexOf(v) === i).join(' · '))}
       ${row(t('sigFingerprint'), g.fingerprint ? MailRender.formatFingerprint(g.fingerprint) : (g.keyId ? String(g.keyId).toUpperCase() : ''), 'mono')}
       ${row(t('sigIssuer'), g.issuer || '')}
+      ${row(t('sigRevocation'), revocation, g.revocation === 'revoked' ? 'bad-text' : '')}
       ${row(t('sigTime'), g.signedAt ? new Date(g.signedAt).toLocaleString(document.documentElement.lang || undefined) : '')}
       ${g.status === 'unknown' ? `<p class="hint">${esc(t('secUnknownKeyTip'))}</p>` : ''}
       ${canMark ? `<label class="check"><input type="checkbox" id="kd-verified" ${g.verified ? 'checked' : ''}> ${esc(t(g.type === 'smime' ? 'sigMarkTrusted' : 'sigMarkVerified'))}</label>
@@ -173,6 +181,7 @@ async function openEncryptionDialog(accountId = null, opts = {}) {
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="own">${esc(t('ownKeys'))}</button>
       <button role="tab" data-tab="peers">${esc(t('peerKeys'))}</button>
+      <button role="tab" data-tab="cas">${esc(t('authorities'))}</button>
     </div>
     <div class="modal-body keys-body"></div>
     <div class="modal-foot"><span id="k-status" class="hint"></span><span class="spacer"></span><button id="k-close" class="primary">${esc(t('close'))}</button></div>`;
@@ -337,10 +346,48 @@ async function openEncryptionDialog(accountId = null, opts = {}) {
     render();
   };
 
+  /**
+   * Tab "Certificate authorities": authorities trusted in addition to
+   * those of the operating system (e.g. a company's own authority).
+   */
+  const showAuthorities = async () => {
+    const list = await guard(() => api.cryptoAuthorities()) || [];
+    if (tab !== 'cas') return;
+    body.innerHTML = `<div class="row"><span class="spacer"></span>
+        <button id="k-add-ca">${icon('import')}<span>${esc(t('addAuthority'))}</span></button></div>
+      <div class="att-scroll"><table class="att-table key-table"><thead><tr><th>${esc(t('authorityName'))}</th>
+        <th>${esc(t('sigFingerprint'))}</th><th>${esc(t('keyValidUntil'))}</th><th></th></tr></thead><tbody>
+        ${list.map((a) => `<tr data-fp="${esc(a.fingerprint)}"><td>${esc(a.label)}</td>
+          <td class="mono" title="${esc(MailRender.formatFingerprint(a.fingerprint))}">${esc(MailRender.formatFingerprint(a.fingerprint).slice(-19))}</td>
+          <td>${esc(keyDate(a.expires))}</td>
+          <td><button class="icon-btn danger" data-act="remove" title="${esc(t('delete'))}">${icon('trash')}</button></td></tr>`).join('')
+          || `<tr><td colspan="4" class="muted">${esc(t('noAuthorities'))}</td></tr>`}
+      </tbody></table></div>
+      <p class="hint">${esc(t('authoritiesHint'))}</p>`;
+    body.querySelectorAll('tbody tr[data-fp]').forEach((tr) => {
+      $('[data-act="remove"]', tr).onclick = () => guard(async () => {
+        if (!confirm(t('removeAuthorityConfirm', { name: $('td', tr).textContent }))) return;
+        await api.cryptoRemoveAuthority(tr.dataset.fp);
+        showAuthorities();
+      });
+    });
+    $('#k-add-ca', body).onclick = () => guard(async () => {
+      const res = await api.cryptoPickAuthority();
+      if (!res) return;
+      // Trusting an authority means trusting every certificate it makes:
+      // show exactly what would be trusted and ask.
+      const names = res.authorities.map((a) => `${a.label}\n${MailRender.formatFingerprint(a.fingerprint)}`).join('\n\n');
+      if (!confirm(t('trustAuthorityConfirm', { names }))) return;
+      const added = await api.cryptoTrustAuthority(res.token);
+      toast(t('authorityAdded', { count: added }));
+      showAuthorities();
+    });
+  };
+
   const show = () => {
     dlg.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === tab)));
     status('');
-    return tab === 'own' ? showOwn() : showPeers();
+    return tab === 'own' ? showOwn() : tab === 'cas' ? showAuthorities() : showPeers();
   };
   dlg.showModal();
   await show();

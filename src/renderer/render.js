@@ -420,6 +420,11 @@
           chip = { cls: 'ok', icon: 'seal', text: t('secSigned', { who }) };
           lines.push(t('secNotVerifiedTip'));
         }
+      } else if (g.status === 'bad' && g.reason === 'revoked') {
+        // The certificate was declared invalid by its authority (key
+        // stolen, ...): whoever has the key may have signed.
+        chip = { cls: 'bad', icon: 'warning', text: t('secSignedRevoked', { who }) };
+        lines.push(t('secCertRevokedTip'));
       } else if (g.status === 'bad') {
         chip = { cls: 'bad', icon: 'warning', text: t('secSignatureBad') };
       } else {

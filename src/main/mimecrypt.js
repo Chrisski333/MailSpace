@@ -211,7 +211,9 @@ async function protect(raw, o) {
   let typeLines = null;
   if (o.sign) {
     const der = o.lib.smime.sign(Buffer.from(entity, 'latin1'), o.smime.keyPem, o.smime.certPem, o.smime.chain || []);
-    typeLines = [`Content-Type: multipart/signed; protocol="application/pkcs7-signature";\r\n micalg=sha-256; boundary="${b}"`];
+    // micalg names the hash of the own key (SHA-256, larger for P-384 / P-521 / Ed25519).
+    const micalg = o.lib.smime.micalgFor ? o.lib.smime.micalgFor(o.smime.keyPem) : 'sha-256';
+    typeLines = [`Content-Type: multipart/signed; protocol="application/pkcs7-signature";\r\n micalg=${micalg}; boundary="${b}"`];
     const body = 'This is a cryptographically signed message in MIME format.\r\n\r\n'
       + `--${b}\r\n${entity}\r\n--${b}\r\nContent-Type: application/pkcs7-signature; name="smime.p7s"\r\n`
       + 'Content-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename="smime.p7s"\r\n'

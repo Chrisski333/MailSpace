@@ -52,6 +52,7 @@ const DEFAULTS = {
     // Encryption (keystore.js / mailcrypt.js):
     autocrypt: true,          // send the own OpenPGP key in the Autocrypt header, learn others'
     wkdLookup: true,          // look for keys at the recipient's own domain (Web Key Directory)
+    certOnlineCheck: true,    // S/MIME: fetch missing intermediates, ask OCSP / revocation lists
     keyserverLookup: false,   // ask keys.openpgp.org (it learns the address: off by default)
     protectSubject: false,    // encrypted messages: "..." as the visible subject
     // Local cache for a fast start, offline reading and full-text search
@@ -261,6 +262,7 @@ function cleanSettings(settings) {
   settings.phishingHint = settings.phishingHint !== false;
   settings.autocrypt = settings.autocrypt !== false;
   settings.wkdLookup = settings.wkdLookup !== false;
+  settings.certOnlineCheck = settings.certOnlineCheck !== false;
   settings.keyserverLookup = settings.keyserverLookup === true;
   settings.protectSubject = settings.protectSubject === true;
   {

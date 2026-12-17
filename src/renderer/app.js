@@ -2410,6 +2410,7 @@ async function messageAction(act) {
     case 'groups': return openGroupsDialog();
     case 'scheduled': return openScheduledDialog();
     case 'shortcuts': return openShortcuts();
+    case 'help': return openHelp();
     case 'importThunderbird': return importThunderbird();
     case 'importPst': return importPst();
     case 'encryption': return openEncryptionDialog();
@@ -3526,6 +3527,54 @@ function openShortcuts() {
   dlg.showModal();
 }
 
+/**
+ * Help → MailSpace Help: a description of the program and its functions
+ * (texts in shared/help.js, in the language of the user interface).
+ * Topics on the left, filterable with the search field; the chosen
+ * topic on the right.
+ */
+function openHelp() {
+  const lang = document.documentElement.lang || 'en';
+  const topics = MailHelp.topics(lang);
+  const dlg = $('#modal');
+  dlg.innerHTML = `<div class="modal-head">${icon('help')} ${esc(t('menuHelpContents'))}</div>
+    <div class="modal-body help-body">
+      <nav class="help-nav" aria-label="${esc(t('menuHelpContents'))}">
+        <input type="search" id="help-filter" placeholder="${esc(t('helpSearch'))}" aria-label="${esc(t('helpSearch'))}">
+        <ul id="help-list" role="list"></ul>
+      </nav>
+      <article id="help-topic" class="help-topic" tabindex="-1" aria-live="polite"></article>
+    </div>
+    <div class="modal-foot"><button id="help-keys">${esc(t('shortcuts'))}</button><span class="spacer"></span>
+      <button id="help-close" class="primary">${esc(t('close'))}</button></div>`;
+  let current = topics[0]?.id;
+  const show = (id) => {
+    const topic = topics.find((x) => x.id === id);
+    if (!topic) return;
+    current = id;
+    $('#help-topic', dlg).innerHTML = `<h2>${esc(topic.title)}</h2>${topic.text.split('\n').map((p) => `<p>${esc(p)}</p>`).join('')}`;
+    dlg.querySelectorAll('#help-list button').forEach((b) => b.setAttribute('aria-current', String(b.dataset.id === id)));
+  };
+  const list = () => {
+    const q = $('#help-filter', dlg).value.trim().toLowerCase();
+    const hits = topics.filter((x) => !q || `${x.title} ${x.text}`.toLowerCase().includes(q));
+    $('#help-list', dlg).innerHTML = hits.map((x) => `<li><button type="button" data-id="${esc(x.id)}">${esc(x.title)}</button></li>`).join('')
+      || `<li class="muted">${esc(t('noResults'))}</li>`;
+    dlg.querySelectorAll('#help-list button').forEach((b) => { b.onclick = () => show(b.dataset.id); });
+    if (hits.length && !hits.some((x) => x.id === current)) show(hits[0].id);
+    else show(current);
+  };
+  $('#help-filter', dlg).oninput = list;
+  $('#help-keys', dlg).onclick = () => { dlg.close(); openShortcuts(); };
+  $('#help-close', dlg).onclick = () => dlg.close();
+  // Wide dialog (like the address book); back to normal when closed.
+  dlg.classList.add('wide');
+  dlg.addEventListener('close', () => dlg.classList.remove('wide'), { once: true });
+  list();
+  dlg.showModal();
+  $('#help-filter', dlg).focus();
+}
+
 /** Thunderbird-like single-key shortcuts in the main window. */
 function onKey(e) {
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) || document.activeElement.isContentEditable;
@@ -3658,6 +3707,7 @@ function openSettings() {
       <fieldset><legend>${esc(t('encryption'))}</legend>
         <label class="check"><input type="checkbox" name="autocrypt"> ${esc(t('autocryptSetting'))}</label>
         <label class="check"><input type="checkbox" name="wkdLookup"> ${esc(t('wkdSetting'))}</label>
+        <label class="check"><input type="checkbox" name="certOnlineCheck"> ${esc(t('certOnlineSetting'))}</label>
         <label class="check"><input type="checkbox" name="keyserverLookup"> ${esc(t('keyserverSetting'))}</label>
         <label class="check"><input type="checkbox" name="protectSubject"> ${esc(t('protectSubjectSetting'))}</label>
         <div class="row"><button type="button" id="s-keys">${icon('key')}<span>${esc(t('encryptionKeys'))}…</span></button></div>
@@ -3744,6 +3794,7 @@ function openSettings() {
   f('phishingHint').checked = s.phishingHint !== false;
   f('autocrypt').checked = s.autocrypt !== false;
   f('wkdLookup').checked = s.wkdLookup !== false;
+  f('certOnlineCheck').checked = s.certOnlineCheck !== false;
   f('keyserverLookup').checked = s.keyserverLookup === true;
   f('protectSubject').checked = s.protectSubject === true;
   $('#s-keys').onclick = () => openEncryptionDialog();
@@ -3818,6 +3869,7 @@ function openSettings() {
       phishingHint: f('phishingHint').checked,
       autocrypt: f('autocrypt').checked,
       wkdLookup: f('wkdLookup').checked,
+      certOnlineCheck: f('certOnlineCheck').checked,
       keyserverLookup: f('keyserverLookup').checked,
       protectSubject: f('protectSubject').checked,
       offlineCache: f('offlineCache').checked,

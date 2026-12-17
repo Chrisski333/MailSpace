@@ -240,6 +240,28 @@ inspired by Apple Mail and Mozilla Thunderbird.
   (**Web Key Directory**), optionally from keys.openpgp.org, from key attachments ("Import key") or
   from a file. The address book shows the keys of a contact. Encrypted drafts stay encrypted on the
   server; optionally the subject of encrypted messages is hidden ("...")
+- **S/MIME with RSA and elliptic curves**: own certificates and those of recipients may use RSA or
+  the curves P-256, P-384 and P-521 (ECDH key agreement, RFC 5753); Ed25519 certificates can sign.
+  Messages are encrypted with AES-256-CBC (readable by every mail program); received messages
+  encrypted with **AES-GCM** (`AuthEnvelopedData`, RFC 5083/5084), AES-CBC or 3DES, with RSA
+  (PKCS #1 v1.5 or OAEP) or ECDH, are read. Backups of the own certificate (`.p12`) also work with
+  EC keys
+- **Certificate trust**: an S/MIME certificate is trusted when it leads to a certificate authority of
+  the **operating system** - including company authorities your administrator installed there
+  (Windows certificate store, macOS keychain, `/etc/ssl/certs` on Linux) - or to an authority you added
+  for MailSpace only (File → Encryption keys → **Certificate authorities**; only certificates of
+  authorities are accepted, and only after a confirmation that shows the fingerprint). With
+  "Check S/MIME certificates online" (Settings, on by default) MailSpace downloads missing
+  intermediate certificates (Authority Information Access) and asks the authority whether the
+  certificate was revoked: first by **OCSP**, otherwise with the **revocation list (CRL)**. Both
+  answers must be signed by the authority (or its OCSP responder) and are cached until they expire
+  (at most a day). A revoked certificate is shown in red ("Certificate of … revoked"); when the
+  authority cannot be reached, the details say "could not be checked" and the signature keeps its
+  other state. Note: an OCSP question tells the authority which certificate is being checked, and the
+  addresses come from the sender's certificate, so opening a signed message can cause a request to
+  them (like loading a picture); switch the option off to avoid any such request
+- **Help** (Help → MailSpace Help): a description of the program and its functions in all 15
+  languages, with a search field
 - **Sender verification**: the SPF/DKIM/DMARC result of your own provider (topmost
   `Authentication-Results` header) is shown next to the sender ("Sender verified (domain)" or
   "Sender could not be verified"); headers further down are ignored because anyone can write them
@@ -471,18 +493,17 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 ## Where is my data?
 
-All account data, settings, the storage services for large attachments, the address book (`contacts.json`), the encryption keys (`keys.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
+All account data, settings, the storage services for large attachments, the address book (`contacts.json`), the encryption keys and the certificate authorities you trust (`keys.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
 messages are stored in the per-user application data folder (e.g. `~/.config/MailSpace`,
 `%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory.
 
 ## Encryption: limits
 
-- Your own S/MIME certificate must use an RSA key; messages to recipients with elliptic-curve
-  certificates cannot be encrypted with S/MIME. S/MIME messages encrypted with AES-GCM
-  (`AuthEnvelopedData`) cannot be read yet.
-- Certificates are checked against the root certificates built into MailSpace (Mozilla's list); company
-  authorities installed in the operating system are not used, and revocation lists (CRL/OCSP) are not
-  checked. Such certificates appear as "not trusted" until you trust them for the sender.
+- MailSpace itself encrypts S/MIME messages with AES-256-CBC, not AES-GCM, because many mail programs
+  (e.g. older Outlook versions) cannot read GCM yet; GCM messages from others are read.
+- Revocation is checked for S/MIME certificates only (OpenPGP has no central revocation service;
+  revoked OpenPGP keys are recognised when the revocation is part of the key). Without a connection
+  the revocation state is "could not be checked".
 - Smartcards and security keys (YubiKey, OpenPGP card) are not supported; the secret keys are stored by
   MailSpace in `keys.json`, protected by the OS keychain.
 - Encrypted messages are not searchable by their content, and the key IDs of all recipients

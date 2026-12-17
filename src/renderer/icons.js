@@ -25,6 +25,8 @@
     refresh: ['M20 11a8 8 0 1 0-2.3 5.7', 'M20 5v6h-6'],
     // Cloud with an up arrow: send an attachment as a link
     cloud: ['M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.6 1.5A3.8 3.8 0 0 1 17.5 18', 'M12 20v-7', 'M9.5 15.5L12 13l2.5 2.5'],
+    // Question mark in a circle: help
+    help: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6', 'M12 17h.01'],
     // Plus sign: add
     add: ['M12 5v14', 'M5 12h14'],
     // Gear: settings

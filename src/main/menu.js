@@ -136,6 +136,8 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
         : [{ role: 'close', label: t('menuCloseWindow') }])
     ] },
     { label: t('menuHelp'), role: 'help', submenu: [
+      // Description of the program and its functions (shared/help.js).
+      { label: t('menuHelpContents'), click: send('help') },
       { label: t('shortcuts'), accelerator: 'F1', click: send('shortcuts') },
       { label: t('checkUpdates'), click: checkUpdates }
     ] }
