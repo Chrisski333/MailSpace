@@ -36,9 +36,17 @@ fileAssociations:
 win:
   target: [nsis, portable]
   icon: build/icon.png
+# File names without spaces. electron-builder's defaults ("MailSpace Setup
+# 3.3.1.exe") contain spaces; latest.yml names such a file with dashes
+# ("MailSpace-Setup-3.3.1.exe"), but GitHub (gh release upload) turns the
+# spaces into dots ("MailSpace.Setup.3.3.1.exe"), so the update function
+# could not find the installer. Names with dashes are the same everywhere.
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  artifactName: ${productName}-Setup-${version}.${ext}
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}
 
 # macOS: DMG + ZIP for Intel and Apple Silicon
 mac:

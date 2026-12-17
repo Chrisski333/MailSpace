@@ -1437,30 +1437,124 @@ async function ensureFolder(accountId, name) {
 /* Import and export                                                   */
 /* ------------------------------------------------------------------ */
 
+/** Set by cancelExport(): the running export stops after the current message. */
+let exportCancelled = false;
+
+/** Stop a running export after the current message; the unfinished file is removed. */
+function cancelExport() {
+  exportCancelled = true;
+  return true;
+}
+
 /**
- * Export a folder into an mbox file. The messages come from the account's
- * process (or the cache); the file is written by the import/export process.
+ * Copy every message of one folder into an open export.
+ * @param {object} ctx { impex, handle, pstFolder, done, progress, total }
+ */
+async function exportMessages(accountId, folder, ctx) {
+  let count = 0;
+  for (let page = 0; ; page++) {
+    const { total, messages } = await listMessages(accountId, folder, page);
+    if (page === 0) ctx.total += total;
+    count += messages.length;
+    for (const m of messages) {
+      if (exportCancelled) throw Object.assign(new Error('Export cancelled'), { code: 'CANCELLED' });
+      const raw = await rawMessage(accountId, folder, m.uid);
+      const flags = { seen: !!m.seen, flagged: !!m.flagged, answered: !!m.answered, draft: !!m.draft };
+      await ctx.impex.call('exportWrite', ctx.handle, [{ raw, from: m.from?.address, date: m.date, flags }], ctx.pstFolder);
+      ctx.progress(++ctx.done, ctx.total);
+    }
+    if (!messages.length || count >= total) break;
+  }
+}
+
+/**
+ * Export a folder into an mbox file or an Outlook data file (.pst). The
+ * messages come from the account's process (or the cache); the file is
+ * written by the import/export process.
  * @param {(done:number, total:number) => void} [progress]
+ * @param {{ format?: 'mbox'|'pst', name?: string }} [options] name: folder name shown in the PST
  * @returns {Promise<number>} number of exported messages
  */
-async function exportFolder(accountId, folder, file, progress = () => {}) {
+async function exportFolder(accountId, folder, file, progress = () => {}, options = {}) {
   const impex = host.impex();
-  const handle = await impex.call('exportOpen', file);
-  let count = 0;
+  const pst = options.format === 'pst';
+  const name = options.name || folder;
+  exportCancelled = false;
+  const handle = await impex.call('exportOpen', file, { format: pst ? 'pst' : 'mbox', storeName: name });
+  const ctx = { impex, handle, pstFolder: null, done: 0, total: 0, progress };
+  let ok = false;
   try {
-    for (let page = 0; ; page++) {
-      const { total, messages } = await listMessages(accountId, folder, page);
-      for (const m of messages) {
-        const raw = await rawMessage(accountId, folder, m.uid);
-        await impex.call('exportWrite', handle, [{ raw, from: m.from?.address, date: m.date }]);
-        progress(++count, total);
-      }
-      if (!messages.length || count >= total) break;
-    }
+    if (pst) ctx.pstFolder = await impex.call('exportFolder', handle, null, name);
+    await exportMessages(accountId, folder, ctx);
+    ok = true;
   } finally {
-    await impex.call('exportClose', handle).catch(() => {});
+    await impex.call('exportClose', handle, !ok).catch(() => {});
   }
-  return count;
+  return ctx.done;
+}
+
+/**
+ * Export every folder of an account, keeping the folder structure:
+ *  - pst: one Outlook data file; the folders sit in a top folder named
+ *    after the account.
+ *  - mbox: a directory with one .mbox file per folder; subfolders go
+ *    into a directory with the parent's name ("Inbox.mbox", "Inbox/Work.mbox").
+ * @param {string} target the .pst file, or the directory for mbox files
+ * @returns {Promise<{count:number, folders:number}>}
+ */
+async function exportAccount(accountId, target, progress = () => {}, options = {}) {
+  const { account } = open(accountId);
+  const label = options.name || account.name || account.email || 'MailSpace';
+  const folders = await listFolders(accountId);
+  const impex = host.impex();
+  const pst = options.format === 'pst';
+  exportCancelled = false;
+  const ctx = { impex, handle: null, pstFolder: null, done: 0, total: 0, progress };
+  /* The names along a folder's path ("INBOX/Work" -> ["INBOX", "Work"]). */
+  const segments = (f) => (f.delimiter ? f.path.split(f.delimiter) : [f.path]).filter(Boolean);
+  const nameOf = new Map(folders.map((f) => [segments(f).join('\u0000'), f.name]));
+  let ok = false;
+  if (pst) {
+    ctx.handle = await impex.call('exportOpen', target, { format: 'pst', storeName: label });
+    try {
+      const top = await impex.call('exportFolder', ctx.handle, null, label);
+      const ids = new Map();
+      /* A PST folder for each path, creating missing parents (folders that
+       * cannot hold messages are not listed, but their children are). */
+      const folderFor = async (parts) => {
+        const key = parts.join('\u0000');
+        if (!ids.has(key)) {
+          const parent = parts.length > 1 ? await folderFor(parts.slice(0, -1)) : top;
+          ids.set(key, await impex.call('exportFolder', ctx.handle, parent, nameOf.get(key) || parts[parts.length - 1]));
+        }
+        return ids.get(key);
+      };
+      for (const f of folders) {
+        ctx.pstFolder = await folderFor(segments(f));
+        await exportMessages(accountId, f.path, ctx);
+      }
+      ok = true;
+    } finally {
+      await impex.call('exportClose', ctx.handle, !ok).catch(() => {});
+    }
+  } else {
+    const dir = path.join(target, safeFileName(label, 'MailSpace'));
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of folders) {
+      const parts = segments(f).map((p) => safeFileName(p, 'folder'));
+      const file = path.join(dir, ...parts.slice(0, -1), `${parts[parts.length - 1]}.mbox`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      ctx.handle = await impex.call('exportOpen', file, { format: 'mbox' });
+      ok = false;
+      try {
+        await exportMessages(accountId, f.path, ctx);
+        ok = true;
+      } finally {
+        await impex.call('exportClose', ctx.handle, !ok).catch(() => {});
+      }
+    }
+  }
+  return { count: ctx.done, folders: folders.length };
 }
 
 /**
@@ -1675,7 +1769,7 @@ function robust(fn) {
 const api = {
   listFolders, listMessages, getMessage, getAttachment, extractAttachments, attachmentList, saveAttachmentsTo, setFlags, setTags, cleanKeyword, moveMessage,
   deleteMessage, findByMessageId, sendMail, unsubscribeFrom, saveDraft, deleteDraft, createFolder, renameFolder,
-  deleteFolder, ensureFolder, exportFolder, importFiles, testAccount, markSpam, unmarkSpam,
+  deleteFolder, ensureFolder, exportFolder, exportAccount, cancelExport, importFiles, testAccount, markSpam, unmarkSpam,
   restoreMessage, answerReceipt, applyRules, cleanup, emptyTrash, quota, sentRecipients, appendRaw, expungeRaw, rawMessage
 };
 for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);

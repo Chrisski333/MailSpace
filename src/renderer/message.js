@@ -139,7 +139,9 @@ async function action(act) {
     case 'reply':
     case 'replyAll':
     case 'forward':
-      await guard(() => api.composeFor(act, ref.accountId, ref.folder, ref.uid));
+      // A reply quotes only the text marked in the message, if any.
+      await guard(async () => api.composeFor(act, ref.accountId, ref.folder, ref.uid,
+        act === 'forward' ? null : await api.bodySelection($('#msg-body')?.getAttribute('src') || '').catch(() => null)));
       break;
     case 'delete': {
       // Warning first (unless switched off): to the trash, or for good

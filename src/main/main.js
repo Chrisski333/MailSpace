@@ -809,9 +809,11 @@ function registerIpc() {
   handle('mail:print', (event, html, mode, title) => printPage(html, mode === 'pdf' ? 'pdf' : 'print', title, senderWindow(event)), true);
   handle('window:openMessage', (id, folder, uid) => openMessageWindow(id, folder, uid));
   // Reply/forward from a message window: the composer is in the main window.
-  handle('window:compose', (kind, id, folder, uid) => {
+  handle('window:compose', (kind, id, folder, uid, selection) => {
     tray.showWindow();
-    toMainWindow('composeFor', { kind, accountId: id, folder, uid });
+    // selection: the text marked in the message window (reply quotes only that).
+    const sel = selection && typeof selection.text === 'string' ? { html: String(selection.html || ''), text: selection.text } : null;
+    toMainWindow('composeFor', { kind, accountId: id, folder, uid, selection: sel });
   });
 
   // Backup and restore of settings and accounts (never passwords).
@@ -986,15 +988,49 @@ function registerIpc() {
     return { count: saved.length, folder: filePaths[0] };
   }, true);
 
-  // Export a folder as mbox / import messages.
-  handle('mail:exportFolder', async (id, folder, name) => {
+  /*
+   * Export a folder or a whole account as mbox or Outlook data file (.pst,
+   * see pstwrite.js). The file is chosen here; "mail:exportCancel" stops a
+   * running export (the unfinished file is removed).
+   */
+  const exportName = (s, fallback) => String(s || fallback).replace(/[\\/:*?"<>|]/g, '_');
+  const exportRun = async (fn) => {
+    try {
+      return { count: await fn() };
+    } catch (err) {
+      if (err.code === 'CANCELLED' || /Export cancelled/.test(err.message)) return { cancelled: true };
+      throw err;
+    }
+  };
+  const exportProgress = (done, total) => toMainWindow('progress', { done, total });
+  handle('mail:exportFolder', async (id, folder, name, format = 'mbox') => {
+    const pst = format === 'pst';
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: path.join(app.getPath('documents'), `${String(name || 'mailbox').replace(/[\\/:*?"<>|]/g, '_')}.mbox`),
-      filters: [{ name: 'mbox', extensions: ['mbox'] }]
+      defaultPath: path.join(app.getPath('documents'), `${exportName(name, 'mailbox')}.${pst ? 'pst' : 'mbox'}`),
+      filters: [pst ? { name: 'Outlook (.pst)', extensions: ['pst'] } : { name: 'mbox', extensions: ['mbox'] }]
     });
     if (canceled || !filePath) return null;
-    return mail.exportFolder(id, folder, filePath, (done, total) => toMainWindow('progress', { done, total }));
+    return exportRun(() => mail.exportFolder(id, folder, filePath, exportProgress, { format, name }));
   });
+  handle('mail:exportAccount', async (id, name, format = 'mbox') => {
+    let target;
+    if (format === 'pst') {
+      const r = await dialog.showSaveDialog(mainWindow, {
+        defaultPath: path.join(app.getPath('documents'), `${exportName(name, 'MailSpace')}.pst`),
+        filters: [{ name: 'Outlook (.pst)', extensions: ['pst'] }]
+      });
+      target = !r.canceled && r.filePath;
+    } else {
+      // mbox: a directory; the account's folders become files in a subdirectory.
+      const r = await dialog.showOpenDialog(mainWindow, {
+        defaultPath: app.getPath('documents'), properties: ['openDirectory', 'createDirectory']
+      });
+      target = !r.canceled && r.filePaths[0];
+    }
+    if (!target) return null;
+    return exportRun(async () => (await mail.exportAccount(id, target, exportProgress, { format, name })).count);
+  });
+  handle('mail:exportCancel', () => mail.cancelExport());
   /*
    * Outlook data files (.pst/.ost, see pst.js): "pst:pick" lets the user
    * choose the file and returns its folders (the path stays in the main
@@ -1216,6 +1252,13 @@ function registerIpc() {
     return true;
   });
   handle('view:body', (event, html, remote) => bodyview.add(event.sender, html, remote), true);
+  // The text selected in a message body (reply quotes only that). The body
+  // runs in a sandboxed iframe without scripts and from another origin, so
+  // the window cannot read the selection itself (see bodyselection.js).
+  handle('view:selection', (event, url) => {
+    if (typeof url !== 'string' || !url.startsWith('mailspace-view://')) return null;
+    return require('./bodyselection').readSelection(event.sender, url);
+  }, true);
 }
 
 /**

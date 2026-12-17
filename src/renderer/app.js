@@ -2416,6 +2416,10 @@ async function messageAction(act) {
     case 'encryption': return openEncryptionDialog();
     case 'importMessages': return state.current?.type === 'folder' ? importMessagesInto(state.current.accountId, state.current.folder) : toast(t('chooseFolderFirst'), true);
     case 'exportFolder': return state.current?.type === 'folder' ? exportFolder(state.current.accountId, state.current.folder, state.current.name) : toast(t('chooseFolderFirst'), true);
+    case 'exportAccount': {
+      const acc = state.accounts.find((a) => a.id === state.current?.accountId) || state.accounts.find((a) => a.protocol !== 'smtp');
+      return acc ? exportFolder(acc.id, null, accountLabel(acc)) : toast(t('noAccounts'), true);
+    }
     case 'backup': return backupSettings();
     case 'restore': return restoreSettings();
     case 'undo':
@@ -2452,8 +2456,8 @@ async function messageAction(act) {
   const m = state.selected;
   if (!list.length) return undefined;
   switch (act) {
-    case 'reply': return m && openCompose(replyDraft(m, false));
-    case 'replyAll': return m && openCompose(replyDraft(m, true));
+    case 'reply': return m && openCompose(replyDraft(m, false, await bodySelection()));
+    case 'replyAll': return m && openCompose(replyDraft(m, true, await bodySelection()));
     case 'forward': return m && openCompose(forwardDraft(m));
     case 'editDraft': return m && editDraft(m);
     case 'print': return m && printMessage(m, 'print');
@@ -2684,12 +2688,22 @@ function openMessageWindow(summary) {
  * Reply/forward requested by a message window: the composer lives in this
  * window, so the message is fetched again here.
  */
-async function composeFor({ kind, accountId, folder, uid }) {
+async function composeFor({ kind, accountId, folder, uid, selection }) {
   const msg = await guard(() => api.get(accountId, folder, uid, { markSeen: false }));
   if (!msg) return;
   const m = { ...msg, summary: { accountId, folder, uid } };
   if (kind === 'forward') openCompose(forwardDraft(m));
-  else openCompose(replyDraft(m, kind === 'replyAll'));
+  else openCompose(replyDraft(m, kind === 'replyAll', selection));
+}
+
+/**
+ * The text marked in the message shown in the reading pane ({html, text}),
+ * or null. A reply then quotes only that passage (like Apple Mail and
+ * Thunderbird).
+ */
+async function bodySelection() {
+  const url = $('#msg-body')?.getAttribute('src') || '';
+  return url ? api.bodySelection(url).catch(() => null) : null;
 }
 
 /** Save settings, accounts and groups to a file (no passwords). */
@@ -3283,6 +3297,7 @@ function accountMenu(e, acc) {
     { label: t('newFolder'), icon: 'folderAdd', action: () => createFolderIn(acc.id, '') },
     { label: t('editAccount'), icon: 'edit', action: () => openAccountDialog(acc) },
     { label: t('vacation'), icon: 'away', action: () => openVacationDialog(acc) },
+    { label: t('exportAccount'), icon: 'export', action: () => exportFolder(acc.id, null, accountLabel(acc)) },
     '-',
     ...blockMoveItems(accountKey(acc.id))
   ]);
@@ -3426,10 +3441,68 @@ async function importPst() {
 /** Progress of a running import (set by importPst). */
 let pstProgressHandler = () => {};
 
+/**
+ * Export a folder (or, with folder = null, a whole account) as mbox or as
+ * Outlook data file (.pst). The dialog asks for the format, shows the
+ * progress and can stop the export.
+ */
 async function exportFolder(accountId, folder, name) {
-  const n = await guard(() => api.exportFolder(accountId, folder, name));
-  if (n != null) toast(t('exportedN', { n }));
+  const dlg = $('#modal');
+  const isAccount = folder == null;
+  const last = localStorage.getItem('exportFormat') === 'pst' ? 'pst' : 'mbox';
+  dlg.innerHTML = `
+    <div class="modal-head">${esc(t(isAccount ? 'exportAccount' : 'exportFolder'))}</div>
+    <div class="modal-body export-dialog">
+      <p class="hint">${esc(t(isAccount ? 'exportAccountWhat' : 'exportFolderWhat', { name }))}</p>
+      <fieldset><legend>${esc(t('exportFormat'))}</legend>
+        <label class="check"><input type="radio" name="format" value="mbox" ${last === 'mbox' ? 'checked' : ''}> <span>${esc(t('exportMbox'))}</span></label>
+        <p class="hint">${esc(t(isAccount ? 'exportMboxHintAccount' : 'exportMboxHint'))}</p>
+        <label class="check"><input type="radio" name="format" value="pst" ${last === 'pst' ? 'checked' : ''}> <span>${esc(t('exportPst'))}</span></label>
+        <p class="hint">${esc(t('exportPstHint'))}</p>
+      </fieldset>
+      <div class="pst-progress hidden"><progress max="1" value="0"></progress><span class="pst-status muted"></span></div>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span>
+      <button id="export-cancel">${esc(t('cancel'))}</button>
+      <button id="export-start" class="primary">${icon('export')}<span>${esc(t('exportAction'))}</span></button></div>`;
+  dlg.dataset.kind = 'export';
+  let running = false;
+  const bar = $('.pst-progress progress', dlg);
+  const status = $('.pst-status', dlg);
+  dlg.onclose = () => {
+    delete dlg.dataset.kind;
+    dlg.onclose = null;
+    exportProgressHandler = null;
+    if (running) api.exportCancel();
+  };
+  $('#export-cancel', dlg).onclick = () => {
+    if (running) { api.exportCancel(); $('#export-cancel', dlg).disabled = true; status.textContent = t('pstStopping'); } else dlg.close();
+  };
+  $('#export-start', dlg).onclick = async () => {
+    const format = $('[name="format"]:checked', dlg).value;
+    localStorage.setItem('exportFormat', format);
+    running = true;
+    dlg.querySelectorAll('.export-dialog input').forEach((el) => { el.disabled = true; });
+    $('#export-start', dlg).disabled = true;
+    $('.pst-progress', dlg).classList.remove('hidden');
+    status.textContent = t('pstStarting');
+    exportProgressHandler = ({ done, total }) => {
+      bar.max = Math.max(1, total, done);
+      bar.value = done;
+      status.textContent = t('progress', { done, total: Math.max(total, done) });
+    };
+    const r = await guard(() => isAccount ? api.exportAccount(accountId, name, format) : api.exportFolder(accountId, folder, name, format));
+    running = false;
+    exportProgressHandler = null;
+    if (dlg.open && dlg.dataset.kind === 'export') dlg.close();
+    if (!r) return;
+    if (r.cancelled) toast(t('exportCancelled'));
+    else toast(t('exportedN', { n: r.count }));
+  };
+  dlg.showModal();
 }
+/** Receives the progress of a running export (set by exportFolder); else progress is shown as a toast. */
+let exportProgressHandler = null;
 
 /** Import accounts from a Thunderbird profile (passwords cannot be imported). */
 async function importThunderbird() {
@@ -4111,7 +4184,7 @@ async function init() {
   // Another main window changed settings, accounts or folders.
   api.onStateChanged(onStateChanged);
   api.onComposeFor(composeFor);
-  api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
+  api.onProgress((p) => (exportProgressHandler ? exportProgressHandler(p) : toast(t('progress', { done: p.done, total: p.total }))));
   api.onPstProgress((p) => pstProgressHandler(p));
   api.onOfflineProgress(onOfflineProgress);
   // Link check: real target of the link under the mouse (render.js).

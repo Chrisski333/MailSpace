@@ -18,6 +18,9 @@
  *        newWindow (opens another main window) act in the main process;
  *        settings: the current settings (display choices are checked)
  */
+/** A label with "…" (opens a dialog); some translations already end with it. */
+const dots = (s) => (/…\s*$/.test(s) ? s : `${s}…`);
+
 function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = () => {}, settings = {} }) {
   // Display choices are shown with their current state (the menu is
   // rebuilt whenever the settings are saved).
@@ -27,7 +30,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
     ...(isMac ? [{ label: 'MailSpace', submenu: [
       { role: 'about', label: t('menuAbout') },
       { type: 'separator' },
-      { label: `${t('settings')}…`, accelerator: 'CmdOrCtrl+,', click: send('settings') },
+      { label: dots(t('settings')), accelerator: 'CmdOrCtrl+,', click: send('settings') },
       { type: 'separator' },
       { role: 'services', label: t('menuServices') },
       { type: 'separator' },
@@ -41,31 +44,32 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
       { label: t('newMessage'), accelerator: 'CmdOrCtrl+N', click: send('compose') },
       // A further main window (own folder, own selection), like Thunderbird.
       { label: t('newWindow'), accelerator: 'CmdOrCtrl+Shift+N', click: newWindow },
-      { label: t('addAccount') + '…', click: send('addAccount') },
-      { label: t('manageGroups') + '…', click: send('groups') },
+      { label: dots(t('addAccount')), click: send('addAccount') },
+      { label: dots(t('manageGroups')), click: send('groups') },
       { type: 'separator' },
-      { label: t('addressBook') + '…', accelerator: 'CmdOrCtrl+Shift+B', click: send('addressBook') },
-      { label: t('rules') + '…', click: send('rules') },
-      { label: t('encryptionKeys') + '…', click: send('encryption') },
+      { label: dots(t('addressBook')), accelerator: 'CmdOrCtrl+Shift+B', click: send('addressBook') },
+      { label: dots(t('rules')), click: send('rules') },
+      { label: dots(t('encryptionKeys')), click: send('encryption') },
       { type: 'separator' },
       { label: t('importExport'), submenu: [
-        { label: t('importThunderbird') + '…', click: send('importThunderbird') },
-        { label: t('importMessages') + '…', click: send('importMessages') },
-        { label: t('importPst') + '…', click: send('importPst') },
-        { label: t('exportFolder') + '…', click: send('exportFolder') },
+        { label: dots(t('importThunderbird')), click: send('importThunderbird') },
+        { label: dots(t('importMessages')), click: send('importMessages') },
+        { label: dots(t('importPst')), click: send('importPst') },
+        { label: dots(t('exportFolder')), click: send('exportFolder') },
+        { label: dots(t('exportAccount')), click: send('exportAccount') },
         { type: 'separator' },
-        { label: t('importContacts') + '…', click: send('importContacts') },
-        { label: t('exportContacts') + '…', click: send('exportContacts') },
+        { label: dots(t('importContacts')), click: send('importContacts') },
+        { label: dots(t('exportContacts')), click: send('exportContacts') },
         { type: 'separator' },
-        { label: t('backup') + '…', click: send('backup') },
-        { label: t('restore') + '…', click: send('restore') }
+        { label: dots(t('backup')), click: send('backup') },
+        { label: dots(t('restore')), click: send('restore') }
       ] },
-      { label: t('scheduled') + '…', click: send('scheduled') },
-      { label: t('templatesSnippets') + '…', click: send('templates') },
+      { label: dots(t('scheduled')), click: send('scheduled') },
+      { label: dots(t('templatesSnippets')), click: send('templates') },
       { type: 'separator' },
       { label: t('print'), accelerator: 'CmdOrCtrl+P', click: send('print') },
       { label: t('savePdf'), accelerator: 'CmdOrCtrl+Shift+P', click: send('savePdf') },
-      ...(isMac ? [] : [{ type: 'separator' }, { label: t('settings') + '…', accelerator: 'CmdOrCtrl+,', click: send('settings') }]),
+      ...(isMac ? [] : [{ type: 'separator' }, { label: dots(t('settings')), accelerator: 'CmdOrCtrl+,', click: send('settings') }]),
       { type: 'separator' },
       isMac ? { role: 'close', label: t('menuCloseWindow') } : { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: quit }
     ] },
@@ -81,7 +85,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
       { role: 'selectAll', label: t('menuSelectAll') },
       { type: 'separator' },
       // Search dialog of the main window (fields for the search operators).
-      { label: t('advancedSearch') + '…', accelerator: 'CmdOrCtrl+Shift+F', click: send('advancedSearch') }
+      { label: dots(t('advancedSearch')), accelerator: 'CmdOrCtrl+Shift+F', click: send('advancedSearch') }
     ] },
     { label: t('menuMessage'), submenu: [
       { label: t('getMail'), accelerator: 'CmdOrCtrl+Shift+T', click: send('refresh') },
@@ -91,10 +95,10 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
       { label: t('openInWindow'), click: send('openWindow') },
       { type: 'separator' },
       { label: t('toggleFlag'), click: send('flag') },
-      { label: t('tags') + '…', click: send('tag') },
-      { label: t('manageTags') + '…', click: send('manageTags') },
+      { label: dots(t('tags')), click: send('tag') },
+      { label: dots(t('manageTags')), click: send('manageTags') },
       { label: t('markUnread'), click: send('unread') },
-      { label: t('snooze') + '…', click: send('snooze') },
+      { label: dots(t('snooze')), click: send('snooze') },
       { type: 'separator' },
       { label: t('markSpam'), click: send('junk') },
       { label: t('notSpam'), click: send('notJunk') },

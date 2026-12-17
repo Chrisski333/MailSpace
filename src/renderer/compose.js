@@ -283,7 +283,26 @@ function signatureHtml(text) {
   return text ? `<div data-ms-signature="1">-- <br>${textToHtml(text)}</div>` : '<div data-ms-signature="1"></div>';
 }
 
-function replyDraft(m, all) {
+/**
+ * Sanitised HTML of a passage the user marked in a message (see
+ * bodySelection in app.js): quoted instead of the whole message.
+ */
+function safeSelectionHtml(sel) {
+  if (!sel.html) return textToHtml(sel.text);
+  const doc = new DOMParser().parseFromString(DOMPurify.sanitize(sel.html, {
+    FORBID_TAGS: ['style', 'form', 'input', 'button', 'img', 'video', 'audio'], FORBID_ATTR: ['style', 'class', 'id']
+  }), 'text/html');
+  return doc.body.textContent.trim() ? doc.body.innerHTML : textToHtml(sel.text);
+}
+
+/**
+ * Draft of a reply.
+ * @param {object} m the message
+ * @param {boolean} all reply to all
+ * @param {{html:string, text:string}|null} [selection] text marked in the
+ *        message: only that is quoted
+ */
+function replyDraft(m, all, selection = null) {
   const accountId = m.summary.accountId;
   const acc = accountById(accountId);
   const own = new Set(identitiesOf(acc).map((i) => i.email.toLowerCase()));
@@ -299,7 +318,7 @@ function replyDraft(m, all) {
     cc: cc.join(', '),
     subject: /^(re|aw|sv|vs|r|antw|ynt):/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
     html: `<p><br></p><p>${esc(t('wrote', { date: fmtLong(m.date), from: fmtAddrs(m.from) }))}</p>` +
-      `<blockquote type="cite">${safeQuoteHtml(m)}</blockquote>`,
+      `<blockquote type="cite">${selection?.text?.trim() ? safeSelectionHtml(selection) : safeQuoteHtml(m)}</blockquote>`,
     inReplyTo: m.messageId,
     references: [...m.references, m.messageId].filter(Boolean),
     replyTo: { folder: m.summary.folder, uid: m.uid },

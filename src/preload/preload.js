@@ -66,7 +66,9 @@ contextBridge.exposeInMainWorld('mailspace', {
   createFolder: (id, parent, name) => call('mail:createFolder', id, parent, name),
   renameFolder: (id, folder, name) => call('mail:renameFolder', id, folder, name),
   deleteFolder: (id, folder) => call('mail:deleteFolder', id, folder),
-  exportFolder: (id, folder, name) => call('mail:exportFolder', id, folder, name),
+  exportFolder: (id, folder, name, format) => call('mail:exportFolder', id, folder, name, format),
+  exportAccount: (id, name, format) => call('mail:exportAccount', id, name, format),
+  exportCancel: () => call('mail:exportCancel'),
   importMessages: (id, folder, asFolder) => call('mail:importMessages', id, folder, asFolder),
   // Outlook data files (.pst/.ost): choose, import, cancel, close.
   setOfflineFolder: (id, folder, on) => call('mail:setOfflineFolder', id, folder, on),
@@ -164,7 +166,8 @@ contextBridge.exposeInMainWorld('mailspace', {
   /** Show a message in a window of its own. */
   openMessageWindow: (id, folder, uid) => call('window:openMessage', id, folder, uid),
   /** From a message window: reply/replyAll/forward in the main window's composer. */
-  composeFor: (kind, id, folder, uid) => call('window:compose', kind, id, folder, uid),
+  composeFor: (kind, id, folder, uid, selection) => call('window:compose', kind, id, folder, uid, selection),
+  bodySelection: (url) => call('view:selection', url),
   /** Settings and accounts to / from a file (no passwords). */
   backup: () => call('backup:export'),
   restore: () => call('backup:import'),
