@@ -53,6 +53,7 @@ function create(ctx) {
     removeFolder: (accountId, folder) => safe(() => cache.removeFolder(accountId, folder)),
     purge: (accountId) => safe(() => cache.purge(accountId)),
     stats: () => safe(() => cache.stats(), { messages: 0, offline: 0, bytes: 0 }),
+    folderStats: (accountId, folder) => safe(() => cache.folderStats(accountId, folder), { count: 0, cached: 0, bytes: 0 }),
     /**
      * System search (sysindex.js): write the index files of the cached
      * messages into `dir` / remove them again. Errors are reported.

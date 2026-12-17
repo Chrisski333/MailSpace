@@ -197,6 +197,10 @@
     // contains another address than the real one.
     const inName = String(from.name || '').match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/);
     if (inName && inName[0].toLowerCase() !== String(from.address || '').toLowerCase()) out.spoof = true;
+    // First contact from a domain that looks like a known one (main/lookalike.js).
+    const l = m.lookalike;
+    const reasons = { homoglyph: 'lookalikeHomoglyph', typo: 'lookalikeTypo', tld: 'lookalikeTld', contains: 'lookalikeContains' };
+    out.lookalike = l && reasons[l.reason] ? `${t(reasons[l.reason], { domain: l.domain, similar: l.similar })} ${t('lookalikeAdvice')}` : '';
     return out;
   }
 

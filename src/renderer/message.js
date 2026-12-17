@@ -104,8 +104,7 @@ function render() {
   badge.className = `sender-check ${info.badge}` + (info.badge ? '' : ' hidden');
   badge.innerHTML = info.badge ? `${icon(info.badge === 'pass' ? 'verified' : 'warning')}<span>${esc(info.badgeText)}</span>` : '';
   badge.title = info.badgeTitle;
-  $('#msg-spoof').classList.toggle('hidden', !info.spoof);
-  $('#msg-spoof').innerHTML = info.spoof ? `${icon('warning')}<span>${esc(t('senderSpoof'))}</span>` : '';
+  renderSenderWarnings(m, info);
 
   // Body with tracking protection and link checks
   const body = MailRender.body(m, { remoteAllowed, protect: protectOn() });
@@ -255,3 +254,33 @@ async function init() {
 }
 
 init();
+
+/**
+ * Warnings below the sender: a display name with another address, and a
+ * first contact from a domain that looks like a known one (point 20) with
+ * a button "I know this sender" (adds the sender to the address book, so
+ * the warning does not come back).
+ */
+function renderSenderWarnings(m, info) {
+  const box = $('#msg-spoof');
+  const lines = [];
+  if (info.spoof) lines.push(`<div class="spoof-line">${icon('warning')}<span>${esc(t('senderSpoof'))}</span></div>`);
+  if (info.lookalike) {
+    lines.push(`<div class="spoof-line lookalike">${icon('warning')}<span>${esc(info.lookalike)}</span>
+      <button type="button" class="link" id="btn-known-sender">${esc(t('lookalikeKnown'))}</button></div>`);
+  }
+  box.classList.toggle('hidden', !lines.length);
+  box.innerHTML = lines.join('');
+  const known = $('#btn-known-sender');
+  if (known) {
+    known.onclick = async () => {
+      const from = (m.from || [])[0] || {};
+      if (!from.address) return;
+      if (!(await guard(() => api.addContacts([{ name: from.name || '', address: from.address }]).then(() => true)))) return;
+      m.lookalike = null;
+      known.closest('.spoof-line').remove();
+      box.classList.toggle('hidden', !box.children.length);
+      toast(t('lookalikeAdded', { address: from.address }));
+    };
+  }
+}

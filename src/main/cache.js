@@ -36,7 +36,7 @@ const path = require('node:path');
 const electron = require('electron');
 
 /** Largest message source kept in the cache (bigger ones are fetched live). */
-const MAX_RAW = 25 * 1024 * 1024;
+const MAX_RAW = 50 * 1024 * 1024;
 /** Characters of a message's text that go into the search index. */
 const MAX_TEXT = 200 * 1024;
 
@@ -204,6 +204,16 @@ function getList(accountId, folder, page = 0, pageSize = 50) {
   const rows = d.prepare('SELECT summary FROM messages WHERE account = ? AND folder = ? ORDER BY date DESC LIMIT ? OFFSET ?')
     .all(accountId, folder, pageSize, page * pageSize);
   return { total, messages: rows.map((r) => JSON.parse(r.summary)), cached: true };
+}
+
+/**
+ * How much of a folder is available offline: { count, cached, bytes }
+ * (listed messages, messages whose source is stored, bytes of the sources).
+ */
+function folderStats(accountId, folder) {
+  const row = database().prepare(`SELECT COUNT(*) AS count, COUNT(raw) AS cached, COALESCE(SUM(LENGTH(raw)), 0) AS bytes
+    FROM messages WHERE account = ? AND folder = ?`).get(accountId, folder);
+  return { count: Number(row.count), cached: Number(row.cached), bytes: Number(row.bytes) };
 }
 
 /** Is anything cached for this folder? */
@@ -548,6 +558,7 @@ function directory() {
 }
 
 module.exports = {
+  folderStats,
   directory, loadSqlite, searchIn, smartList, contactHistory, indexIds, indexRow,
   setDirectory, close, saveFolders, getFolders, saveList, getList, hasList, getRaw, missingRaw, saveRaw,
   setFlags, setTags, moveMessage, removeMessage, removeFolder, pruneFolders, purge, clear, stats, ftsQuery, MAX_RAW

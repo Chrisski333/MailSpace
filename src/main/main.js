@@ -159,7 +159,7 @@ function createWindow(view = null) {
 
 /** IPC calls whose changes the other main windows have to show. */
 const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:delete', 'accounts:setGroups', 'accounts:reorder',
-  'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
+  'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder', 'pst:import', 'mail:setOfflineFolder']);
 const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync', 'contacts:merge']);
 const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
   'mail:importMessages', 'mail:importDropped', 'rules:apply', 'mail:cleanup', 'mail:emptyTrash']);
@@ -962,6 +962,54 @@ function registerIpc() {
     if (canceled || !filePath) return null;
     return mail.exportFolder(id, folder, filePath, (done, total) => toMainWindow('progress', { done, total }));
   });
+  /*
+   * Outlook data files (.pst/.ost, see pst.js): "pst:pick" lets the user
+   * choose the file and returns its folders (the path stays in the main
+   * process), "pst:import" copies the chosen folders into an account,
+   * "pst:cancel" stops a running import after the current message.
+   */
+  let pstHandle = null;
+  let pstCancelled = false;
+  handle('pst:pick', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      filters: [{ name: 'Outlook (.pst, .ost)', extensions: ['pst', 'ost'] }, { name: '*', extensions: ['*'] }]
+    });
+    if (canceled || !filePaths[0]) return null;
+    if (pstHandle) await mail.pstClose(pstHandle);
+    pstHandle = null;
+    let info;
+    try {
+      info = await mail.pstOpen(filePaths[0]);
+    } catch (err) {
+      throw Object.assign(new Error(err?.message || 'Not an Outlook data file'), { code: 'NOT_PST' });
+    }
+    pstHandle = info.handle;
+    return { file: path.basename(filePaths[0]), name: info.name, folders: info.folders, contacts: info.contacts };
+  });
+  handle('pst:import', async (event, accountId, plan) => {
+    if (!pstHandle) throw Object.assign(new Error('No Outlook data file is open'), { code: 'NOT_PST' });
+    pstCancelled = false;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const send = (done, total, folder) => { if (win && !win.isDestroyed()) win.webContents.send('pst:progress', { done, total, folder }); };
+    try {
+      const result = await mail.importPst(pstHandle, accountId, plan, send, () => pstCancelled);
+      if (result.contacts) toOtherWindows(event.sender, 'contacts:changed');
+      return result;
+    } finally {
+      await mail.pstClose(pstHandle);
+      pstHandle = null;
+    }
+  }, true);
+  // Folders kept completely available offline (point 28).
+  handle('mail:setOfflineFolder', (id, folder, on) => mail.setOfflineFolder(id, folder, !!on));
+  handle('mail:offlineStatus', (id) => mail.offlineStatus(id));
+  handle('pst:cancel', () => { pstCancelled = true; return true; });
+  handle('pst:close', async () => {
+    if (pstHandle) await mail.pstClose(pstHandle);
+    pstHandle = null;
+    return true;
+  });
   // Files dropped from the file manager onto a folder or the message list.
   handle('mail:importDropped', async (id, folder, paths) => {
     const files = importablePaths(paths);
@@ -1210,6 +1258,7 @@ if (!app.requestSingleInstanceLock()) {
     watcher.init((event) => toWindow('mail:changed', event));
     // Offline / online again: the window shows a note and keeps using the cache.
     mail.events.on('offline', (accountId, offline) => toWindow('mail:offline', { accountId, offline }));
+    mail.events.on('offlineProgress', (p) => toWindow('offline:progress', p));
 
     // Send later / snooze.
     scheduler.init((event) => {

@@ -40,6 +40,8 @@ const rules = require('./rules');
 const mdn = require('./mdn');
 const contacts = require('./contacts');
 const unsubscribe = require('./unsubscribe');
+const lookalike = require('./lookalike');
+const pst = require('./pst');
 
 /** Name of the folder that holds snoozed messages until they return. */
 const SNOOZE_FOLDER = 'Snoozed';
@@ -205,6 +207,62 @@ function syncFolders(account, folders) {
   return host.account(account.id).call('syncFolders', account, folders).catch(() => {});
 }
 
+/** Minimum time between two complete syncs of the offline folders of an account. */
+const OFFLINE_INTERVAL = 10 * 60 * 1000;
+const lastOffline = new Map();
+/** Running or last state of the offline folders: "accountId\u0000folder" -> progress. */
+const offlineState = new Map();
+host.events.on('offlineProgress', (p) => {
+  if (!p?.accountId) return;
+  offlineState.set(`${p.accountId}\u0000${p.folder}`, p);
+  events.emit('offlineProgress', p);
+});
+
+/**
+ * Folders the user keeps completely available offline (point 28): every
+ * message with its attachments is downloaded into the cache, at most every
+ * OFFLINE_INTERVAL (or at once with `force`, after the folder was chosen).
+ * Needs the cache (not for POP3 accounts: their mail is local anyway).
+ * @param {object} account
+ * @param {Array<{path: string}>} [folders] existing folders (others are ignored)
+ */
+function syncOffline(account, folders, force = false) {
+  if (!account || !cacheOn(account)) return null;
+  const paths = (account.offlineFolders || []).filter((p) => !folders || folders.some((f) => f.path === p));
+  if (!paths.length) return null;
+  if (!force && Date.now() - (lastOffline.get(account.id) || 0) < OFFLINE_INTERVAL) return null;
+  lastOffline.set(account.id, Date.now());
+  return host.account(account.id).call('syncOffline', account, paths).catch(() => {});
+}
+
+/** Keep a folder available offline or not; starts the download at once. */
+async function setOfflineFolder(accountId, folder, on) {
+  const list = store.setOfflineFolder(accountId, folder, on);
+  const account = store.getAccount(accountId);
+  if (on) {
+    if (!cacheOn(account)) throw Object.assign(new Error('The offline cache is switched off.'), { code: 'CACHE_OFF' });
+    host.account(accountId).call('syncOffline', account, [folder]).catch(() => {});
+  } else {
+    offlineState.delete(`${accountId}\u0000${folder}`);
+  }
+  return list;
+}
+
+/**
+ * State of the offline folders of an account, for the sidebar:
+ * { [folder]: { count, cached, bytes, state, done, total } }.
+ */
+async function offlineStatus(accountId) {
+  const account = store.getAccount(accountId);
+  const out = {};
+  for (const folder of account?.offlineFolders || []) {
+    const stats = cacheOn(account) ? await cached('folderStats', [accountId, folder], { count: 0, cached: 0, bytes: 0 }) : { count: 0, cached: 0, bytes: 0 };
+    const p = offlineState.get(`${accountId}\u0000${folder}`);
+    out[folder] = { ...stats, state: p?.state || 'idle', done: p?.done || 0, total: p?.total || 0, cacheOff: !cacheOn(account) };
+  }
+  return out;
+}
+
 /**
  * Background steps started here that have not reached the account's
  * process yet (storing a list, then asking for the downloads).
@@ -327,7 +385,8 @@ async function listFolders(accountId) {
     // In the background: the folder list is shown without waiting for the cache.
     background(accountId, cached('saveFolders', [accountId, folders])
       .then(() => cached('pruneFolders', [accountId, folders.map((f) => f.path)]))
-      .then(() => syncFolders(account, folders)));
+      .then(() => syncFolders(account, folders))
+      .then(() => syncOffline(account, folders)));
   }
   return folders;
 }
@@ -465,6 +524,8 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     text: parsed.text || '',
     // SPF/DKIM/DMARC results of the user's provider (see authresults.js)
     auth: senderCheck(parsed),
+    // First contact from a domain that looks like a known one (see lookalike.js).
+    lookalike: phishingHint(parsed.from?.value?.[0]),
     priority: parsedPriority(parsed),
     // The sender asks for a read receipt (and it was not answered yet).
     mdnTo: await receiptRequest(accountId, folder, parsed),
@@ -476,6 +537,35 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     listKey: unsubscribe.listKey(parsed.headerLines, parsed.from?.value?.[0]?.address),
     attachments
   };
+}
+
+/**
+ * Domains the user knows: those of the address book and of the own
+ * accounts and sender addresses.
+ */
+function knownDomains() {
+  const out = new Set();
+  const add = (address) => { const at = String(address || '').lastIndexOf('@'); if (at > 0) out.add(String(address).slice(at + 1).toLowerCase()); };
+  for (const c of contacts.all()) if (!c.deleted) for (const e of c.emails || []) add(e.value);
+  for (const a of store.listAccounts()) {
+    add(a.email);
+    for (const i of a.identities || []) add(i.email);
+  }
+  return out;
+}
+
+/**
+ * Phishing hint for a first contact (point 20): the sender is not in the
+ * address book and writes from a domain that looks very much like a known
+ * one. Can be switched off in the settings.
+ */
+function phishingHint(from) {
+  if (store.getSettings().phishingHint === false || !from?.address) return null;
+  try {
+    return lookalike.firstContactHint(from, { isContact: (a) => !!contacts.byEmail(a), knownDomains });
+  } catch {
+    return null;
+  }
 }
 
 /** 'oneClick' | 'mailto' | 'web' | '' - how a message can be unsubscribed from. */
@@ -1298,6 +1388,115 @@ async function importFiles(accountId, folder, files, progress = () => {}) {
   return count;
 }
 
+/* ------------------------------------------------------------------ */
+/* Outlook data files (.pst / .ost)                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Open an Outlook data file in the import/export process (see pst.js).
+ * @returns {Promise<{handle: number, name: string, folders: Array<{id, path, count}>, contacts: number}>}
+ */
+function pstOpen(file) {
+  return host.impex().call('pstOpen', file);
+}
+
+function pstClose(handle) {
+  return host.impex().call('pstClose', handle).catch(() => false);
+}
+
+/**
+ * Import an opened Outlook data file into an account: the chosen folders
+ * are created below a new folder (`plan.target`, e.g. "Outlook import")
+ * with the same tree, the messages are uploaded with their state (read,
+ * flagged, answered) and date, the contacts go into the address book.
+ * Folders that already exist are used again and messages already in them
+ * (same Message-ID) are skipped, so an interrupted import can simply be
+ * started once more.
+ * @param {number} handle from pstOpen
+ * @param {string} accountId
+ * @param {{target: string, folders: Array<{id: string, path: string[], count: number}>, contacts: boolean}} plan
+ * @param {(done: number, total: number, folder: string) => void} progress
+ * @param {() => boolean} cancelled asked between messages
+ * @returns {Promise<{messages: number, duplicates: number, failed: number, contacts: number, cancelled: boolean}>}
+ */
+async function importPst(handle, accountId, plan, progress = () => {}, cancelled = () => false) {
+  const { account, backend } = open(accountId);
+  const impex = host.impex();
+  const result = { messages: 0, duplicates: 0, failed: 0, contacts: 0, cancelled: false };
+  const chosen = (plan.folders || []).filter((f) => Array.isArray(f.path) && f.path.length && f.path.every((n) => typeof n === 'string' && n.trim()));
+  const total = chosen.reduce((n, f) => n + (Number(f.count) || 0), 0);
+
+  // Folders: created on demand, existing ones are used again.
+  let folders = await backend.listFolders(account);
+  const created = new Map();
+  const ensure = async (names) => {
+    const key = names.join('\u0000');
+    if (created.has(key)) return created.get(key);
+    const parent = names.length > 1 ? await ensure(names.slice(0, -1)) : '';
+    const name = names[names.length - 1].replace(/[/\\]/g, '-').trim().slice(0, 200) || '?';
+    let p = pst.childFolder(folders, parent, name);
+    if (!p) {
+      try {
+        p = await backend.createFolder(account, parent, name);
+      } catch (err) {
+        // Created in the meantime, or the server reports "exists".
+        folders = await backend.listFolders(account);
+        p = pst.childFolder(folders, parent, name);
+        if (!p) throw err;
+      }
+      folders = await backend.listFolders(account);
+    }
+    created.set(key, p);
+    return p;
+  };
+  const top = String(plan.target || '').replace(/[/\\]/g, '-').trim().slice(0, 200) || 'Outlook';
+  await ensure([top]);
+
+  let done = 0;
+  for (const f of chosen) {
+    if (cancelled()) { result.cancelled = true; break; }
+    const target = await ensure([top, ...f.path]);
+    // Message-IDs already in the folder (an earlier, interrupted import).
+    const known = new Set();
+    try {
+      const listing = await backend.listMessages(account, target, 0, '', { pageSize: 'all' });
+      for (const m of listing.messages) if (m.messageId) known.add(m.messageId);
+    } catch { /* an empty or new folder */ }
+    let skippedBefore = 0;
+    for (;;) {
+      if (cancelled()) { result.cancelled = true; break; }
+      const { messages, skipped } = await impex.call('pstNext', handle, f.id, 20);
+      result.failed += skipped - skippedBefore;
+      skippedBefore = skipped;
+      if (!messages.length) break;
+      for (const m of messages) {
+        done++;
+        if (m.messageId && known.has(m.messageId)) {
+          result.duplicates++;
+        } else {
+          try {
+            await backend.append(account, target, Buffer.from(m.raw), m.flags || {});
+            result.messages++;
+            if (m.messageId) known.add(m.messageId);
+          } catch (err) {
+            if (isOffline(err)) throw err;
+            result.failed++;
+          }
+        }
+        progress(Math.min(done, total), total, f.path[f.path.length - 1]);
+      }
+    }
+  }
+  if (plan.contacts && !result.cancelled) {
+    const list = await impex.call('pstContacts', handle);
+    if (list.length) {
+      const r = contacts.importContacts(list);
+      result.contacts = (r?.added || 0) + (r?.updated || 0);
+    }
+  }
+  return result;
+}
+
 /** Thunderbird profile folders on this computer (read by the import/export process). */
 function thunderbirdProfiles() {
   return host.impex().call('thunderbirdProfiles');
@@ -1381,6 +1580,7 @@ for (const [k, fn] of Object.entries(api)) api[k] = robust(fn);
 
 module.exports = {
   ...api, disconnect, purgeLocal, explain, SNOOZE_FOLDER,
+  pstOpen, pstClose, importPst, setOfflineFolder, offlineStatus,
   events, cachedFolders, cachedList, searchAll, cacheStats, clearCache, accountChanged, prefetchDone,
   thunderbirdProfiles, thunderbirdAccounts, smartList, contactHistory, identitiesOf, SMART_KINDS, buildMessage, inlineDataImages, freeName,
   registerFile, FILE_ACCOUNT

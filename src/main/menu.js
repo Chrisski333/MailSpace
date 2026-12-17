@@ -50,6 +50,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
       { label: t('importExport'), submenu: [
         { label: t('importThunderbird') + '…', click: send('importThunderbird') },
         { label: t('importMessages') + '…', click: send('importMessages') },
+        { label: t('importPst') + '…', click: send('importPst') },
         { label: t('exportFolder') + '…', click: send('exportFolder') },
         { type: 'separator' },
         { label: t('importContacts') + '…', click: send('importContacts') },

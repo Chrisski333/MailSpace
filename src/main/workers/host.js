@@ -96,7 +96,7 @@ class Worker {
     this.stopped = false;
     this.generation++;
     if (utility) this.startProcess(); else this.startLocal();
-    for (const name of ['newmail']) this.ep.on(name, (data) => events.emit(name, data, this));
+    for (const name of ['newmail', 'offlineProgress']) this.ep.on(name, (data) => events.emit(name, data, this));
     if (this.kind === 'account') {
       this.cacheGeneration = -1; // a new account process has no channel yet
       connectToCache(this);

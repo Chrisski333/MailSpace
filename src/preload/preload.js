@@ -68,6 +68,14 @@ contextBridge.exposeInMainWorld('mailspace', {
   deleteFolder: (id, folder) => call('mail:deleteFolder', id, folder),
   exportFolder: (id, folder, name) => call('mail:exportFolder', id, folder, name),
   importMessages: (id, folder, asFolder) => call('mail:importMessages', id, folder, asFolder),
+  // Outlook data files (.pst/.ost): choose, import, cancel, close.
+  setOfflineFolder: (id, folder, on) => call('mail:setOfflineFolder', id, folder, on),
+  offlineStatus: (id) => call('mail:offlineStatus', id),
+  onOfflineProgress: (cb) => ipcRenderer.on('offline:progress', (_e, p) => cb(p)),
+  pickPst: () => call('pst:pick'),
+  importPst: (accountId, plan) => call('pst:import', accountId, plan),
+  cancelPst: () => call('pst:cancel'),
+  closePst: () => call('pst:close'),
   saveAttachment: (id, folder, uid, index) => call('mail:saveAttachment', id, folder, uid, index),
   previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
   /** Save all attachments of a message into a chosen folder: { count, folder } or null. */
@@ -190,6 +198,7 @@ contextBridge.exposeInMainWorld('mailspace', {
   onComposeFor: (cb) => ipcRenderer.on('composeFor', (_e, req) => cb(req)),
   /** Progress of import/export ({done, total}). */
   onProgress: (cb) => ipcRenderer.on('progress', (_e, p) => cb(p)),
+  onPstProgress: (cb) => ipcRenderer.on('pst:progress', (_e, p) => cb(p)),
 
   /** Subscribe to commands from the native menu. */
   onMenu: (cb) => ipcRenderer.on('menu', (_e, cmd) => cb(cmd))

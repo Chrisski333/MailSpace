@@ -159,6 +159,96 @@ function applyDisplay() {
   FONT_SIZES.forEach((f) => b.classList.toggle(`fs-${f}`, (s.fontSize || 'normal') === f));
   READING_PANES.forEach((p) => b.classList.toggle(`pane-${p}`, (s.readingPane || 'right') === p));
   b.classList.toggle('compact-list', !!s.compactList);
+  applyPaneSizes();
+}
+
+/* --- Resizable panes ---------------------------------------------------- */
+
+/** Default sizes (as in styles.css) and limits of the dragged sizes. */
+const PANE_DEFAULTS = { side: 264, list: 360, listHeight: null };
+const PANE_MIN = { side: 150, list: 220, listHeight: 100, reader: 280, readerHeight: 120 };
+
+/** Put the stored sizes into the CSS variables of the window grid. */
+function applyPaneSizes() {
+  const p = state.settings.paneSizes || {};
+  const app = $('#app');
+  if (!app) return;
+  app.style.setProperty('--side-w', `${p.side || PANE_DEFAULTS.side}px`);
+  app.style.setProperty('--list-w', `${p.list || PANE_DEFAULTS.list}px`);
+  if (p.listHeight) app.style.setProperty('--list-h', `${p.listHeight}px`);
+  else app.style.removeProperty('--list-h');
+}
+
+/**
+ * The handles between sidebar, list and reading pane: drag with the mouse
+ * (or a finger), arrow keys move in steps of 16 px (Shift: 64), a
+ * double-click or Home restores the default size. The new size is stored
+ * when the drag ends.
+ */
+function initSplitters() {
+  const rows = () => document.body.classList.contains('pane-bottom');
+  // Which size a handle changes, and its allowed range in this window.
+  const target = (el) => {
+    const sizes = state.settings.paneSizes || {};
+    const side = $('#sidebar').getBoundingClientRect().width;
+    if (el.id === 'split-side') {
+      const rest = rows() || document.body.classList.contains('pane-off') ? PANE_MIN.reader : PANE_MIN.list + PANE_MIN.reader;
+      return { key: 'side', min: PANE_MIN.side, max: Math.max(PANE_MIN.side, Math.min(600, window.innerWidth - rest)), now: side, sizes };
+    }
+    if (rows()) {
+      return { key: 'listHeight', min: PANE_MIN.listHeight, max: Math.max(PANE_MIN.listHeight, window.innerHeight - PANE_MIN.readerHeight),
+        now: $('#list-pane').getBoundingClientRect().height, sizes };
+    }
+    return { key: 'list', min: PANE_MIN.list, max: Math.max(PANE_MIN.list, window.innerWidth - side - PANE_MIN.reader),
+      now: $('#list-pane').getBoundingClientRect().width, sizes };
+  };
+  const set = (key, value) => {
+    state.settings.paneSizes = { ...(state.settings.paneSizes || {}) };
+    if (value == null) delete state.settings.paneSizes[key];
+    else state.settings.paneSizes[key] = Math.round(value);
+    applyPaneSizes();
+  };
+  const save = () => guard(() => api.saveSettings({ paneSizes: state.settings.paneSizes }).then((s) => { state.settings = s; }));
+  const clamp = (v, t) => Math.min(t.max, Math.max(t.min, v));
+  for (const el of document.querySelectorAll('.splitter')) {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const t0 = target(el);
+      const startPos = t0.key === 'listHeight' ? e.clientY : e.clientX;
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('dragging');
+      document.body.classList.add('resizing');
+      document.body.classList.toggle('rows', t0.key === 'listHeight');
+      const move = (ev) => {
+        const pos = t0.key === 'listHeight' ? ev.clientY : ev.clientX;
+        set(t0.key, clamp(t0.now + pos - startPos, t0));
+      };
+      const up = () => {
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+        el.classList.remove('dragging');
+        document.body.classList.remove('resizing', 'rows');
+        save();
+      };
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    });
+    el.addEventListener('dblclick', () => { set(target(el).key, null); save(); });
+    el.addEventListener('keydown', (e) => {
+      const t0 = target(el);
+      const back = t0.key === 'listHeight' ? 'ArrowUp' : 'ArrowLeft';
+      const forth = t0.key === 'listHeight' ? 'ArrowDown' : 'ArrowRight';
+      if (e.key === 'Home') { e.preventDefault(); set(t0.key, null); save(); return; }
+      if (e.key !== back && e.key !== forth) return;
+      e.preventDefault();
+      const step = (e.shiftKey ? 64 : 16) * (e.key === back ? -1 : 1);
+      set(t0.key, clamp(t0.now + step, t0));
+      save();
+    });
+  }
 }
 
 /** Change display settings (menu View or the settings) and keep them. */
@@ -330,6 +420,64 @@ async function loadSidebar() {
   }));
   renderGroupSwitch();
   renderSidebar();
+  for (const a of state.accounts) if (a.offlineFolders?.length) loadOfflineStatus(a.id);
+}
+
+/* --- Folders kept offline (point 28) ---------------------------------- */
+
+/** State of the offline folders: accountId -> { folder: { count, cached, bytes, state, done, total } }. */
+const offlineStatus = {};
+
+/** The small download mark behind the name of a folder kept offline. */
+function offlinePin(accountId, path) {
+  const el = document.createElement('span');
+  el.className = 'offline-pin';
+  el.dataset.acc = accountId;
+  el.dataset.path = path;
+  el.innerHTML = icon('download');
+  updateOfflinePin(el);
+  return el;
+}
+
+/** Tooltip and look of a mark: downloading, complete, waiting for a connection. */
+function updateOfflinePin(el) {
+  const st = offlineStatus[el.dataset.acc]?.[el.dataset.path];
+  const running = st?.state === 'running';
+  el.classList.toggle('busy', running);
+  el.classList.toggle('warn', !!st && (st.state === 'error' || st.cacheOff));
+  let text = t('offlineKept');
+  if (st?.cacheOff) text = t('errCacheOff');
+  else if (running) text = st.total ? t('offlineSyncing', { done: st.done, total: st.total }) : t('offlineListing');
+  else if (st?.state === 'offline') text = t('offlineWaiting');
+  else if (st?.state === 'error') text = t('offlineError');
+  else if (st) text = t('offlineReady', { cached: st.cached, count: st.count, size: fmtSize(st.bytes || 0) });
+  el.title = text;
+  el.setAttribute('aria-label', text);
+}
+
+async function loadOfflineStatus(accountId) {
+  offlineStatus[accountId] = await api.offlineStatus(accountId).catch(() => ({})) || {};
+  document.querySelectorAll('.offline-pin').forEach(updateOfflinePin);
+}
+
+/** Progress from the background process. */
+function onOfflineProgress(p) {
+  const all = offlineStatus[p.accountId] || (offlineStatus[p.accountId] = {});
+  all[p.folder] = { ...all[p.folder], ...p };
+  if (p.state === 'running') document.querySelectorAll('.offline-pin').forEach(updateOfflinePin);
+  else loadOfflineStatus(p.accountId);
+}
+
+/** Keep a folder completely available offline, or stop doing so. */
+async function setOfflineFolder(acc, f, on) {
+  const list = await guard(() => api.setOfflineFolder(acc.id, f.path, on));
+  if (!list) return;
+  acc.offlineFolders = list;
+  const stored = state.accounts.find((a) => a.id === acc.id);
+  if (stored) stored.offlineFolders = list;
+  toast(t(on ? 'offlineOn' : 'offlineOff', { name: folderName(f) }));
+  renderSidebar();
+  loadOfflineStatus(acc.id);
 }
 
 /** Restored from a backup, still without password or sign-in. */
@@ -921,6 +1069,7 @@ function renderSidebar() {
         twisty: x.children ? (x.collapsed ? 'closed' : 'open') : null,
         onToggle: () => toggleCollapsed(folderKey(acc.id, f.path))
       });
+      if ((acc.offlineFolders || []).includes(f.path)) $('.folder-label', item).append(offlinePin(acc.id, f.path));
       item.addEventListener('contextmenu', (e) => folderMenu(e, acc, f));
       makeDropTarget(item, acc.id, f.path);
       // Folders can be dragged among their siblings (same parent folder).
@@ -2126,9 +2275,37 @@ function renderSenderCheck(m) {
   badge.className = `sender-check ${info.badge}` + (info.badge ? '' : ' hidden');
   badge.innerHTML = info.badge ? `${icon(info.badge === 'pass' ? 'verified' : 'warning')}<span>${esc(info.badgeText)}</span>` : '';
   badge.title = info.badgeTitle;
-  const spoof = $('#msg-spoof');
-  spoof.classList.toggle('hidden', !info.spoof);
-  spoof.innerHTML = info.spoof ? `${icon('warning')}<span>${esc(t('senderSpoof'))}</span>` : '';
+  renderSenderWarnings(m, info);
+}
+
+/**
+ * Warnings below the sender: a display name with another address, and a
+ * first contact from a domain that looks like a known one (point 20) with
+ * a button "I know this sender" (adds the sender to the address book, so
+ * the warning does not come back).
+ */
+function renderSenderWarnings(m, info) {
+  const box = $('#msg-spoof');
+  const lines = [];
+  if (info.spoof) lines.push(`<div class="spoof-line">${icon('warning')}<span>${esc(t('senderSpoof'))}</span></div>`);
+  if (info.lookalike) {
+    lines.push(`<div class="spoof-line lookalike">${icon('warning')}<span>${esc(info.lookalike)}</span>
+      <button type="button" class="link" id="btn-known-sender">${esc(t('lookalikeKnown'))}</button></div>`);
+  }
+  box.classList.toggle('hidden', !lines.length);
+  box.innerHTML = lines.join('');
+  const known = $('#btn-known-sender');
+  if (known) {
+    known.onclick = async () => {
+      const from = (m.from || [])[0] || {};
+      if (!from.address) return;
+      if (!(await guard(() => api.addContacts([{ name: from.name || '', address: from.address }]).then(() => true)))) return;
+      m.lookalike = null;
+      known.closest('.spoof-line').remove();
+      box.classList.toggle('hidden', !box.children.length);
+      toast(t('lookalikeAdded', { address: from.address }));
+    };
+  }
 }
 
 /** One line about removed trackers, cleaned and suspicious links. */
@@ -2219,6 +2396,7 @@ async function messageAction(act) {
     case 'scheduled': return openScheduledDialog();
     case 'shortcuts': return openShortcuts();
     case 'importThunderbird': return importThunderbird();
+    case 'importPst': return importPst();
     case 'importMessages': return state.current?.type === 'folder' ? importMessagesInto(state.current.accountId, state.current.folder) : toast(t('chooseFolderFirst'), true);
     case 'exportFolder': return state.current?.type === 'folder' ? exportFolder(state.current.accountId, state.current.folder, state.current.name) : toast(t('chooseFolderFirst'), true);
     case 'backup': return backupSettings();
@@ -3069,6 +3247,10 @@ function folderMenu(e, acc, f) {
       if (!shown) await openFolder(acc.id, f);
       openFolderAttachments();
     } },
+    // Keep every message of the folder (with attachments) on this computer.
+    ...(acc.protocol === 'pop3' ? [] : [(acc.offlineFolders || []).includes(f.path)
+      ? { label: t('offlineKeepStop'), icon: 'check', action: () => setOfflineFolder(acc, f, false) }
+      : { label: t('offlineKeep'), icon: 'download', disabled: state.settings.offlineCache === false, action: () => setOfflineFolder(acc, f, true) }]),
     { label: t('importMessages'), icon: 'import', action: () => importMessagesInto(acc.id, f.path) },
     { label: t('exportFolder'), icon: 'export', action: () => exportFolder(acc.id, f.path, folderName(f)) },
     // Trash folders: delete everything in them for good (after a warning).
@@ -3145,6 +3327,87 @@ async function importMessagesInto(accountId, folder) {
   await refreshCounts([{ accountId }]);
   if (state.current?.accountId === accountId && state.current.folder === folder) loadMessages(false, true);
 }
+
+/**
+ * Import an Outlook data file (.pst/.ost, point 16): choose the file, then
+ * the folders, the account and the name of the new folder the tree is
+ * copied into; contacts can go into the address book. The import runs in
+ * the background processes; the dialog shows the progress and can stop it
+ * (an interrupted import can be started again: messages already copied
+ * are skipped).
+ */
+async function importPst() {
+  const accounts = state.accounts.filter((a) => a.protocol !== 'smtp');
+  if (!accounts.length) { toast(t('noAccounts'), true); return; }
+  const info = await guard(() => api.pickPst());
+  if (!info) return;
+  if (!info.folders.length && !info.contacts) { await api.closePst(); toast(t('pstEmpty'), true); return; }
+  const dlg = $('#modal');
+  const preferred = state.current?.accountId && accounts.some((a) => a.id === state.current.accountId) ? state.current.accountId : accounts[0].id;
+  const total = info.folders.reduce((n, f) => n + f.count, 0);
+  const fileName = info.file.replace(/\.(pst|ost)$/i, '');
+  dlg.innerHTML = `
+    <div class="modal-head">${esc(t('importPst'))}</div>
+    <div class="modal-body pst-import">
+      <p class="hint">${esc(t('pstFound', { file: info.file, n: total, c: info.contacts }))}</p>
+      <label class="field">${esc(t('pstTargetAccount'))} <select name="account">${accounts.map((a) =>
+        `<option value="${esc(a.id)}" ${a.id === preferred ? 'selected' : ''}>${esc(accountLabel(a))} (${esc(a.email)})</option>`).join('')}</select></label>
+      <label class="field">${esc(t('pstTargetFolder'))} <input name="target" value="${esc(t('pstDefaultFolder', { name: fileName }))}" maxlength="200"></label>
+      <fieldset class="pst-folders"><legend>${esc(t('pstFolders'))}</legend>
+        ${info.folders.map((f, i) => `<label class="check" style="padding-left:${(f.path.length - 1) * 18}px">
+          <input type="checkbox" data-i="${i}" ${f.count ? 'checked' : 'disabled'}> <span>${esc(f.path[f.path.length - 1])}</span>
+          <span class="muted">${f.count ? esc(String(f.count)) : ''}</span></label>`).join('') || `<p class="muted">${esc(t('pstNoMail'))}</p>`}
+      </fieldset>
+      ${info.contacts ? `<label class="check"><input type="checkbox" name="contacts" checked> ${esc(t('pstContacts', { n: info.contacts }))}</label>` : ''}
+      <p class="hint">${esc(t('pstHint'))}</p>
+      <div class="pst-progress hidden"><progress max="1" value="0"></progress><span class="pst-status muted"></span></div>
+    </div>
+    <div class="modal-foot"><span class="spacer"></span>
+      <button id="pst-cancel">${esc(t('cancel'))}</button>
+      <button id="pst-start" class="primary">${icon('import')}<span>${esc(t('importAction'))}</span></button></div>`;
+  dlg.dataset.kind = 'pst';
+  let running = false;
+  let closed = false;
+  const bar = $('.pst-progress progress', dlg);
+  const status = $('.pst-status', dlg);
+  pstProgressHandler = ({ done, total: n, folder }) => {
+    if (closed) return;
+    bar.max = Math.max(1, n);
+    bar.value = done;
+    status.textContent = t('pstProgress', { done, total: n, folder });
+  };
+  dlg.onclose = () => { closed = true; delete dlg.dataset.kind; dlg.onclose = null; if (!running) api.closePst(); };
+  $('#pst-cancel', dlg).onclick = () => {
+    if (running) { api.cancelPst(); $('#pst-cancel', dlg).disabled = true; status.textContent = t('pstStopping'); } else dlg.close();
+  };
+  $('#pst-start', dlg).onclick = async () => {
+    const folders = [...dlg.querySelectorAll('.pst-folders input:checked')].map((c) => info.folders[+c.dataset.i]);
+    const contacts = !!$('[name="contacts"]', dlg)?.checked;
+    if (!folders.length && !contacts) { toast(t('pstChooseSomething'), true); return; }
+    const accountId = $('[name="account"]', dlg).value;
+    const target = $('[name="target"]', dlg).value.trim() || t('pstDefaultFolder', { name: fileName });
+    running = true;
+    dlg.querySelectorAll('.pst-import input, .pst-import select').forEach((el) => { el.disabled = true; });
+    $('#pst-start', dlg).disabled = true;
+    $('.pst-progress', dlg).classList.remove('hidden');
+    bar.max = Math.max(1, folders.reduce((n, f) => n + f.count, 0));
+    status.textContent = t('pstStarting');
+    const r = await guard(() => api.importPst(accountId, { target, folders, contacts }));
+    running = false;
+    if (dlg.open && dlg.dataset.kind === 'pst') dlg.close();
+    if (!r) return;
+    const parts = [t('pstDone', { n: r.messages })];
+    if (r.duplicates) parts.push(t('pstDuplicates', { n: r.duplicates }));
+    if (r.failed) parts.push(t('pstFailed', { n: r.failed }));
+    if (r.contacts) parts.push(t('pstContactsDone', { n: r.contacts }));
+    toast(`${r.cancelled ? `${t('pstCancelled')} ` : ''}${parts.join(' · ')}`, !!r.failed);
+    await loadSidebar();
+    if (r.contacts) { addressBookRefresh(); contactPhotosChanged(); }
+  };
+  dlg.showModal();
+}
+/** Progress of a running import (set by importPst). */
+let pstProgressHandler = () => {};
 
 async function exportFolder(accountId, folder, name) {
   const n = await guard(() => api.exportFolder(accountId, folder, name));
@@ -3375,6 +3638,7 @@ function openSettings() {
       <div class="row sub-option" id="s-lists-row"><span id="s-lists-info" class="hint"></span><span class="spacer"></span>
         <button id="s-lists-reset">${icon('unsubscribe')}<span>${esc(t('resetNewsletterNotes'))}</span></button></div>
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
+      <label class="check"><input type="checkbox" name="phishingHint"> ${esc(t('phishingHintSetting'))}</label>
       <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
       <label class="check indent"><input type="checkbox" name="offlineDownload"> ${esc(t('offlineDownload'))}</label>
       <label class="check indent"><input type="checkbox" name="systemSearch"> ${esc(t('systemSearchSetting'))}</label>
@@ -3454,6 +3718,7 @@ function openSettings() {
     toast(t('newsletterNotesReset'));
   };
   f('trackingProtection').checked = s.trackingProtection !== false;
+  f('phishingHint').checked = s.phishingHint !== false;
   f('offlineCache').checked = s.offlineCache !== false;
   f('offlineDownload').checked = s.offlineDownload !== false;
   f('offlineDownload').disabled = !f('offlineCache').checked;
@@ -3522,6 +3787,7 @@ function openSettings() {
       confirmDelete: f('confirmDelete').checked,
       newsletterNote: f('newsletterNote').checked,
       trackingProtection: f('trackingProtection').checked,
+      phishingHint: f('phishingHint').checked,
       offlineCache: f('offlineCache').checked,
       offlineDownload: f('offlineDownload').checked,
       systemSearch: f('systemSearch').checked && f('offlineCache').checked,
@@ -3665,6 +3931,7 @@ async function init() {
   document.body.classList.add(state.info.platform);
   applyIcons();
   applyLanguage();
+  initSplitters();
   // Standard tags get their names in the language in use (see tags.js).
   await nameDefaultTags();
 
@@ -3761,6 +4028,8 @@ async function init() {
   api.onStateChanged(onStateChanged);
   api.onComposeFor(composeFor);
   api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
+  api.onPstProgress((p) => pstProgressHandler(p));
+  api.onOfflineProgress(onOfflineProgress);
 
   // Fast start: show the cached folders and messages at once, then ask the
   // servers (loadMessages() itself shows the cache first, then the server).

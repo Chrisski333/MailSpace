@@ -52,7 +52,8 @@ input, select, textarea {
  * row grew with the content and everything below the window edge was cut off
  * instead of becoming scrollable (bug fixed in 2.0.0).
  */
-#app { display: grid; grid-template-columns: 264px 360px 1fr; grid-template-rows: minmax(0, 1fr); height: 100vh; }
+#app { --side-w: 264px; --list-w: 360px; --list-h: 40%;
+  display: grid; grid-template-columns: minmax(150px, var(--side-w)) minmax(220px, var(--list-w)) minmax(280px, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; }
 #sidebar, #list-pane, #reader { min-height: 0; overflow: hidden; }
 
 /* Sidebar */
@@ -299,7 +300,11 @@ kbd { font-family: ui-monospace, monospace; font-size: 12px; border: 1px solid v
 .sender-check .icon { width: 14px; height: 14px; }
 .sender-check.pass { background: #e3f4e8; color: #11632e; }
 .sender-check.fail { background: #fde7e9; color: #9b1020; }
-.sender-spoof { margin-top: 6px; font-size: 13px; color: #9b1020; display: flex; gap: 6px; align-items: center; }
+.sender-spoof { margin-top: 6px; font-size: 13px; color: #9b1020; display: flex; flex-direction: column; gap: 4px; }
+.sender-spoof .spoof-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.sender-spoof .spoof-line > span { flex: 1 1 260px; }
+.sender-spoof .spoof-line.lookalike { padding: 6px 8px; border: 1px solid currentColor; border-radius: 6px; }
+.sender-spoof button.link { color: inherit; text-decoration: underline; font-size: 12px; }
 .sender-spoof .icon { width: 16px; height: 16px; flex: none; }
 .privacy-note { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted, #667); padding: 4px 18px; border-bottom: 1px solid var(--border); }
 .privacy-note .icon { width: 14px; height: 14px; flex: none; }
@@ -468,14 +473,14 @@ body.fs-larger #sidebar, body.fs-larger #list-pane, body.fs-larger #reader { zoo
 
 
 /* Reading pane below the list: the list on top, the message below it. */
-body.pane-bottom #app { grid-template-columns: 264px 1fr; grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+body.pane-bottom #app { grid-template-columns: minmax(150px, var(--side-w)) minmax(280px, 1fr); grid-template-rows: minmax(100px, var(--list-h)) minmax(120px, 1fr);
   grid-template-areas: "side list" "side reader"; }
 body.pane-bottom #sidebar { grid-area: side; }
 body.pane-bottom #list-pane { grid-area: list; border-right: none; border-bottom: 1px solid var(--border); }
 body.pane-bottom #reader { grid-area: reader; }
 /* No reading pane: the list uses the whole width; messages open in their
    own window (double-click or Enter). */
-body.pane-off #app { grid-template-columns: 264px 1fr; }
+body.pane-off #app { grid-template-columns: minmax(150px, var(--side-w)) minmax(280px, 1fr); }
 body.pane-off #reader { display: none; }
 body.pane-off #list-pane { border-right: none; }
 
@@ -606,3 +611,38 @@ button.danger-btn:hover { filter: brightness(1.1); }
   border: 2px solid var(--muted); border-top-color: transparent; animation: spin 0.8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #a-discover { margin-top: 6px; }
+
+/* --- Resizable panes (3.2.2) -------------------------------------------------
+   A thin handle on the right edge of the sidebar and of the message list
+   (with the reading pane below the list: on its bottom edge). Drag it to
+   change the width, double-click for the default, arrow keys move it in
+   steps. The sizes are kept in settings.paneSizes. */
+#sidebar, #list-pane { position: relative; }
+.splitter { position: absolute; top: 0; right: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; touch-action: none; }
+.splitter::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: 2px; background: transparent; transition: background .15s; }
+.splitter:hover::after, .splitter:focus-visible::after, .splitter.dragging::after { background: var(--accent); }
+.splitter:focus-visible { outline: none; }
+body.pane-bottom #split-list { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 6px; cursor: row-resize; }
+body.pane-bottom #split-list::after { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 2px; }
+body.pane-off #split-list, body.message-window .splitter { display: none; }
+body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
+body.resizing.rows, body.resizing.rows * { cursor: row-resize !important; }
+/* While dragging, the message (an iframe) must not catch the mouse. */
+body.resizing iframe { pointer-events: none; }
+
+/* Folders kept offline: a small mark behind the name (point 28). */
+.offline-pin { display: inline-flex; margin-left: 4px; opacity: .55; flex: none; }
+.offline-pin .icon { width: 13px; height: 13px; }
+.offline-pin.busy { opacity: 1; color: var(--accent); animation: offline-pulse 1.2s ease-in-out infinite; }
+.offline-pin.warn { opacity: 1; color: #b25e00; }
+@keyframes offline-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .offline-pin.busy { animation: none; } }
+
+/* Import of Outlook data files (point 16). */
+.pst-import { display: flex; flex-direction: column; gap: 10px; min-width: 520px; }
+.pst-folders { max-height: 42vh; overflow: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+.pst-folders label.check { display: flex; gap: 6px; align-items: center; }
+.pst-folders label.check .muted { margin-left: auto; font-variant-numeric: tabular-nums; }
+.pst-progress { display: flex; flex-direction: column; gap: 4px; }
+.pst-progress progress { width: 100%; accent-color: var(--accent); }
+.folder-label .offline-pin .icon { color: inherit; }

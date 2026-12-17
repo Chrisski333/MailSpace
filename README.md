@@ -95,6 +95,28 @@ inspired by Apple Mail and Mozilla Thunderbird.
   SRV record), DNS **SRV** records (RFC 6186/8314, JMAP) and finally common server names
   (`imap.`/`mail.`/`smtp.`). Only HTTPS is used, and only encrypted servers are accepted. The result
   is filled in and can be changed before the account is added
+- **Import Outlook data files** (File → Import/Export → "Import Outlook data file (.pst)…"):
+  reads `.pst` and `.ost` files (Unicode and ANSI) directly, without Outlook. Choose the target
+  account, the name of a new folder and which folders to import; the folder structure is kept below
+  the new folder, read / flagged / answered states and dates are kept, attachments, inline images
+  and attached e-mails are included. Contacts can be added to the address book. Messages that are
+  already in the target folder (same Message-ID) are skipped, so an interrupted import can simply be
+  started again. Calendar items, tasks and notes are not imported. Uses
+  [pst-extractor](https://github.com/epfromer/pst-extractor) (MIT)
+- **Phishing hint at first contact**: when a message comes from an address that is not yet in the
+  address book and its domain looks almost like the domain of a contact or of one of your own
+  accounts (other alphabet characters such as Cyrillic "а", `rn` instead of `m`, one typo, a different
+  ending such as `.co` instead of `.com`, or the known name inside a longer domain), the reading pane
+  shows a warning. The check runs only on this computer. "I know this sender" adds the address to the
+  address book; the hint can be switched off in the settings
+- **Keep folders offline** (folder context menu → "Keep available offline"): all messages of the
+  folder are downloaded completely, with attachments (up to 50 MB per message), and kept up to date
+  every 10 minutes, so they can be read and searched without a connection. A small symbol next to the
+  folder shows the state. Needs the local cache (settings: "offline cache"); not needed for POP3 accounts
+- **Resizable panes**: drag the border between the sidebar, the message list and the reading pane
+  to change their width (or height with the reading pane at the bottom). Double-click a border to
+  reset it; with the keyboard, focus the border and use the arrow keys (Shift: larger steps, Home:
+  reset). The sizes are remembered
 - Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, **Fastmail** and other

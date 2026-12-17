@@ -12,6 +12,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const impex = require('../impex');
+const pst = require('../pst');
 
 /** Messages handed over per importNext() call. */
 const IMPORT_BATCH = 20;
@@ -65,6 +66,51 @@ function create() {
       const fd = exports.get(handle);
       exports.delete(handle);
       if (fd != null) fs.closeSync(fd);
+      return true;
+    },
+
+    /**
+     * Open an Outlook data file (.pst/.ost): its mail folders with message
+     * counts and the number of contacts. See pst.js.
+     */
+    pstOpen(file) {
+      const handle = next++;
+      const file$ = pst.open(file);
+      try {
+        const info = pst.listFolders(file$);
+        imports.set(handle, { pst: file$, readers: new Map() });
+        return { handle, ...info };
+      } catch (err) {
+        pst.close(file$);
+        throw err;
+      }
+    },
+
+    /**
+     * The next messages of a folder of an opened data file:
+     * [{ raw, flags, messageId }], an empty list at the end, and the number
+     * of messages that could not be read (damaged entries).
+     */
+    async pstNext(handle, folderId, count = IMPORT_BATCH) {
+      const open = imports.get(handle);
+      if (!open?.pst) throw new Error('Outlook data file is not open');
+      if (!open.readers.has(folderId)) open.readers.set(folderId, pst.messagesOf(open.pst, folderId));
+      const reader = open.readers.get(folderId);
+      const messages = await reader.next(Math.max(1, Math.min(count, 100)));
+      return { messages, skipped: reader.skipped() };
+    },
+
+    /** The contacts of an opened data file (address book shape). */
+    pstContacts(handle) {
+      const open = imports.get(handle);
+      if (!open?.pst) throw new Error('Outlook data file is not open');
+      return pst.contactsOf(open.pst);
+    },
+
+    pstClose(handle) {
+      const open = imports.get(handle);
+      imports.delete(handle);
+      if (open?.pst) pst.close(open.pst);
       return true;
     },
 

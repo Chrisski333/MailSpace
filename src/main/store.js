@@ -47,6 +47,8 @@ const DEFAULTS = {
     // Remove tracking pixels and tracking parameters of links even when
     // remote images are loaded (see renderer/render.js).
     trackingProtection: true,
+    // Warn about first contacts from domains that look like known ones (lookalike.js).
+    phishingHint: true,
     // Local cache for a fast start, offline reading and full-text search
     // (see cache.js); "offlineDownload" also fetches new messages in the
     // background so they can be read without a connection.
@@ -72,6 +74,9 @@ const DEFAULTS = {
     compactList: false,
     // Contact photos (or initials) in the message list.
     listPhotos: true,
+    // Widths of the sidebar and message list, height of the list with the
+    // reading pane below it (pixels; dragged by the user, see app.js).
+    paneSizes: {},
     readingPane: 'right',
     // Warnings (3.1.2): ask before moving messages to the trash and before
     // deleting them permanently (also "Empty trash"). Each can be switched
@@ -248,6 +253,14 @@ function cleanSettings(settings) {
   if (!FONT_SIZES.includes(settings.fontSize)) settings.fontSize = 'normal';
   settings.compactList = settings.compactList === true;
   settings.listPhotos = settings.listPhotos !== false;
+  settings.phishingHint = settings.phishingHint !== false;
+  {
+    // Pane sizes: whole pixels within sensible limits, unknown keys dropped.
+    const p = settings.paneSizes && typeof settings.paneSizes === 'object' ? settings.paneSizes : {};
+    const px = (v, min, max) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= min && n <= max ? n : undefined; };
+    settings.paneSizes = Object.fromEntries(Object.entries({ side: px(p.side, 150, 600), list: px(p.list, 220, 1400), listHeight: px(p.listHeight, 100, 1600) })
+      .filter(([, v]) => v !== undefined));
+  }
   if (!READING_PANES.includes(settings.readingPane)) settings.readingPane = 'right';
   // Warnings and notes are on unless switched off explicitly.
   for (const k of ['confirmTrash', 'confirmDelete', 'newsletterNote']) settings[k] = settings[k] !== false;
@@ -325,6 +338,11 @@ function cleanAccount(record) {
     // Days after which trash and junk are emptied automatically (0 = never).
     const days = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(n, 3650) : 0; };
     record.cleanup = { trash: days(record.cleanup?.trash), junk: days(record.cleanup?.junk) };
+  }
+  if ('offlineFolders' in record) {
+    // Folders kept completely available offline (point 28): folder paths.
+    const list = Array.isArray(record.offlineFolders) ? record.offlineFolders : [];
+    record.offlineFolders = [...new Set(list.filter((p) => typeof p === 'string' && p && p.length <= 1000))].slice(0, 200);
   }
   if ('pageSize' in record) {
     const size = record.pageSize === 'all' ? 'all' : Number(record.pageSize);
@@ -497,6 +515,21 @@ function saveAccount(account) {
   else data.accounts.push(record);
   save();
   return id;
+}
+
+/**
+ * Keep a folder completely available offline, or not (point 28).
+ * @returns {string[]} the account's offline folders afterwards
+ */
+function setOfflineFolder(accountId, folder, on) {
+  const acc = load().accounts.find((a) => a.id === accountId);
+  if (!acc) throw Object.assign(new Error('Unknown account'), { code: 'NOT_FOUND' });
+  const list = new Set(acc.offlineFolders || []);
+  if (on) list.add(String(folder)); else list.delete(String(folder));
+  acc.offlineFolders = [...list];
+  cleanAccount(acc);
+  save();
+  return acc.offlineFolders;
 }
 
 /**
@@ -696,6 +729,7 @@ function importBackup(backup) {
 }
 
 module.exports = {
+  setOfflineFolder,
   exportBackup, importBackup,
   listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,

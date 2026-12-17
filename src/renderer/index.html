@@ -37,6 +37,8 @@
         <button id="btn-add-account"><span data-icon="add"></span><span data-i18n="addAccount"></span></button>
         <button id="btn-settings" class="icon-btn" data-i18n-title="settings"><span data-icon="settings"></span></button>
       </div>
+      <!-- Drag to change the width of the sidebar (double-click: default) -->
+      <div class="splitter" id="split-side" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-title="dragToResize"></div>
     </aside>
 
     <!-- Message list -->
@@ -59,6 +61,8 @@
       <!-- Shown while an account of the list has no connection -->
       <div id="offline-note" class="offline-note hidden"><span data-icon="offline"></span><span data-i18n="offlineNote"></span></div>
       <ul id="message-list"></ul>
+      <!-- Drag to change the width of the list (reading pane below: its height) -->
+      <div class="splitter" id="split-list" role="separator" aria-orientation="vertical" tabindex="0" data-i18n-title="dragToResize"></div>
     </section>
 
     <!-- Reading pane -->

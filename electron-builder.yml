@@ -9,6 +9,8 @@ files:
   - src/**/*
   - package.json
   - "!**/*.map"
+  # pst-extractor ships ~47 MB of sample Outlook files with its example code.
+  - "!node_modules/pst-extractor/example/**"
 asar: true
 # Update channel: releases of the public GitHub repository. electron-builder
 # writes app-update.yml into the app and latest*.yml next to the installers;

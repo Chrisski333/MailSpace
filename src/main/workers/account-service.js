@@ -41,6 +41,8 @@ const METHODS = new Set(['listFolders', 'listMessages', 'rawMessage', 'setFlags'
 const PREFETCH_MAX = 10 * 1024 * 1024;
 /** Sources per bulk download: bounds the memory a large folder needs. */
 const PREFETCH_CHUNK = 50;
+/** Largest message kept for folders the user keeps offline (with attachments). */
+const OFFLINE_MAX = 50 * 1024 * 1024;
 /** Page size of the background folder sync (newest messages of each folder). */
 const SYNC_PAGE = DEFAULT_PAGE_SIZE;
 
@@ -123,6 +125,41 @@ function create(ctx) {
           }
         }
       });
+      return true;
+    },
+
+    /**
+     * Folders the user keeps available offline (point 28): every message of
+     * the folder, with attachments, not only the newest ones. The complete
+     * listing is stored (messages deleted on the server leave the cache),
+     * then every missing source is downloaded. Progress goes to the main
+     * process as 'offlineProgress' events: { accountId, folder, done,
+     * total, state: 'running' | 'done' | 'offline' | 'error' }.
+     */
+    syncOffline(account, paths) {
+      const backend = BACKENDS[backendName(account)];
+      const report = (folder, state, done = 0, total = 0) => ctx.main.emit('offlineProgress', { accountId: account.id, folder, state, done, total });
+      for (const folder of paths) {
+        enqueue(async () => {
+          const c = await cache();
+          try {
+            report(folder, 'running');
+            const res = await backend.listMessages(account, folder, 0, '', { pageSize: 'all' });
+            await c.call('saveList', account.id, folder, 0, res);
+            const wanted = res.messages.filter((m) => !m.size || m.size <= OFFLINE_MAX).map((m) => m.uid);
+            const missing = await c.call('missingRaw', account.id, folder, wanted);
+            const total = missing.length;
+            report(folder, 'running', 0, total);
+            for (let i = 0; i < missing.length; i += PREFETCH_CHUNK) {
+              await download(account, backend, folder, missing.slice(i, i + PREFETCH_CHUNK));
+              report(folder, 'running', Math.min(i + PREFETCH_CHUNK, total), total);
+            }
+            report(folder, 'done', total, total);
+          } catch (err) {
+            report(folder, offline(err) ? 'offline' : 'error');
+          }
+        });
+      }
       return true;
     },
 
