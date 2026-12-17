@@ -302,7 +302,9 @@ function replyDraft(m, all) {
       `<blockquote type="cite">${safeQuoteHtml(m)}</blockquote>`,
     inReplyTo: m.messageId,
     references: [...m.references, m.messageId].filter(Boolean),
-    replyTo: { folder: m.summary.folder, uid: m.uid }
+    replyTo: { folder: m.summary.folder, uid: m.uid },
+    // The answer to an encrypted message is encrypted too.
+    security: m.security?.encrypted && !m.security.error ? { encrypt: true } : undefined
   };
 }
 
@@ -313,7 +315,9 @@ function forwardDraft(m) {
     accountId: m.summary.accountId,
     subject: /^(fwd?|wg|tr|vs|i):/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
     // data-ms-quote marks the forwarded part (see mentionsAttachment).
-    html: `<p><br></p><div data-ms-quote="1"><p>-------- ${esc(t('fwdHeader'))} --------<br>${head}</p>${safeQuoteHtml(m)}</div>`
+    html: `<p><br></p><div data-ms-quote="1"><p>-------- ${esc(t('fwdHeader'))} --------<br>${head}</p>${safeQuoteHtml(m)}</div>`,
+    // Forwarding an encrypted message: encrypted again where possible.
+    security: m.security?.encrypted && !m.security.error ? { encrypt: true } : undefined
   };
 }
 
@@ -331,7 +335,8 @@ async function editDraft(m) {
     inReplyTo: m.inReplyTo || undefined,
     references: m.references,
     attachments,
-    draftRef: { folder, uid: m.uid }
+    draftRef: { folder, uid: m.uid },
+    security: m.draftSecurity || undefined
   });
 }
 
@@ -481,6 +486,9 @@ function openCompose(draft = {}) {
           <option value="low" ${draft.priority === 'low' ? 'selected' : ''}>${esc(t('priorityLow'))}</option></select></label>
         <label class="check"><input type="checkbox" name="receipt" ${draft.receipt ? 'checked' : ''}> ${icon('receipt')}<span>${esc(t('requestReceipt'))}</span></label>
         <label class="check" title="${esc(t('plainTextHint'))}"><input type="checkbox" name="plain" data-local="1"> ${icon('plainText')}<span>${esc(t('plainText'))}</span></label>
+        <label class="check crypto-opt" data-crypto="encrypt"><input type="checkbox" name="encrypt"> ${icon('lock')}<span>${esc(t('encrypt'))}</span></label>
+        <label class="check crypto-opt" data-crypto="sign"><input type="checkbox" name="sign"> ${icon('seal')}<span>${esc(t('sign'))}</span></label>
+        <span id="c-crypto" class="crypto-status hint" aria-live="polite"></span>
         <label class="spell hidden" title="${esc(t('spellLanguage'))}">${icon('spell')}<select name="spell" data-local="1" aria-label="${esc(t('spellLanguage'))}"></select></label>
       </div>
       <div class="editor-tools">${FORMAT_TOOLS.map((x) => (x === '|' ? '<span class="sep"></span>'
@@ -541,6 +549,79 @@ function openCompose(draft = {}) {
   });
   // Completion of addresses from the address book (contacts.js).
   for (const n of ['to', 'cc', 'bcc']) attachAddressCompletion(field(n));
+
+  /* --- Encryption and signature (point 19, see main/mailcrypt.js) --- */
+  // The main process says what is possible for the recipients (own keys,
+  // keys of the recipients, looked up in their Web Key Directory). The
+  // switches follow the account's preferences until the user changes them.
+  const cryptoState = {
+    plan: null, seq: 0, timer: null, looking: false,
+    touchedEncrypt: draft.security?.encrypt != null, touchedSign: draft.security?.sign != null
+  };
+  if (draft.security) {
+    field('encrypt').checked = !!draft.security.encrypt;
+    field('sign').checked = !!draft.security.sign;
+  }
+  const recipientList = () => [...new Set(['to', 'cc', 'bcc']
+    .flatMap((n) => field(n).value.match(/[^\s<>,;"'()]+@[^\s<>,;"'()]+\.[^\s<>,;"'()]+/g) || [])
+    .map((a) => a.toLowerCase()))];
+  const methodName = (m) => (m === 'smime' ? 'S/MIME' : 'OpenPGP');
+  const showCrypto = () => {
+    const p = cryptoState.plan;
+    // Until the first answer arrives the switches stay as they are.
+    const hasOwn = p ? !!(p.own.pgp || p.own.smime) : true;
+    for (const n of ['encrypt', 'sign']) {
+      const box = field(n);
+      box.disabled = !hasOwn;
+      if (!hasOwn) box.checked = false;
+      box.closest('label').title = hasOwn ? t(n === 'encrypt' ? 'encryptTip' : 'signTip') : t('cryptoNoOwnKey');
+      box.closest('label').classList.toggle('on', box.checked);
+    }
+    const out = $('#c-crypto', dlg);
+    out.className = 'crypto-status hint';
+    let text = '';
+    if (cryptoState.looking) text = t('cryptoLooking');
+    else if (p && field('encrypt').checked) {
+      if (!recipientList().length) text = '';
+      else if (p.encryptMethod) { text = t('cryptoWillEncrypt', { method: methodName(p.encryptMethod) }); out.classList.add('ok'); }
+      else {
+        const missing = (p.own.pgp ? p.pgp : p.smime).missing;
+        text = t('cryptoMissing', { list: missing.join(', ') });
+        out.classList.add('warn');
+      }
+    } else if (p && field('sign').checked && p.signMethod) text = t('cryptoWillSign', { method: methodName(p.signMethod) });
+    out.textContent = text;
+  };
+  /** Ask the main process again; `lookup` also searches missing keys online. */
+  const refreshCrypto = async (lookup = false) => {
+    const seq = ++cryptoState.seq;
+    const list = recipientList();
+    if (lookup && list.length) { cryptoState.looking = true; showCrypto(); }
+    const plan = await api.cryptoPlan(fromAcc(), list, lookup).catch(() => null);
+    if (seq !== cryptoState.seq || !dlg.open) return;
+    cryptoState.looking = false;
+    cryptoState.plan = plan;
+    if (plan) {
+      if (!cryptoState.touchedSign) field('sign').checked = !!(plan.prefs.sign && plan.signMethod);
+      if (!cryptoState.touchedEncrypt) {
+        field('encrypt').checked = plan.prefs.encrypt === 'always'
+          || (plan.prefs.encrypt === 'auto' && !!plan.encryptMethod && list.length > 0);
+      }
+    }
+    showCrypto();
+  };
+  for (const n of ['to', 'cc', 'bcc']) {
+    field(n).addEventListener('input', () => { clearTimeout(cryptoState.timer); cryptoState.timer = setTimeout(() => refreshCrypto(false), 600); });
+    field(n).addEventListener('change', () => refreshCrypto(true));
+  }
+  field('from').addEventListener('change', () => refreshCrypto(true));
+  field('encrypt').addEventListener('change', () => { cryptoState.touchedEncrypt = true; showCrypto(); });
+  field('sign').addEventListener('change', () => { cryptoState.touchedSign = true; showCrypto(); });
+  /** The choice for collect(): only what is possible. */
+  const securityChoice = () => ({
+    sign: field('sign').checked && !field('sign').disabled,
+    encrypt: field('encrypt').checked && !field('encrypt').disabled
+  });
 
   /* --- Formatting toolbar --- */
   document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -962,6 +1043,8 @@ function openCompose(draft = {}) {
       identity: fromIdentity(),
       priority: field('priority').value,
       receipt: field('receipt').checked,
+      // Sign / encrypt (OpenPGP or S/MIME, chosen by the main process).
+      security: securityChoice(),
       attachments: attachments.map((a) => ({ path: a.path, name: a.name }))
     };
   };
@@ -1126,6 +1209,18 @@ function openCompose(draft = {}) {
   /** Recipients present and - if an attachment is mentioned - attached? */
   const validate = async () => {
     if (!field('to').value.trim() && !field('cc').value.trim() && !field('bcc').value.trim()) { toast(t('needRecipient'), true); return false; }
+    // Encrypt, but a recipient's key is missing: send unencrypted or stop.
+    if (securityChoice().encrypt) {
+      await refreshCrypto(true);
+      const p = cryptoState.plan;
+      if (p && !p.encryptMethod) {
+        const missing = (p.own.pgp ? p.pgp : p.smime).missing;
+        if (!confirm(t('cryptoMissingAsk', { list: missing.join(', ') }))) return false;
+        field('encrypt').checked = false;
+        cryptoState.touchedEncrypt = true;
+        showCrypto();
+      }
+    }
     if (!attachments.length && mentionsAttachment(editor, field('subject').value)) {
       const choice = await askForgottenAttachment();
       if (choice === 'attach') $('#c-attach', dlg).click();
@@ -1200,6 +1295,7 @@ function openCompose(draft = {}) {
   if (draft.plain ?? state.settings.composeFormat === 'text') toPlain();
 
   dlg.showModal();
+  refreshCrypto(true);
   if (draft.to || draft.draftRef) {
     editor.focus();
     // Cursor at the very beginning (above the quote).

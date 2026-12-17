@@ -119,7 +119,7 @@ body.darwin .list-header { padding-top: 32px; }
 #reader { display: flex; flex-direction: column; min-width: 0; }
 .empty { margin: auto; color: var(--muted); font-size: 17px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .empty-logo { width: 96px; height: 96px; opacity: .9; }
-#reader-content { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+#reader-content { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; }
 .toolbar { display: flex; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 body.darwin .toolbar { padding-top: 32px; -webkit-app-region: drag; }
 .toolbar > * { -webkit-app-region: no-drag; }
@@ -264,6 +264,23 @@ dialog.compose .modal-body { max-height: 78vh; }
 #picker .preview audio { width: min(560px, 80vw); }
 #picker .preview video { max-width: 100%; max-height: 68vh; background: #000; border-radius: 6px; }
 #msg-attachments .att-all { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; }
+/* Dangerous attachments (3.3.0, main/attachrisk.js): red = program or
+   disguised file, orange = macros, password archive, disk image, web page. */
+#msg-attachments .att-risk-note { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; line-height: 1.4; }
+#msg-attachments .att-risk-note.danger { background: #fdecee; color: #8a0012; border: 1px solid #e8a3ab; }
+#msg-attachments .att-risk-note.warn { background: #fff4e0; color: #6b3d00; border: 1px solid #f0c27a; }
+#msg-attachments .att-risk-note .icon { flex: none; margin-top: 1px; }
+#msg-attachments .att.risky.danger .att-main { color: #b00020; border-color: #e8a3ab; }
+#msg-attachments .att.risky.warn .att-main { color: #9a5800; border-color: #f0c27a; }
+.att-table td.name.risky.danger { color: #b00020; }
+.att-table td.name.risky.warn { color: #9a5800; }
+.att-table td.name.risky .icon { vertical-align: -2px; margin-right: 4px; }
+@media (prefers-color-scheme: dark) {
+  #msg-attachments .att-risk-note.danger { background: #3a1418; color: #ffd7db; border-color: #7a2b34; }
+  #msg-attachments .att-risk-note.warn { background: #3a2a10; color: #ffe2b0; border-color: #7a5a20; }
+  #msg-attachments .att.risky.danger .att-main, .att-table td.name.risky.danger { color: #ff8a95; }
+  #msg-attachments .att.risky.warn .att-main, .att-table td.name.risky.warn { color: #ffc266; }
+}
 /* Attachments of a folder (3.1.0) */
 #picker.attachments { width: min(1000px, 94vw); }
 .att-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -646,3 +663,92 @@ body.resizing iframe { pointer-events: none; }
 .pst-progress { display: flex; flex-direction: column; gap: 4px; }
 .pst-progress progress { width: 100%; accent-color: var(--accent); }
 .folder-label .offline-pin .icon { color: inherit; }
+
+/* Link check: the real target of the link under the mouse, like the status
+   bar of a browser (render.js showLinkStatus). Never catches the mouse. */
+.link-status {
+  position: absolute; left: 8px; bottom: 6px; max-width: calc(100% - 16px); z-index: 5;
+  padding: 4px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4;
+  background: var(--bg-list); color: var(--fg); border: 1px solid var(--border);
+  box-shadow: 0 2px 8px rgba(0,0,0,.15); pointer-events: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.link-status b { font-weight: 700; }
+.link-status.warn { border-color: #b00020; background: #fff0f1; color: #5a0010; white-space: normal; }
+.link-status .ls-warn { color: #b00020; }
+@media (prefers-color-scheme: dark) {
+  .link-status.warn { background: #3a1418; color: #ffd7db; }
+  .link-status .ls-warn { color: #ff8a95; }
+}
+
+/* ------------------------------------------------------------------ */
+/* Encryption and signatures (3.3.0, keys.js)                           */
+/* ------------------------------------------------------------------ */
+/* Line below the sender: "Encrypted", "Signed by …", errors, keys */
+.security-line { display: grid; gap: 6px; margin-top: 6px; }
+.security-line.hidden { display: none; }
+.sec-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sec-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; padding: 2px 10px; border-radius: 999px; border: 1px solid transparent; }
+.sec-chip .icon { width: 14px; height: 14px; }
+.sec-chip.enc { background: #e6f4ea; color: #1b5e20; border-color: #a5d6a7; }
+.sec-chip.good { background: #e6f4ea; color: #1b5e20; border-color: #a5d6a7; }
+.sec-chip.ok { background: var(--bg-list); color: var(--fg); border-color: var(--border); }
+.sec-chip.neutral { background: var(--bg-list); color: var(--muted); border-color: var(--border); }
+.sec-chip.warn { background: #fff4e0; color: #6b3d00; border-color: #f0c27a; }
+.sec-chip.bad { background: #fdecee; color: #8a0012; border-color: #e8a3ab; }
+.sec-error, .sec-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border-radius: 6px; }
+.sec-error { background: #fdecee; color: #8a0012; border: 1px solid #e8a3ab; }
+.sec-key { background: var(--bg-list); border: 1px solid var(--border); }
+.sec-error .icon, .sec-key .icon { flex: none; }
+.sec-key span { flex: 1; min-width: 200px; }
+@media (prefers-color-scheme: dark) {
+  .sec-chip.enc, .sec-chip.good { background: #12301a; color: #b9f0c4; border-color: #2e6b3c; }
+  .sec-chip.warn { background: #3a2a10; color: #ffe2b0; border-color: #7a5a20; }
+  .sec-chip.bad, .sec-error { background: #3a1418; color: #ffd7db; border-color: #7a2b34; }
+}
+
+/* Switches in the message window */
+.compose-opts .crypto-opt.on { color: var(--accent); }
+.compose-opts .crypto-opt:has(input:disabled) { opacity: .55; }
+.crypto-status { font-size: 12px; }
+.crypto-status.ok { color: #1b7a33; }
+.crypto-status.warn { color: #b05a00; }
+@media (prefers-color-scheme: dark) {
+  .crypto-status.ok { color: #7fd99a; }
+  .crypto-status.warn { color: #ffb35c; }
+}
+
+/* The "Encryption" dialog and the signature details */
+#picker.keys-dialog { width: min(880px, 95vw); }
+#picker.keys-dialog .modal-body { max-height: 70vh; overflow: auto; display: grid; gap: 12px; }
+.tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--border); }
+.tabs [role="tab"] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 12px; color: var(--muted); }
+.tabs [role="tab"][aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.key-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.key-list > li { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; }
+.key-list .key-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.key-list .row { margin-top: 4px; gap: 6px; }
+.key-type { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; background: var(--sel); color: var(--fg); }
+.key-type.smime { background: #efe3fb; color: #4a2470; }
+@media (prefers-color-scheme: dark) { .key-type.smime { background: #3a2650; color: #e2cff7; } }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; letter-spacing: .02em; }
+.pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); }
+.inline-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.inline-form.hidden { display: none; }
+.inline-form input[type="password"] { flex: 1; min-width: 160px; }
+.inline-form .hint { flex-basis: 100%; margin: 0; }
+.warn-note { display: flex; gap: 8px; align-items: flex-start; padding: 6px 10px; border-radius: 6px; background: #fff4e0; color: #6b3d00; margin: 0; }
+@media (prefers-color-scheme: dark) { .warn-note { background: #3a2a10; color: #ffe2b0; } }
+.key-table td { vertical-align: middle; }
+.key-table tr.muted td { opacity: .6; }
+.key-details { display: grid; gap: 6px; }
+.kd-row { display: grid; grid-template-columns: 130px 1fr; gap: 10px; font-size: 13px; }
+.kd-row .mono { word-break: break-all; }
+
+/* Keys of a contact in the address book */
+.ab-keys { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 10px; display: grid; gap: 6px; }
+.ab-keys h4 { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.ab-keys h4 .icon { width: 16px; height: 16px; }
+.ab-keys h4 .link { margin-left: auto; font-weight: normal; font-size: 12.5px; }
+.ab-keys-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.ab-keys-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

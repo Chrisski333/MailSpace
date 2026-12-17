@@ -76,9 +76,20 @@
     return parts.slice(-keep).join('.');
   }
 
-  /** Host name shown as link text ("www.bank.com", "https://bank.com/x"), or ''. */
+  /**
+   * Host name shown as link text, or '':
+   *  - the whole text is an address ("www.bank.com", "https://bank.com/x"), or
+   *  - the text contains exactly one full web address with "https://" or
+   *    "www." ("Sign in at https://www.bank.com now").
+   * Plain words with a dot ("Version 3.2") are no host names.
+   */
   function shownHost(text) {
-    const m = String(text || '').trim().match(/^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?$/i);
+    const s = String(text || '').trim();
+    const whole = s.match(/^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?$/i);
+    if (whole) return whole[1];
+    const inside = [...s.matchAll(/(?:^|[\s(<"'])(?:https?:\/\/|www\.)((?:[a-z0-9-]+\.)*[a-z0-9-]+\.[a-z]{2,})(?=[\s:/?#)>"',.;!]|$)/gi)];
+    if (inside.length !== 1) return '';
+    const m = inside[0][0].match(/(?:https?:\/\/)?((?:www\.)?(?:[a-z0-9-]+\.)*[a-z0-9-]+\.[a-z]{2,})$/i);
     return m ? m[1] : '';
   }
 
@@ -87,15 +98,175 @@
    *  - 'mismatch': the text shows another domain than the link leads to
    *  - 'punycode': the target uses look-alike international characters
    *  - 'ip':       the target is a bare IP address
+   *  - 'userinfo': the address hides its real host behind a name and "@"
+   *                ("https://www.bank.com@evil.example/"): browsers go to
+   *                the part after the "@"
    */
   function linkWarning(a, href) {
     let target;
     try { target = new URL(href); } catch { return ''; }
+    if (target.username || target.password) return 'userinfo';
     const shown = shownHost(a.textContent);
     if (shown && baseDomain(shown) !== baseDomain(target.hostname)) return 'mismatch';
     if (/(^|\.)xn--/i.test(target.hostname)) return 'punycode';
     if (/^\d+\.\d+\.\d+\.\d+$|^\[/.test(target.hostname)) return 'ip';
     return '';
+  }
+
+  /**
+   * What the link status bar shows for the address under the mouse
+   * (Electron reports it through "update-target-url"): the real target, its
+   * host (highlighted in the bar) and, for links render.js marked as
+   * suspicious, the reason and the host the text pretends.
+   * @param {string} url
+   * @returns {{target:string, host:string, reason:string, shown:string}|null}
+   */
+  function describeLink(url) {
+    const s = String(url || '');
+    if (/^mailspace-warn:/i.test(s)) {
+      const q = new URLSearchParams(s.slice(s.indexOf('?') + 1));
+      const target = q.get('url') || '';
+      let host = '';
+      try { host = new URL(target).hostname; } catch { return null; }
+      return { target, host, reason: q.get('reason') || '', shown: q.get('shown') || '' };
+    }
+    if (/^mailto:/i.test(s)) {
+      let address = s.slice(7).split('?')[0];
+      try { address = decodeURIComponent(address); } catch { /* shown as it is */ }
+      return { target: s, host: address, reason: '', shown: '' };
+    }
+    if (!/^https?:/i.test(s)) return null;
+    try { return { target: s, host: new URL(s).hostname, reason: '', shown: '' }; } catch { return null; }
+  }
+
+  /**
+   * Fill the link status bar of a reading pane: the real target of the
+   * link under the mouse with its host in bold; for a suspicious link a
+   * warning first. Built from text nodes only (the address comes from the
+   * message and must never become markup).
+   * @param {HTMLElement} bar  #link-status
+   * @param {string} url       address reported by the main process ('' = none)
+   * @param {Function} t       translation function
+   * @param {HTMLElement} [below] element the bar stays above (attachment row)
+   */
+  function showLinkStatus(bar, url, t, below) {
+    const d = describeLink(url);
+    if (!bar) return;
+    if (!d) { bar.classList.add('hidden'); bar.textContent = ''; return; }
+    bar.textContent = '';
+    bar.classList.toggle('warn', !!d.reason);
+    if (d.reason) {
+      const keys = { mismatch: 'linkStatusMismatch', punycode: 'linkStatusPunycode', ip: 'linkStatusIp', userinfo: 'linkStatusUserinfo' };
+      const w = document.createElement('strong');
+      w.className = 'ls-warn';
+      w.textContent = `\u26A0\uFE0E ${t(keys[d.reason] || 'linkWarnTitle', { shown: d.shown, host: d.host })} `;
+      bar.append(w);
+    }
+    // "https://" + bold host + rest, so the eye finds the real website.
+    const i = d.target.indexOf(d.host);
+    const target = document.createElement('span');
+    target.className = 'ls-target';
+    if (i >= 0 && d.host) {
+      const host = document.createElement('b');
+      host.textContent = d.host;
+      const rest = d.target.slice(i + d.host.length);
+      target.append(d.target.slice(0, i), host, rest.length > 300 ? `${rest.slice(0, 300)}…` : rest);
+    } else target.textContent = d.target;
+    bar.append(target);
+    bar.style.bottom = `${(below && below.offsetHeight ? below.offsetHeight : 0) + 6}px`;
+    bar.classList.remove('hidden');
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Link detection                                                     */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Web and e-mail addresses written as plain text: "https://…", "http://…",
+   * "www.…" and "name@example.com". Bare domains without "www." ("example.com")
+   * are left alone, like in Thunderbird and Apple Mail: too many ordinary
+   * words contain a dot (file names, version numbers).
+   */
+  const LINK_PATTERN = /\b(?:https?:\/\/|www\.)[^\s<>"'`\u00a0\u200b]+|\b[a-z0-9][a-z0-9._%+-]*@(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi;
+
+  /** Elements whose text is never turned into links. */
+  const NO_LINKS = new Set(['A', 'STYLE', 'SCRIPT', 'TEXTAREA', 'TITLE', 'BUTTON', 'SELECT', 'OPTION', 'SVG', 'MATH', 'HEAD']);
+
+  /**
+   * Remove punctuation that ends a sentence rather than the address:
+   * "See https://example.com/page." -> without the full stop. A closing
+   * bracket stays when the address has the opening one ("…/Foo_(bar)").
+   */
+  function trimLink(url) {
+    let u = url;
+    for (;;) {
+      const last = u.slice(-1);
+      if (/[.,;:!?'"*]/.test(last)) { u = u.slice(0, -1); continue; }
+      const pairs = { ')': '(', ']': '[', '}': '{', '>': '<' };
+      if (pairs[last]) {
+        const opens = u.split(pairs[last]).length - 1;
+        const closes = u.split(last).length - 1;
+        if (closes > opens) { u = u.slice(0, -1); continue; }
+      }
+      return u;
+    }
+  }
+
+  /**
+   * The link target for an address found in the text, or '' when it is no
+   * usable address. "www." gets "https://" (as browsers do today).
+   */
+  function linkTarget(found) {
+    if (/^[^/:]+@/.test(found) && !/^www\./i.test(found)) return `mailto:${found}`;
+    const href = /^www\./i.test(found) ? `https://${found}` : found;
+    try {
+      const u = new URL(href);
+      if (!/^https?:$/.test(u.protocol) || !u.hostname.includes('.')) return '';
+      return href;
+    } catch { return ''; }
+  }
+
+  /**
+   * Turn plain-text web and e-mail addresses of a document into links.
+   * Only text outside existing links is changed; the text itself stays as
+   * it is (only wrapped in <a>). Runs on the inert, sanitised document.
+   * @param {Document} doc
+   * @returns {number} number of links created
+   */
+  function linkify(doc) {
+    if (!doc.body) return 0;
+    const texts = [];
+    const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!/[@.]/.test(n.nodeValue)) continue;
+      let skip = false;
+      for (let p = n.parentNode; p && p !== doc.body; p = p.parentNode) {
+        if (NO_LINKS.has(String(p.nodeName).toUpperCase())) { skip = true; break; }
+      }
+      if (!skip) texts.push(n);
+    }
+    let made = 0;
+    for (const node of texts) {
+      const value = node.nodeValue;
+      const parts = [];
+      let at = 0;
+      for (const m of value.matchAll(LINK_PATTERN)) {
+        const found = trimLink(m[0]);
+        const href = linkTarget(found);
+        if (!href) continue;
+        if (m.index > at) parts.push(doc.createTextNode(value.slice(at, m.index)));
+        const a = doc.createElement('a');
+        a.setAttribute('href', href);
+        a.textContent = found;
+        parts.push(a);
+        at = m.index + found.length;
+        made++;
+      }
+      if (!parts.length) continue;
+      if (at < value.length) parts.push(doc.createTextNode(value.slice(at)));
+      node.replaceWith(...parts);
+    }
+    return made;
   }
 
   /* ---------------------------------------------------------------- */
@@ -122,6 +293,9 @@
       ? purify.sanitize(m.html, { WHOLE_DOCUMENT: true, FORBID_TAGS: ['form', 'input', 'button'] })
       : `<html><body><pre style="white-space:pre-wrap;font-family:inherit">${escText(m.text)}</pre></body></html>`;
     const doc = new DOMParser().parseFromString(clean, 'text/html');
+    // Addresses written as plain text become clickable (and are then
+    // checked like every other link below).
+    const linked = linkify(doc);
     let trackers = 0;
     let cleaned = 0;
     let warnings = 0;
@@ -152,7 +326,7 @@
     const body = doc.body ? doc.body.innerHTML : '';
     const head = [...doc.head.querySelectorAll('style')].map((s) => s.outerHTML).join('');
     const hasRemote = /(src|background)\s*=\s*["']?\s*https?:|url\(\s*["']?https?:/i.test(head + body);
-    return { head, body, hasRemote, trackers, cleaned, warnings };
+    return { head, body, hasRemote, trackers, cleaned, warnings, linked };
   }
 
   /** Content-Security-Policy for a rendered message. */
@@ -201,6 +375,61 @@
     const l = m.lookalike;
     const reasons = { homoglyph: 'lookalikeHomoglyph', typo: 'lookalikeTypo', tld: 'lookalikeTld', contains: 'lookalikeContains' };
     out.lookalike = l && reasons[l.reason] ? `${t(reasons[l.reason], { domain: l.domain, similar: l.similar })} ${t('lookalikeAdvice')}` : '';
+    return out;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Encryption and signature                                           */
+  /* ---------------------------------------------------------------- */
+
+  /** Fingerprint in groups of four ("ABCD 1234 …"). */
+  const formatFingerprint = (fp) => String(fp || '').toUpperCase().replace(/(.{4})/g, '$1 ').trim();
+
+  /**
+   * What the reading pane shows about encryption and signature
+   * (main/mailcrypt.js describes the message in `m.security`).
+   * @param {object} m parsed message
+   * @param {Function} t translation function
+   * @returns {{chips:Array<{cls:string, icon:string, text:string, title:string, signature?:object}>, error:string}}
+   *   cls: 'enc' | 'good' | 'ok' | 'warn' | 'bad' | 'neutral'
+   */
+  function securityInfo(m, t) {
+    const s = m && m.security;
+    const out = { chips: [], error: '' };
+    if (!s) return out;
+    if (s.error) {
+      const keys = { noKey: 'secNoKey', decryptFailed: 'secDecryptFailed', unsupported: 'secUnsupported' };
+      out.error = t(keys[s.error] || 'secDecryptFailed');
+    } else if (s.encrypted) {
+      out.chips.push({ cls: 'enc', icon: 'lock', text: t(s.encrypted === 'smime' ? 'secEncryptedSmime' : 'secEncryptedPgp'), title: t('secEncryptedTip') });
+    }
+    const g = s.signature;
+    if (g) {
+      const who = (g.emails && g.emails[0]) || g.label || '';
+      const lines = [];
+      if (g.fingerprint) lines.push(t('secFingerprint', { fp: formatFingerprint(g.fingerprint) }));
+      if (g.issuer) lines.push(t('secIssuer', { issuer: g.issuer }));
+      let chip;
+      if (g.status === 'good') {
+        if (!g.fromMatch && !g.own) chip = { cls: 'warn', icon: 'seal', text: t('secSignedOther', { who }) };
+        else if (g.type === 'smime' && !g.trusted && !g.verified) {
+          chip = { cls: 'warn', icon: 'seal', text: t('secSignedUntrusted', { who }) };
+          lines.push(t(g.reason === 'expired' ? 'secCertExpired' : 'secCertUntrustedTip'));
+        } else if (g.verified) chip = { cls: 'good', icon: 'verified', text: t('secSignedVerified', { who }) };
+        else {
+          chip = { cls: 'ok', icon: 'seal', text: t('secSigned', { who }) };
+          lines.push(t('secNotVerifiedTip'));
+        }
+      } else if (g.status === 'bad') {
+        chip = { cls: 'bad', icon: 'warning', text: t('secSignatureBad') };
+      } else {
+        chip = { cls: 'neutral', icon: 'seal', text: t('secSignatureUnknown', { id: String(g.keyId || '').toUpperCase() || '?' }) };
+        lines.push(t('secUnknownKeyTip'));
+      }
+      chip.title = lines.join('\n');
+      chip.signature = g;
+      out.chips.push(chip);
+    }
     return out;
   }
 
@@ -270,5 +499,5 @@
     return fresh;
   }
 
-  root.MailRender = { body, senderInfo, printDocument, cleanUrl, isTracker, linkWarning, baseDomain, shownHost, showInFrame };
+  root.MailRender = { body, senderInfo, printDocument, cleanUrl, isTracker, linkWarning, baseDomain, shownHost, showInFrame, linkify, trimLink, linkTarget, describeLink, showLinkStatus, securityInfo, formatFingerprint };
 })(typeof window !== 'undefined' ? window : globalThis);

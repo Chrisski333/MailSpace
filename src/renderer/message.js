@@ -105,6 +105,10 @@ function render() {
   badge.innerHTML = info.badge ? `${icon(info.badge === 'pass' ? 'verified' : 'warning')}<span>${esc(info.badgeText)}</span>` : '';
   badge.title = info.badgeTitle;
   renderSenderWarnings(m, info);
+  // A link status of the message shown before must not stay.
+  MailRender.showLinkStatus($('#link-status'), '', t);
+  // Encrypted / signed (keys.js).
+  try { renderSecurity(m, ref); } catch (err) { console.error(err); }
 
   // Body with tracking protection and link checks
   const body = MailRender.body(m, { remoteAllowed, protect: protectOn() });
@@ -212,6 +216,8 @@ async function init() {
   $('#btn-remote-close').onclick = () => { Notices.hide('remote', Notices.messageKey(message, ref)); updateNotes(); };
   // Commands of the native menu (print, reply, ...) when this window has focus.
   api.onMenu((cmd) => action(cmd));
+  // Link check: real target of the link under the mouse (render.js).
+  api.onLinkHover((url) => MailRender.showLinkStatus($('#link-status'), url, t, $('#msg-attachments')));
   document.addEventListener('keydown', (e) => {
     if ($('#picker').open || document.getElementById('confirm-removal')?.open) return;
     if (e.key === 'Escape') window.close();
@@ -283,4 +289,10 @@ function renderSenderWarnings(m, info) {
       toast(t('lookalikeAdded', { address: from.address }));
     };
   }
+}
+
+/** Load the message again (after a key was marked as verified). */
+async function reopenCurrentMessage() {
+  const again = await api.get(ref.accountId, ref.folder, ref.uid, { markSeen: false }).catch(() => null);
+  if (again) { message = again; render(); }
 }

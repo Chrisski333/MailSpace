@@ -42,6 +42,9 @@ const contacts = require('./contacts');
 const unsubscribe = require('./unsubscribe');
 const lookalike = require('./lookalike');
 const pst = require('./pst');
+const mimecrypt = require('./mimecrypt');
+const attachrisk = require('./attachrisk');
+const mailcrypt = require('./mailcrypt');
 
 /** Name of the folder that holds snoozed messages until they return. */
 const SNOOZE_FOLDER = 'Snoozed';
@@ -496,17 +499,64 @@ async function rawMessage(accountId, folder, uid) {
 }
 
 /**
+ * Read and parse a message, decrypting it and checking its signature first
+ * (OpenPGP / S/MIME, see mailcrypt.js). The decrypted content stays in
+ * memory; the cache keeps the message as it came from the server.
+ * @returns {Promise<{parsed:object, security:object|null}>}
+ *   security: { encrypted, signature, error, inline? } or null (not protected)
+ */
+async function parseMessage(accountId, folder, uid) {
+  const raw = await rawMessage(accountId, folder, uid);
+  // The sender is needed for "signed by the sender?": read from the outer headers.
+  const outer = mimecrypt.looksProtected(raw) ? await simpleParser(headerBlock(raw)) : null;
+  const from = outer?.from?.value?.[0]?.address || '';
+  const unwrapped = await mailcrypt.unwrap(raw, { from, date: (outer?.date || new Date()).toISOString() }).catch((err) => ({
+    raw, security: { encrypted: null, signature: null, error: 'decryptFailed', errorDetail: String(err.message || err) }
+  }));
+  const parsed = await simpleParser(unwrapped.raw);
+  let security = unwrapped.security;
+  // Inline OpenPGP inside a plain text body.
+  if (!security?.encrypted && parsed.text && /-----BEGIN PGP (SIGNED )?MESSAGE-----/.test(parsed.text)) {
+    const inline = await mailcrypt.unwrapInline(parsed.text, parsed.from?.value?.[0]?.address || '');
+    if (inline) {
+      parsed.text = inline.text;
+      // The HTML version only repeated the armored block.
+      parsed.html = false;
+      security = { ...inline.security, signature: inline.security.signature || security?.signature || null };
+    }
+  }
+  return { parsed, security };
+}
+
+/** The header block of a message (to read From / Date without the body). */
+function headerBlock(raw) {
+  const s = Buffer.from(raw).subarray(0, 256 * 1024).toString('latin1');
+  const end = s.search(/\r?\n\r?\n/);
+  return Buffer.from(`${end < 0 ? s : s.slice(0, end)}\r\n\r\n`, 'latin1');
+}
+
+/**
  * Fetch and parse a full message. Attachments are returned as metadata; the
  * content is fetched separately when the user saves or previews one.
  */
 async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
-  const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
+  const { parsed, security } = await parseMessage(accountId, folder, uid);
+  const fromAddress = parsed.from?.value?.[0]?.address || '';
+  // Autocrypt: the sender's OpenPGP key travels in a header of every message.
+  const autocryptHeader = parsed.headers?.get('autocrypt');
+  if (autocryptHeader && accountId !== FILE_ACCOUNT) {
+    await mailcrypt.learnAutocrypt(String(autocryptHeader), fromAddress, (parsed.date || new Date()).toISOString()).catch(() => {});
+  }
   // Marking as read runs in the background: the message must be shown even
   // when the server is slow to confirm it (or its connection hangs).
   if (markSeen && accountId !== FILE_ACCOUNT) setFlags(accountId, folder, uid, { seen: true }).catch(() => {});
   const attachments = (parsed.attachments || [])
     // Inline images of HTML mails are part of the body, not attachments.
-    .map((a, i) => ({ index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related }))
+    .map((a, i) => ({
+      index: i, filename: a.filename || `attachment-${i + 1}`, contentType: a.contentType, size: a.size, related: !!a.related,
+      // Programs, macros, disguised files... (attachrisk.js); null = nothing found.
+      risk: attachrisk.assess(a.filename, a.content, a.contentType)
+    }))
     .filter((a) => !a.related);
   return {
     uid,
@@ -526,6 +576,12 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     auth: senderCheck(parsed),
     // First contact from a domain that looks like a known one (see lookalike.js).
     lookalike: phishingHint(parsed.from?.value?.[0]),
+    // Encryption and signature (OpenPGP / S/MIME, see mailcrypt.js).
+    security,
+    // Public OpenPGP keys attached to the message (can be taken over).
+    keys: await mailcrypt.keysInAttachments(parsed.attachments).catch(() => []),
+    // A draft remembers whether it was to be signed / encrypted.
+    draftSecurity: draftSecurityOf(parsed.headers?.get('x-mailspace-security')),
     priority: parsedPriority(parsed),
     // The sender asks for a read receipt (and it was not answered yet).
     mdnTo: await receiptRequest(accountId, folder, parsed),
@@ -537,6 +593,13 @@ async function getMessage(accountId, folder, uid, { markSeen = true } = {}) {
     listKey: unsubscribe.listKey(parsed.headerLines, parsed.from?.value?.[0]?.address),
     attachments
   };
+}
+
+/** { sign, encrypt } of a draft's X-MailSpace-Security header, or null. */
+function draftSecurityOf(value) {
+  if (!value) return null;
+  const v = String(value);
+  return { sign: /\bsign=1\b/.test(v), encrypt: /\bencrypt=1\b/.test(v) };
 }
 
 /**
@@ -581,7 +644,7 @@ function unsubscribeKind(info) {
  *   done=false with method 'web': the page must be opened in the browser
  */
 async function unsubscribeFrom(accountId, folder, uid) {
-  const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
+  const { parsed } = await parseMessage(accountId, folder, uid);
   const info = unsubscribe.parse(parsed.headerLines);
   if (!info) throw Object.assign(new Error('This message names no way to unsubscribe.'), { code: 'NO_UNSUBSCRIBE' });
   if (info.oneClick) {
@@ -618,12 +681,13 @@ async function attachmentList(items, onProgress = () => {}) {
     while (next < list.length) {
       const it = list[next++];
       try {
-        const parsed = await simpleParser(await rawMessage(it.accountId, it.folder, it.uid));
+        const { parsed } = await parseMessage(it.accountId, it.folder, it.uid);
         (parsed.attachments || []).forEach((a, index) => {
           if (a.related) return;
           out.push({
             accountId: it.accountId, folder: it.folder, uid: it.uid, index,
             filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, size: a.size,
+            risk: attachrisk.assess(a.filename, a.content, a.contentType),
             subject: parsed.subject || '', from: parsed.from?.value?.[0] || {}, date: (parsed.date || new Date()).toISOString()
           });
         });
@@ -655,13 +719,15 @@ async function saveAttachmentsTo(items, dir) {
     if (it.index != null) byMessage.get(key).indexes.push(Number(it.index));
   }
   for (const m of byMessage.values()) {
-    const parsed = await simpleParser(await rawMessage(m.accountId, m.folder, m.uid));
+    const { parsed } = await parseMessage(m.accountId, m.folder, m.uid);
     (parsed.attachments || []).forEach((a, index) => {
       if (m.indexes.length ? !m.indexes.includes(index) : a.related) return;
       const name = freeName(safeFileName(a.filename, `attachment-${index + 1}`), taken);
       taken.add(name.toLowerCase());
       const file = path.join(dir, name);
       fs.writeFileSync(file, a.content, { flag: 'wx' });
+      // "Downloaded from the internet" for Windows / macOS (attachrisk.js).
+      attachrisk.markDownloaded(file);
       written.push(file);
     });
   }
@@ -681,7 +747,7 @@ function freeName(name, taken) {
 
 /** Return the content of one attachment. */
 async function getAttachment(accountId, folder, uid, index) {
-  const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
+  const { parsed } = await parseMessage(accountId, folder, uid);
   const a = parsed.attachments[index];
   if (!a) throw Object.assign(new Error('Attachment not found'), { code: 'ATTACHMENT_GONE' });
   return { filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, content: a.content };
@@ -689,7 +755,7 @@ async function getAttachment(accountId, folder, uid, index) {
 
 /** Write all attachments of a message to a directory (used when a draft is reopened). */
 async function extractAttachments(accountId, folder, uid, dir) {
-  const parsed = await simpleParser(await rawMessage(accountId, folder, uid));
+  const { parsed } = await parseMessage(accountId, folder, uid);
   fs.mkdirSync(dir, { recursive: true });
   return (parsed.attachments || []).filter((a) => !a.related).map((a, i) => {
     const name = safeFileName(a.filename, `attachment-${i + 1}`);
@@ -940,11 +1006,41 @@ function compile(message) {
   return new MailComposer({ ...message, keepBcc: true }).compile().build();
 }
 
+/**
+ * Sign / encrypt a compiled message as the user chose (mailcrypt.js). The
+ * message object then carries the finished source for SMTP: Nodemailer
+ * sends `raw` as it is, to the envelope's recipients (Bcc stays hidden).
+ * @returns {Promise<{message:object, raw:Buffer}>}
+ */
+async function secure(accountId, message, raw, security, opts = {}) {
+  if (!security?.sign && !security?.encrypt) return { message, raw };
+  const recipients = recipientsOf(message).map((r) => r.address);
+  const protectedRaw = await mailcrypt.protect(accountId, raw, security, recipients, opts);
+  const from = message.from?.address || '';
+  return {
+    raw: protectedRaw,
+    message: { ...message, raw: withoutBcc(protectedRaw), envelope: { from, to: recipients } }
+  };
+}
+
+/** A message source without its Bcc header (what the recipients get). */
+function withoutBcc(raw) {
+  const text = Buffer.from(raw).toString('latin1');
+  const end = text.search(/\r?\n\r?\n/);
+  if (end < 0) return Buffer.from(raw);
+  const head = text.slice(0, end).replace(/^Bcc:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*\r?\n?/gim, '');
+  return Buffer.from(head + text.slice(end), 'latin1');
+}
+
 /** Send a message; a saved draft of it is removed afterwards. */
 async function sendMail(accountId, mail) {
   const { account, backend } = open(accountId);
-  const message = buildMessage(account, mail);
-  const raw = await compile(message);
+  const built = buildMessage(account, mail);
+  // Autocrypt: the own OpenPGP key goes along in a header, so recipients
+  // with Thunderbird, K-9, Delta Chat ... can answer encrypted.
+  const autocrypt = await mailcrypt.autocryptFor(accountId, built.from.address).catch(() => '');
+  if (autocrypt) built.headers = { ...(built.headers || {}), Autocrypt: { prepared: true, value: autocrypt } };
+  const { message, raw } = await secure(accountId, built, await compile(built), mail.security);
   const sent = await folderByRole(accountId, 'sent').catch(() => null);
   try {
     await backend.send(account, message, raw, sent?.path);
@@ -987,7 +1083,13 @@ async function saveDraft(accountId, mail, previous) {
   if (!drafts) throw Object.assign(new Error('This account has no drafts folder.'), { code: 'NO_DRAFTS' });
   const message = buildMessage(account, mail);
   message.messageId = `<${require('node:crypto').randomUUID()}@mailspace.draft>`;
-  const raw = await compile(message);
+  // Whether the message is to be signed / encrypted is kept with the draft;
+  // a draft of an encrypted message is itself encrypted (for the own key).
+  if (mail.security?.sign || mail.security?.encrypt) {
+    message.headers = { ...(message.headers || {}), 'X-MailSpace-Security': `sign=${mail.security.sign ? 1 : 0}; encrypt=${mail.security.encrypt ? 1 : 0}` };
+  }
+  let raw = await compile(message);
+  if (mail.security?.encrypt) raw = (await secure(accountId, message, raw, { encrypt: true }, { draft: true })).raw;
   let { uid } = await backend.append(account, drafts.path, raw, { seen: true, draft: true });
   if (uid == null) uid = await backend.findByMessageId(account, drafts.path, message.messageId).catch(() => null);
   if (previous?.uid != null) await expungeMessage(account, backend, previous.folder, previous.uid).catch(() => {});

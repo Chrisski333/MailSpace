@@ -49,6 +49,11 @@ const DEFAULTS = {
     trackingProtection: true,
     // Warn about first contacts from domains that look like known ones (lookalike.js).
     phishingHint: true,
+    // Encryption (keystore.js / mailcrypt.js):
+    autocrypt: true,          // send the own OpenPGP key in the Autocrypt header, learn others'
+    wkdLookup: true,          // look for keys at the recipient's own domain (Web Key Directory)
+    keyserverLookup: false,   // ask keys.openpgp.org (it learns the address: off by default)
+    protectSubject: false,    // encrypted messages: "..." as the visible subject
     // Local cache for a fast start, offline reading and full-text search
     // (see cache.js); "offlineDownload" also fetches new messages in the
     // background so they can be read without a connection.
@@ -254,6 +259,10 @@ function cleanSettings(settings) {
   settings.compactList = settings.compactList === true;
   settings.listPhotos = settings.listPhotos !== false;
   settings.phishingHint = settings.phishingHint !== false;
+  settings.autocrypt = settings.autocrypt !== false;
+  settings.wkdLookup = settings.wkdLookup !== false;
+  settings.keyserverLookup = settings.keyserverLookup === true;
+  settings.protectSubject = settings.protectSubject === true;
   {
     // Pane sizes: whole pixels within sensible limits, unknown keys dropped.
     const p = settings.paneSizes && typeof settings.paneSizes === 'object' ? settings.paneSizes : {};
@@ -735,5 +744,7 @@ module.exports = {
   getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,
   listFilelinks, getFilelink, saveFilelink, deleteFilelink, FILELINK_TYPES,
   getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked, cleanTags, DEFAULT_TAGS,
+  // Also used by keystore.js for the secret keys of OpenPGP and S/MIME.
+  encryptSecret, decryptSecret,
   isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
 };

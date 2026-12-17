@@ -36,6 +36,36 @@ function previewKind(a) {
 /** Icon of an attachment chip by its kind of preview. */
 const ATTACHMENT_ICONS = { image: 'eye', pdf: 'eye', text: 'eye', audio: 'play', video: 'play' };
 
+/* ------------------------------------------------------------------ */
+/* Dangerous attachments (point 21, see main/attachrisk.js)            */
+/* ------------------------------------------------------------------ */
+
+/** Text keys of the risk reasons found by main/attachrisk.js. */
+const RISK_TEXTS = {
+  executable: 'riskExecutable', doubleExt: 'riskDoubleExt', bidi: 'riskBidi', disguised: 'riskDisguised',
+  archiveExec: 'riskArchiveExec', macro: 'riskMacro', container: 'riskContainer', page: 'riskPage', encryptedArchive: 'riskEncryptedArchive'
+};
+
+/** Explanation of an attachment's risk, or ''. */
+function riskText(a) {
+  if (!a || !a.risk || !RISK_TEXTS[a.risk.reason]) return '';
+  return t(RISK_TEXTS[a.risk.reason], { name: a.filename, inner: a.risk.detail || '' });
+}
+
+/**
+ * Ask before risky attachments are saved. Resolves true when nothing is
+ * risky or the user chose "Save anyway". The question is a native dialog of
+ * the main process, so it also works on top of the attachment overview.
+ * @param {Array<object>} list attachments ({ filename, risk })
+ */
+async function confirmRisky(list) {
+  const risky = (list || []).filter((a) => a && a.risk);
+  if (!risky.length) return true;
+  const shown = risky.slice(0, 5).map(riskText);
+  if (risky.length > 5) shown.push(t('riskMore', { n: risky.length - 5 }));
+  return !!(await api.confirmRisk(risky.some((a) => a.risk.level === 'danger') ? 'danger' : 'warn', shown.join('\n\n')));
+}
+
 /**
  * Fill the attachment row below a message.
  * @param {HTMLElement} box
@@ -44,11 +74,23 @@ const ATTACHMENT_ICONS = { image: 'eye', pdf: 'eye', text: 'eye', audio: 'play',
  */
 function renderAttachmentBox(box, ref, attachments) {
   box.innerHTML = '';
+  // Risky attachments: one note above the chips names the worst one.
+  const risky = attachments.filter((a) => a.risk);
+  if (risky.length) {
+    const worst = risky.find((a) => a.risk.level === 'danger') || risky[0];
+    const note = document.createElement('div');
+    note.className = `att-risk-note ${worst.risk.level}`;
+    note.setAttribute('role', 'alert');
+    note.innerHTML = `${icon('warning')}<span></span>`;
+    note.querySelector('span').textContent = riskText(worst) + (risky.length > 1 ? ` ${t('riskMore', { n: risky.length - 1 })}` : '');
+    box.append(note);
+  }
   for (const a of attachments) {
     const kind = previewKind(a);
     const chip = document.createElement('span');
-    chip.className = 'att';
-    chip.innerHTML = `<button class="att-main" title="${esc(kind ? t('preview') : t('saveAttachment'))}">${icon(ATTACHMENT_ICONS[kind] || 'attach')}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span></button>
+    chip.className = 'att' + (a.risk ? ` risky ${a.risk.level}` : '');
+    const tip = a.risk ? riskText(a) : (kind ? t('preview') : t('saveAttachment'));
+    chip.innerHTML = `<button class="att-main" title="${esc(tip)}">${icon(a.risk ? 'warning' : (ATTACHMENT_ICONS[kind] || 'attach'))}<span>${esc(a.filename)} (${esc(fmtSize(a.size))})</span></button>
       <button class="att-save icon-btn" title="${esc(t('saveAttachment'))}">${icon('download')}</button>`;
     const save = () => saveOneAttachment(ref, a);
     $('.att-save', chip).onclick = save;
@@ -60,19 +102,23 @@ function renderAttachmentBox(box, ref, attachments) {
     const all = document.createElement('button');
     all.className = 'att-all';
     all.innerHTML = `${icon('download')}<span>${esc(t('saveAllAttachments'))}</span>`;
-    all.onclick = () => saveAllAttachments(ref);
+    all.onclick = () => saveAllAttachments(ref, attachments);
     box.append(all);
   }
 }
 
 /** Save one attachment (asks for the file name). */
 function saveOneAttachment(ref, a) {
-  return guard(async () => { if (await api.saveAttachment(ref.accountId, ref.folder, ref.uid, a.index)) toast(t('attachmentSaved')); });
+  return guard(async () => {
+    if (!(await confirmRisky([a]))) return;
+    if (await api.saveAttachment(ref.accountId, ref.folder, ref.uid, a.index)) toast(t('attachmentSaved'));
+  });
 }
 
 /** Save every attachment of a message into a folder the user chooses. */
-function saveAllAttachments(ref) {
+function saveAllAttachments(ref, attachments = []) {
   return guard(async () => {
+    if (!(await confirmRisky(attachments))) return;
     const res = await api.saveAllAttachments(ref.accountId, ref.folder, ref.uid);
     if (res) toast(t('attachmentsSaved', { n: res.count, folder: res.folder }));
   });

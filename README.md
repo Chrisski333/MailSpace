@@ -210,9 +210,36 @@ inspired by Apple Mail and Mozilla Thunderbird.
   parameters (`utm_*`, `fbclid`, `gclid`, `mc_eid`, …) are removed from links. A line above the
   message tells how many were removed
 - **Phishing hints**: links whose text shows another domain than they lead to, look-alike
-  international domains and bare IP addresses are marked and open only after a warning that names
-  the real destination; hovering any link shows where it leads. A warning appears when the sender
-  name contains another address than the real sender
+  international domains, bare IP addresses and addresses that hide their real host behind a user
+  name (`https://www.bank.example@evil.example/`) are marked and open only after a warning that
+  names the real destination. A warning appears when the sender name contains another address than
+  the real sender
+- **Link check**: hovering a link shows a status bar at the bottom of the reading pane with the real
+  address and its host in bold - for suspicious links with the warning in front of it
+- **Link detection**: web and e-mail addresses that are only plain text in a message
+  (`https://…`, `www.…`, `name@example.org`) become clickable links. Final punctuation and
+  unbalanced brackets are left out, bare domains (`example.org`) stay text, and the links go
+  through the same check as all others
+- **Dangerous attachments**: programs (`.exe`, `.js`, `.lnk`, `.scr`, `.msi`, …), files with a fake
+  extension (`Rechnung.pdf.exe`, hidden right-to-left characters), programs with a harmless name
+  (recognised by their content), ZIP archives with programs inside, Office files with macros, disk
+  images (`.iso`, `.img`, `.vhd`) and web pages are marked in the attachment row and in the attachment
+  overview. Saving them asks first; saved attachments get the operating system's "downloaded from
+  the internet" mark (Windows: Mark of the Web, macOS: quarantine), so the system warns again before
+  they are opened. This is a heuristic, not a virus scanner
+- **Encryption and signatures with OpenPGP and S/MIME** (File → Encryption keys): create an OpenPGP
+  key (Ed25519) per account or import an existing one (`.asc`, e.g. from GnuPG or Thunderbird), or
+  import an S/MIME certificate (`.p12`/`.pfx` from a certificate authority). In the message window
+  the switches *Encrypt* and *Sign* show what will happen ("Will be encrypted with OpenPGP",
+  "No key for: …"); per account you choose whether to sign every message and whether to encrypt
+  always, never or automatically when the keys of all recipients are known. Received messages show
+  their state above the text (encrypted, signed by …, signature invalid, unknown key, certificate not
+  trusted); a click shows the fingerprint, which can be marked as verified after comparing it with
+  the sender. Keys of others come from signed messages, from **Autocrypt** headers (MailSpace sends
+  its own key along in every message, can be switched off), from the recipient's mail server
+  (**Web Key Directory**), optionally from keys.openpgp.org, from key attachments ("Import key") or
+  from a file. The address book shows the keys of a contact. Encrypted drafts stay encrypted on the
+  server; optionally the subject of encrypted messages is hidden ("...")
 - **Sender verification**: the SPF/DKIM/DMARC result of your own provider (topmost
   `Authentication-Results` header) is shown next to the sender ("Sender verified (domain)" or
   "Sender could not be verified"); headers further down are ignored because anyone can write them
@@ -264,7 +291,7 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Read receipts** (RFC 8098): a receipt can be requested when sending. When a sender asks for
   one, MailSpace asks first (bar above the message); the settings offer "Ask each time", "Never send"
   and "Always send". Nothing is ever sent without that choice
-- Passwords and tokens encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
+- Passwords, tokens and secret keys encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
 - Hardened Electron setup: context isolation, sandboxed windows, a strict Content Security Policy,
   only MailSpace's own pages may talk to the main process, no `<webview>`s and no permission requests
   (camera, location, notifications from web content, …); links always open in the system browser
@@ -444,10 +471,24 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 ## Where is my data?
 
-All account data, settings, the storage services for large attachments, the address book (`contacts.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
+All account data, settings, the storage services for large attachments, the address book (`contacts.json`), the encryption keys (`keys.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
 messages are stored in the per-user application data folder (e.g. `~/.config/MailSpace`,
 `%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory.
 
+## Encryption: limits
+
+- Your own S/MIME certificate must use an RSA key; messages to recipients with elliptic-curve
+  certificates cannot be encrypted with S/MIME. S/MIME messages encrypted with AES-GCM
+  (`AuthEnvelopedData`) cannot be read yet.
+- Certificates are checked against the root certificates built into MailSpace (Mozilla's list); company
+  authorities installed in the operating system are not used, and revocation lists (CRL/OCSP) are not
+  checked. Such certificates appear as "not trusted" until you trust them for the sender.
+- Smartcards and security keys (YubiKey, OpenPGP card) are not supported; the secret keys are stored by
+  MailSpace in `keys.json`, protected by the OS keychain.
+- Encrypted messages are not searchable by their content, and the key IDs of all recipients
+  (including Bcc) are visible in the encrypted message, as with every OpenPGP and S/MIME program.
+
 ## License
 
-MIT
+MIT. MailSpace uses [OpenPGP.js](https://openpgpjs.org/) (LGPL-3.0-or-later) and
+[node-forge](https://github.com/digitalbazaar/forge) (BSD-3-Clause) for encryption.

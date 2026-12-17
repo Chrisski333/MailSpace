@@ -116,6 +116,12 @@
     shield: ['M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z', 'M9 12l2 2 4-4'],
     // Badge with check mark: verified sender
     verified: ['M12 3l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 21l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z', 'M8.5 12l2.5 2.5 4.5-5'],
+    // Closed padlock: encrypted message / encrypt
+    lock: ['M6 11h12v10H6z', 'M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11', 'M12 15v2.5'],
+    // Open padlock: not encrypted
+    unlock: ['M6 11h12v10H6z', 'M8.5 11V7.5a3.5 3.5 0 0 1 6.8-1.2', 'M12 15v2.5'],
+    // Seal with ribbon: digital signature
+    seal: ['M12 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M9.5 9l1.8 1.8L14.8 7.5', 'M8.5 14l-1.5 7 5-2.5 5 2.5-1.5-7'],
     // Triangle with exclamation mark: warning
     warning: ['M12 3l10 18H2z', 'M12 10v5', 'M12 18v.01'],
     // Box with arrow: backup / restore

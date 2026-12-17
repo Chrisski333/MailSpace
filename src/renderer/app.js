@@ -1775,6 +1775,7 @@ async function openFolderAttachments() {
   $('#fa-close', dlg).onclick = () => dlg.close();
   if (!list.length) return;
   const saveItems = async (items) => {
+    if (!(await confirmRisky(items))) return;
     const res = await guard(() => api.saveAttachmentsTo(items.map((a) => ({ accountId: a.accountId, folder: a.folder, uid: a.uid, index: a.index }))));
     if (res) toast(t('attachmentsSaved', { n: res.count, folder: res.folder }));
   };
@@ -1783,7 +1784,7 @@ async function openFolderAttachments() {
     $('tbody', body).innerHTML = rows.map((a) => {
       const kind = previewKind(a);
       return `<tr data-key="${esc(keyOf(a))}"><td class="pick"><input type="checkbox" ${chosen.has(keyOf(a)) ? 'checked' : ''}></td>
-        <td class="name" title="${esc(a.filename)}">${esc(a.filename)}</td><td class="size">${esc(fmtSize(a.size))}</td>
+        <td class="name${a.risk ? ` risky ${esc(a.risk.level)}` : ''}" title="${esc(a.risk ? riskText(a) : a.filename)}">${a.risk ? icon('warning') : ''}${esc(a.filename)}</td><td class="size">${esc(fmtSize(a.size))}</td>
         <td class="from" title="${esc(a.from.address || '')}">${esc(a.from.name || a.from.address || '')}</td>
         <td class="subject" title="${esc(a.subject)}">${esc(a.subject || t('noSubject'))}</td>
         <td class="date">${esc(new Date(a.date).toLocaleDateString(lang))}</td>
@@ -2087,6 +2088,15 @@ function openMessage(summary) {
   return state.opening;
 }
 
+/**
+ * Load the open message again (after a key was marked as verified, the
+ * signature line changes).
+ */
+function reopenCurrentMessage() {
+  const summary = state.selected?.summary;
+  if (summary) loadAndShow(summary, openTicket);
+}
+
 async function loadAndShow(summary, ticket) {
   let msg;
   try {
@@ -2182,6 +2192,9 @@ async function hideNewsletter() {
 function renderMessage() {
   const multi = state.sel.size > 1;
   const m = multi ? null : state.selected;
+  // The link under the mouse belonged to the previous message: Chromium only
+  // reports leaving a link, not the link disappearing with its page.
+  MailRender.showLinkStatus($('#link-status'), '', t);
   $('#reader-empty').classList.toggle('hidden', !!m || multi);
   $('#reader-multi').classList.toggle('hidden', !multi);
   $('#reader-content').classList.toggle('hidden', !m);
@@ -2216,6 +2229,8 @@ function renderMessage() {
   extra(() => showSpamButtons($('#reader-content .toolbar'), [m.summary]));
   extra(() => renderThreadPanel(m));
   extra(() => renderSenderCheck(m));
+  // Encrypted / signed: the line below the sender (keys.js).
+  extra(() => renderSecurity(m, { accountId, folder, uid: m.uid }));
   extra(() => renderPrivacyNote(body));
   extra(() => renderPriority(m));
   extra(() => renderMessageTags(m.summary));
@@ -2397,6 +2412,7 @@ async function messageAction(act) {
     case 'shortcuts': return openShortcuts();
     case 'importThunderbird': return importThunderbird();
     case 'importPst': return importPst();
+    case 'encryption': return openEncryptionDialog();
     case 'importMessages': return state.current?.type === 'folder' ? importMessagesInto(state.current.accountId, state.current.folder) : toast(t('chooseFolderFirst'), true);
     case 'exportFolder': return state.current?.type === 'folder' ? exportFolder(state.current.accountId, state.current.folder, state.current.name) : toast(t('chooseFolderFirst'), true);
     case 'backup': return backupSettings();
@@ -3639,6 +3655,13 @@ function openSettings() {
         <button id="s-lists-reset">${icon('unsubscribe')}<span>${esc(t('resetNewsletterNotes'))}</span></button></div>
       <label class="check"><input type="checkbox" name="trackingProtection"> ${esc(t('trackingProtection'))}</label>
       <label class="check"><input type="checkbox" name="phishingHint"> ${esc(t('phishingHintSetting'))}</label>
+      <fieldset><legend>${esc(t('encryption'))}</legend>
+        <label class="check"><input type="checkbox" name="autocrypt"> ${esc(t('autocryptSetting'))}</label>
+        <label class="check"><input type="checkbox" name="wkdLookup"> ${esc(t('wkdSetting'))}</label>
+        <label class="check"><input type="checkbox" name="keyserverLookup"> ${esc(t('keyserverSetting'))}</label>
+        <label class="check"><input type="checkbox" name="protectSubject"> ${esc(t('protectSubjectSetting'))}</label>
+        <div class="row"><button type="button" id="s-keys">${icon('key')}<span>${esc(t('encryptionKeys'))}…</span></button></div>
+      </fieldset>
       <label class="check"><input type="checkbox" name="offlineCache"> ${esc(t('offlineCache'))}</label>
       <label class="check indent"><input type="checkbox" name="offlineDownload"> ${esc(t('offlineDownload'))}</label>
       <label class="check indent"><input type="checkbox" name="systemSearch"> ${esc(t('systemSearchSetting'))}</label>
@@ -3719,6 +3742,11 @@ function openSettings() {
   };
   f('trackingProtection').checked = s.trackingProtection !== false;
   f('phishingHint').checked = s.phishingHint !== false;
+  f('autocrypt').checked = s.autocrypt !== false;
+  f('wkdLookup').checked = s.wkdLookup !== false;
+  f('keyserverLookup').checked = s.keyserverLookup === true;
+  f('protectSubject').checked = s.protectSubject === true;
+  $('#s-keys').onclick = () => openEncryptionDialog();
   f('offlineCache').checked = s.offlineCache !== false;
   f('offlineDownload').checked = s.offlineDownload !== false;
   f('offlineDownload').disabled = !f('offlineCache').checked;
@@ -3788,6 +3816,10 @@ function openSettings() {
       newsletterNote: f('newsletterNote').checked,
       trackingProtection: f('trackingProtection').checked,
       phishingHint: f('phishingHint').checked,
+      autocrypt: f('autocrypt').checked,
+      wkdLookup: f('wkdLookup').checked,
+      keyserverLookup: f('keyserverLookup').checked,
+      protectSubject: f('protectSubject').checked,
       offlineCache: f('offlineCache').checked,
       offlineDownload: f('offlineDownload').checked,
       systemSearch: f('systemSearch').checked && f('offlineCache').checked,
@@ -4030,6 +4062,8 @@ async function init() {
   api.onProgress(({ done, total }) => toast(t('progress', { done, total })));
   api.onPstProgress((p) => pstProgressHandler(p));
   api.onOfflineProgress(onOfflineProgress);
+  // Link check: real target of the link under the mouse (render.js).
+  api.onLinkHover((url) => MailRender.showLinkStatus($('#link-status'), url, t, $('#msg-attachments')));
 
   // Fast start: show the cached folders and messages at once, then ask the
   // servers (loadMessages() itself shows the cache first, then the server).

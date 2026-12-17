@@ -80,6 +80,8 @@ contextBridge.exposeInMainWorld('mailspace', {
   previewAttachment: (id, folder, uid, index) => call('mail:previewAttachment', id, folder, uid, index),
   /** Save all attachments of a message into a chosen folder: { count, folder } or null. */
   saveAllAttachments: (id, folder, uid) => call('mail:saveAllAttachments', id, folder, uid),
+  /** Ask before risky attachments are saved ('danger' | 'warn', explanation); true = save. */
+  confirmRisk: (level, detail) => call('attachments:confirmRisk', level, detail),
   /** Attachments of several messages [{accountId, folder, uid}] (overview of a folder). */
   attachmentList: (items) => call('mail:attachmentList', items),
   /** Save chosen attachments [{accountId, folder, uid, index}] into a chosen folder. */
@@ -199,6 +201,24 @@ contextBridge.exposeInMainWorld('mailspace', {
   /** Progress of import/export ({done, total}). */
   onProgress: (cb) => ipcRenderer.on('progress', (_e, p) => cb(p)),
   onPstProgress: (cb) => ipcRenderer.on('pst:progress', (_e, p) => cb(p)),
+  /* Encryption and signatures (OpenPGP / S/MIME) */
+  cryptoOverview: (accountId) => call('crypto:overview', accountId),
+  cryptoGenerate: (accountId) => call('crypto:generate', accountId),
+  cryptoSetPrefs: (accountId, prefs) => call('crypto:setPrefs', accountId, prefs),
+  cryptoRemoveOwn: (id) => call('crypto:removeOwn', id),
+  cryptoPickOwn: () => call('crypto:pickOwn'),
+  cryptoImportOwn: (accountId, token, password) => call('crypto:importOwn', accountId, token, password),
+  cryptoExportPublic: (id) => call('crypto:exportPublic', id),
+  cryptoExportSecret: (id, passphrase) => call('crypto:exportSecret', id, passphrase),
+  cryptoPeers: (emails) => call('crypto:peers', emails),
+  cryptoImportPeers: () => call('crypto:importPeers'),
+  cryptoRemovePeer: (email, type) => call('crypto:removePeer', email, type),
+  cryptoVerifyPeer: (email, type, verified) => call('crypto:verifyPeer', email, type, verified),
+  /** What the message window can do for its recipients (looks up missing keys when `lookup`). */
+  cryptoPlan: (accountId, recipients, lookup) => call('crypto:plan', accountId, recipients, lookup),
+  cryptoImportAttachmentKey: (id, folder, uid, index) => call('crypto:importAttachmentKey', id, folder, uid, index),
+  /** Address of the link under the mouse ('' = none), for the link status bar. */
+  onLinkHover: (cb) => ipcRenderer.on('link:hover', (_e, url) => cb(url)),
 
   /** Subscribe to commands from the native menu. */
   onMenu: (cb) => ipcRenderer.on('menu', (_e, cmd) => cb(cmd))

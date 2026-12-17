@@ -140,6 +140,7 @@ function createWindow(view = null) {
   // The window never navigates itself (not even to another local file):
   // links are passed to openLink (browser, composer or warning).
   win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, win); });
+  forwardLinkHover(win);
 
   win.on('focus', () => { mainWindow = win; });
   // "Keep running in the tray": closing the last main window only hides
@@ -269,6 +270,19 @@ function handle(channel, fn, withEvent = false) {
 /* ------------------------------------------------------------------ */
 
 /**
+ * Link check: the address of the link under the mouse (or reached with the
+ * keyboard) goes to the window, which shows its real target in a status
+ * bar (render.js describeLink). Chromium reports it for links inside the
+ * sandboxed message frame too, without any script running in the message.
+ * An empty string means the pointer left the link.
+ */
+function forwardLinkHover(win) {
+  win.webContents.on('update-target-url', (_e, url) => {
+    if (!win.isDestroyed()) win.webContents.send('link:hover', String(url || ''));
+  });
+}
+
+/**
  * Open a link clicked in a message: web links in the browser, mailto: in
  * the composer. Links that render.js found suspicious arrive as
  * "mailspace-warn:?reason=…&shown=…&url=…" and are only opened after the
@@ -286,7 +300,8 @@ async function openLink(url, parent) {
   const t = translator();
   const reason = q.get('reason');
   const text = reason === 'mismatch' ? t('linkWarnMismatch', { shown: q.get('shown') || '', host })
-    : reason === 'punycode' ? t('linkWarnPunycode', { host }) : t('linkWarnIp', { host });
+    : reason === 'punycode' ? t('linkWarnPunycode', { host })
+      : reason === 'userinfo' ? t('linkWarnUserinfo', { host }) : t('linkWarnIp', { host });
   const { response } = await dialog.showMessageBox(parent, {
     type: 'warning',
     message: t('linkWarnTitle'),
@@ -375,6 +390,7 @@ function openMessageWindow(accountId, folder, uid, fileToken) {
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openLink(url, win); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openLink(url, win); });
+  forwardLinkHover(win);
   // The message may have been read, deleted or answered: refresh the list.
   win.on('closed', () => { messageWindows.delete(win); toWindow('mail:changed', { accountId }); });
 }
@@ -842,6 +858,8 @@ function registerIpc() {
     });
     if (canceled || !filePath) return false;
     fs.writeFileSync(filePath, att.content);
+    // "Downloaded from the internet" for Windows / macOS (attachrisk.js).
+    require('./attachrisk').markDownloaded(filePath);
     return true;
   });
 
@@ -929,6 +947,21 @@ function registerIpc() {
     return p;
   });
 
+  // Dangerous attachments (attachrisk.js): ask before saving one; the
+  // explanation was put together by the window in the user's language.
+  handle('attachments:confirmRisk', async (event, level, detail) => {
+    const t = translator();
+    const { response } = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender) || mainWindow, {
+      type: 'warning',
+      message: t(level === 'danger' ? 'riskSaveTitleDanger' : 'riskSaveTitle'),
+      detail: `${String(detail || '').slice(0, 4000)}\n\n${t('riskSaveAdvice')}`,
+      buttons: [t('cancel'), t('riskSaveAnyway')],
+      defaultId: 0,
+      cancelId: 0
+    });
+    return response === 1;
+  }, true);
+
   // Save all attachments of a message into a folder chosen by the user.
   handle('mail:saveAllAttachments', async (event, id, folder, uid) => {
     const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
@@ -970,6 +1003,67 @@ function registerIpc() {
    */
   let pstHandle = null;
   let pstCancelled = false;
+  /* --- Encryption and signatures (mailcrypt.js, point 19) --- */
+  const mailcrypt = require('./mailcrypt');
+  // Files chosen in a dialog of the main process; the window only gets a token.
+  const keyFiles = new Map();
+  const winOf = (event) => BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  handle('crypto:overview', (accountId) => mailcrypt.overview(accountId));
+  handle('crypto:generate', (accountId) => mailcrypt.generatePgp(accountId));
+  handle('crypto:setPrefs', (accountId, prefs) => require('./keystore').setAccountPrefs(accountId, prefs));
+  handle('crypto:removeOwn', (id) => require('./keystore').removeOwn(id));
+  // Own key from a file: OpenPGP secret key (.asc/.gpg/.key) or S/MIME (.p12/.pfx).
+  handle('crypto:pickOwn', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(winOf(event), {
+      properties: ['openFile'],
+      filters: [{ name: 'OpenPGP / S/MIME', extensions: ['asc', 'gpg', 'pgp', 'key', 'p12', 'pfx'] }, { name: '*', extensions: ['*'] }]
+    });
+    if (canceled || !filePaths[0]) return null;
+    const token = crypto.randomUUID();
+    keyFiles.set(token, filePaths[0]);
+    return { token, name: path.basename(filePaths[0]), kind: /\.(p12|pfx)$/i.test(filePaths[0]) ? 'smime' : 'pgp' };
+  }, true);
+  handle('crypto:importOwn', async (accountId, token, password) => {
+    const file = keyFiles.get(token);
+    if (!file) throw Object.assign(new Error('No file chosen'), { code: 'NO_KEYS_FOUND' });
+    const key = /\.(p12|pfx)$/i.test(file) ? mailcrypt.importOwnSmime(accountId, file, password) : await mailcrypt.importOwnPgp(accountId, file, password);
+    keyFiles.delete(token);
+    return key;
+  });
+  handle('crypto:exportPublic', async (event, id) => {
+    const out = mailcrypt.exportPublic(id);
+    const { canceled, filePath } = await dialog.showSaveDialog(winOf(event), { defaultPath: path.join(app.getPath('documents'), out.name) });
+    if (canceled || !filePath) return false;
+    fs.writeFileSync(filePath, out.data);
+    return true;
+  }, true);
+  handle('crypto:exportSecret', async (event, id, passphrase) => {
+    const out = await mailcrypt.exportSecret(id, passphrase);
+    const { canceled, filePath } = await dialog.showSaveDialog(winOf(event), { defaultPath: path.join(app.getPath('documents'), out.name) });
+    if (canceled || !filePath) return false;
+    fs.writeFileSync(filePath, out.data, { mode: 0o600 });
+    return true;
+  }, true);
+  handle('crypto:peers', (emails) => mailcrypt.peers(emails || null));
+  handle('crypto:importPeers', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(winOf(event), {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'OpenPGP / S/MIME', extensions: ['asc', 'gpg', 'pgp', 'key', 'pem', 'crt', 'cer', 'der'] }, { name: '*', extensions: ['*'] }]
+    });
+    if (canceled || !filePaths.length) return null;
+    const out = [];
+    for (const f of filePaths) out.push(...await mailcrypt.importPeers(f));
+    return out;
+  }, true);
+  handle('crypto:removePeer', (email, type) => require('./keystore').removePeer(email, type));
+  handle('crypto:verifyPeer', (email, type, verified) => require('./keystore').setVerified(email, type, verified));
+  handle('crypto:plan', (accountId, recipients, lookup) => mailcrypt.plan(accountId, recipients, { lookup: !!lookup }));
+  // A public key attached to a message: take it over.
+  handle('crypto:importAttachmentKey', async (accountId, folder, uid, index) => {
+    const att = await mail.getAttachment(accountId, folder, uid, index);
+    return mailcrypt.importPeerData(Buffer.from(att.content));
+  });
+
   handle('pst:pick', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],

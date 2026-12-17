@@ -199,6 +199,8 @@ async function openAddressBook() {
         <button id="ab-edit">${icon('edit')}<span>${esc(t('edit'))}</span></button>
         <button id="ab-del" class="danger">${icon('trash')}<span>${esc(t('delete'))}</span></button>
       </div>
+      ${c.emails.length ? `<section class="ab-keys"><h4>${icon('key')}<span>${esc(t('contactKeys'))}</span>
+        <button type="button" class="link ab-keys-manage">${esc(t('manageKeys'))}</button></h4><ul class="ab-keys-list"></ul></section>` : ''}
       ${c.emails.length ? `<section class="ab-history"><h4>${icon('clock')}<span>${esc(t('contactHistory'))}</span></h4>
         <p class="hint ab-history-info">${esc(t('loading'))}</p><ul class="ab-history-list"></ul></section>` : ''}`;
     if (c.notes) $('.ab-notes', box).textContent = c.notes;
@@ -210,6 +212,8 @@ async function openAddressBook() {
     $('#ab-edit', box).onclick = () => { editing = structuredClone(c); renderDetail(); };
     $('#ab-del', box).onclick = () => remove(c);
     if (c.emails.length) showHistory(box, c);
+    // OpenPGP keys and S/MIME certificates of the contact's addresses (keys.js).
+    if (c.emails.length) renderContactKeys($('.ab-keys', box), c.emails.map((e) => e.value).filter(Boolean)).catch(() => {});
     return undefined;
   };
 

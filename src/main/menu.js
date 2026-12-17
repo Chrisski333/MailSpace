@@ -46,6 +46,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
       { type: 'separator' },
       { label: t('addressBook') + '…', accelerator: 'CmdOrCtrl+Shift+B', click: send('addressBook') },
       { label: t('rules') + '…', click: send('rules') },
+      { label: t('encryptionKeys') + '…', click: send('encryption') },
       { type: 'separator' },
       { label: t('importExport'), submenu: [
         { label: t('importThunderbird') + '…', click: send('importThunderbird') },
