@@ -16,6 +16,7 @@ const { pageSize } = require('./paging');
 const { priorityOf } = require('./msginfo');
 const addressparser = require('nodemailer/lib/addressparser');
 const libmime = require('libmime');
+const SearchQuery = require('../../shared/search-query');
 
 const BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 /** Largest maxResults Gmail accepts for a message list. */
@@ -142,6 +143,10 @@ async function listMessages(account, folder, page = 0, query = '', opts = {}) {
   const size = pageSize(opts);
   const all = size === Infinity;
   if (all && page > 0) return { total: 0, messages: [] };
+  // Gmail's own search language has the same operators as MailSpace's
+  // search field (from:, has:attachment, after:, …): translated, so that
+  // dates and flags follow MailSpace's rules (see shared/search-query.js).
+  if (query) query = SearchQuery.toGmail(SearchQuery.parse(query));
   const base = `/messages?maxResults=${all ? MAX_RESULTS : Math.min(size, MAX_RESULTS)}&labelIds=${encodeURIComponent(folder)}` +
     (query ? `&q=${encodeURIComponent(query)}` : '') +
     (folder === 'TRASH' || folder === 'SPAM' ? '&includeSpamTrash=true' : '');

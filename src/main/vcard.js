@@ -63,6 +63,9 @@ function toVCard(c) {
   if (c.website) lines.push(`URL:${esc(c.website)}`);
   if (c.notes) lines.push(`NOTE:${esc(c.notes)}`);
   if (c.categories?.length) lines.push(`CATEGORIES:${c.categories.map(esc).join(',')}`);
+  // Photo: inline as in vCard 3.0 (ENCODING=b), which all programs read.
+  const photo = /^data:image\/(jpeg|png|gif|webp);base64,(.+)$/.exec(c.photo || '');
+  if (photo) lines.push(`PHOTO;ENCODING=b;TYPE=${photo[1].toUpperCase()}:${photo[2]}`);
   if (c.rev) lines.push(`REV:${c.rev}`);
   lines.push('END:VCARD');
   return lines.map(fold).join('\r\n') + '\r\n';
@@ -163,6 +166,22 @@ function parseDate(v) {
   return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
 }
 
+/**
+ * A contact photo from a PHOTO line as a data URL, or ''. Accepted are
+ * inline pictures: vCard 4.0 "data:image/jpeg;base64,…" and vCard 2.1/3.0
+ * "ENCODING=b" / "ENCODING=BASE64" with TYPE=JPEG/PNG/GIF. Links to
+ * pictures elsewhere are not followed (that would tell the server when
+ * the address book is opened).
+ */
+function photoOf(params, value) {
+  const v = String(value || '').replace(/\s+/g, '');
+  if (/^data:image\/(jpeg|png|gif|webp);base64,/i.test(v)) return v.replace(/^data:image\/([a-z]+)/i, (m, t) => `data:image/${t.toLowerCase()}`);
+  if (!/^(b|base64)$/i.test(params.ENCODING || '') && !params.TYPE.includes('base64')) return '';
+  const type = params.TYPE.find((x) => ['jpeg', 'jpg', 'png', 'gif', 'webp'].includes(x)) || 'jpeg';
+  if (!/^[A-Za-z0-9+/]+=*$/.test(v)) return '';
+  return `data:image/${type === 'jpg' ? 'jpeg' : type};base64,${v}`;
+}
+
 /** Parse a .vcf text into contacts (as for contacts.normalize). */
 function parseVCards(text) {
   const contacts = [];
@@ -195,6 +214,7 @@ function parseVCards(text) {
       case 'URL': if (!c.website) c.website = unesc(value); break;
       case 'NOTE': c.notes = unesc(value); break;
       case 'CATEGORIES': c.categories.push(...splitUnescaped(value, ',').map(unesc).map((x) => x.trim()).filter(Boolean)); break;
+      case 'PHOTO': { const p = photoOf(params, value); if (p) c.photo = p; break; }
       default: break;
     }
   }

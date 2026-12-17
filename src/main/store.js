@@ -70,6 +70,8 @@ const DEFAULTS = {
     // Display (3.1.1): text size, compact message list, reading pane place.
     fontSize: 'normal',
     compactList: false,
+    // Contact photos (or initials) in the message list.
+    listPhotos: true,
     readingPane: 'right',
     // Warnings (3.1.2): ask before moving messages to the trash and before
     // deleting them permanently (also "Empty trash"). Each can be switched
@@ -99,6 +101,9 @@ const DEFAULTS = {
     // the fixed ones can be hidden; saved searches are [{ id, name, query }].
     smartMailboxes: true,
     savedSearches: [],
+    // Templates (whole messages) and text snippets, see renderer/templates.js:
+    // [{ id, kind: 'template'|'snippet', name, subject, html, shortcut }]
+    templates: [],
     // Rules (filters) for incoming mail, see rules.js:
     // [{ id, name, enabled, accountId ('' = all accounts), match: 'all'|'any',
     //    conditions: [{ field, op, value }], actions: [{ type, folder? }], stop }]
@@ -242,6 +247,7 @@ function cleanSettings(settings) {
     .map(([id, list]) => [id, list.filter((x) => typeof x === 'string' && x.length <= 1000).slice(0, 2000)]));
   if (!FONT_SIZES.includes(settings.fontSize)) settings.fontSize = 'normal';
   settings.compactList = settings.compactList === true;
+  settings.listPhotos = settings.listPhotos !== false;
   if (!READING_PANES.includes(settings.readingPane)) settings.readingPane = 'right';
   // Warnings and notes are on unless switched off explicitly.
   for (const k of ['confirmTrash', 'confirmDelete', 'newsletterNote']) settings[k] = settings[k] !== false;
@@ -256,6 +262,7 @@ function cleanSettings(settings) {
   settings.savedSearches = (Array.isArray(settings.savedSearches) ? settings.savedSearches : [])
     .filter((x) => x && typeof x.query === 'string' && x.query.trim())
     .map((x) => ({ id: validId(x.id) ? x.id : crypto.randomUUID(), name: str(x.name, 200) || x.query.slice(0, 200), query: str(x.query) }));
+  settings.templates = cleanTemplates(settings.templates);
   settings.rules = cleanRules(settings.rules);
   settings.blockedSenders = cleanBlocked(settings.blockedSenders);
   settings.tags = cleanTags(settings.tags);
@@ -270,6 +277,29 @@ function cleanSettings(settings) {
   settings.collectRecipients = settings.collectRecipients !== false;
   if (!settings.contactsSync || typeof settings.contactsSync !== 'object') settings.contactsSync = { accountId: '' };
   return settings;
+}
+
+/**
+ * Templates and text snippets (renderer/templates.js): at most 500, each
+ * with a name, a kind, text up to 2 MB (pictures are data: URLs) and, for
+ * snippets, a shortcut without spaces. The HTML is cleaned again whenever
+ * the window inserts it.
+ */
+function cleanTemplates(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter((x) => x && typeof x === 'object' && typeof x.name === 'string' && x.name.trim())
+    .slice(0, 500)
+    .map((x) => {
+      const kind = x.kind === 'snippet' ? 'snippet' : 'template';
+      return {
+        id: validId(x.id) ? x.id : crypto.randomUUID(),
+        kind,
+        name: str(x.name, 200).trim(),
+        subject: kind === 'template' ? str(x.subject, 1000) : '',
+        html: str(x.html, 2 * 1024 * 1024),
+        shortcut: kind === 'snippet' ? str(x.shortcut, 30).replace(/\s+/g, '') : ''
+      };
+    });
 }
 
 /**

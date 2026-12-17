@@ -13,6 +13,12 @@
 (function (root) {
   /** Path data per icon name. Multiple shapes are separated into an array. */
   const PATHS = {
+    // Two sliders: advanced search (search dialog)
+    tune: ['M4 7h9', 'M17 7h3', 'M15 5v4', 'M4 17h3', 'M11 17h9', 'M9 15v4'],
+    // Two overlapping person cards: duplicate contacts
+    duplicate: ['M8 4h10a2 2 0 0 1 2 2v10', 'M4 8h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z', 'M10 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z', 'M7 18a3 3 0 0 1 6 0'],
+    // Sheet with lines and a corner: message template
+    template: ['M6 3h9l4 4v14H6z', 'M15 3v4h4', 'M9 11h7', 'M9 14h7', 'M9 17h4'],
     // Pencil on a sheet: compose a new message
     compose: ['M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z', 'M13.5 7.5l3 3', 'M12 20h8'],
     // Circular arrow: get new mail

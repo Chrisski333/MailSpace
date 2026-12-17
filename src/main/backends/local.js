@@ -16,6 +16,7 @@ const { Pop3Client } = require('../pop3');
 const smtp = require('./smtp');
 const { authFor } = require('./auth');
 const { pageSize, pageRange } = require('./paging');
+const SearchQuery = require('../../shared/search-query');
 
 
 /** Folders every POP3 account has. User folders are kept in index.folders. */
@@ -111,10 +112,12 @@ async function listFolders(account) {
 
 async function listMessages(account, folder, page = 0, query = '', opts = {}) {
   if (folder === 'INBOX' && page === 0 && !query) await sync(account);
-  const q = query.toLowerCase();
+  // Searched in the stored summaries (subject, people, flags, date, size;
+  // body: terms are not checked here - the cache's full-text index has them).
+  const q = query ? SearchQuery.parse(query) : null;
   const all = readIndex(account.id).messages
     .filter((m) => m.folder === folder)
-    .filter((m) => !q || `${m.subject} ${m.from.name} ${m.from.address}`.toLowerCase().includes(q))
+    .filter((m) => !q || SearchQuery.matches(m, q))
     .sort((a, b) => b.date.localeCompare(a.date));
   const [start, end] = pageRange(page, pageSize(opts));
   return { total: all.length, messages: all.slice(start, end) };

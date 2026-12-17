@@ -70,10 +70,19 @@ function jmapServer() {
   const methods = {
     'Mailbox/get': () => ({ list: st.mailboxes, state: String(st.state) }),
     'Email/query': (a) => {
-      let list = [...st.emails.values()].filter((e) => !a.filter?.inMailbox || e.mailboxIds[a.filter.inMailbox]);
-      if (a.filter?.text) list = list.filter((e) => e.subject.includes(a.filter.text));
-      if (a.filter?.header) list = list.filter((e) => e.messageId[0] === a.filter.header[1]);
-      if (a.filter?.before) list = list.filter((e) => e.receivedAt < a.filter.before);
+      // A FilterCondition, or a FilterOperator (AND) of conditions (RFC 8621 4.4.1).
+      const test = (e, f) => {
+        if (!f) return true;
+        if (f.operator === 'AND') return f.conditions.every((c) => test(e, c));
+        if (f.inMailbox && !e.mailboxIds[f.inMailbox]) return false;
+        if (f.text && !e.subject.includes(f.text)) return false;
+        if (f.header && e.messageId[0] !== f.header[1]) return false;
+        if (f.before && !(e.receivedAt < f.before)) return false;
+        if (f.notKeyword && e.keywords[f.notKeyword]) return false;
+        if (f.hasKeyword && !e.keywords[f.hasKeyword]) return false;
+        return true;
+      };
+      let list = [...st.emails.values()].filter((e) => test(e, a.filter));
       list.sort((x, y) => y.receivedAt.localeCompare(x.receivedAt));
       const pos = a.position || 0;
       return { ids: list.slice(pos, pos + (a.limit || 100)).map((e) => e.id), total: list.length, position: pos };

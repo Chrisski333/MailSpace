@@ -38,7 +38,34 @@ async function getJson(url, token) {
 /* ------------------------------------------------------------------ */
 
 const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly openid email';
-const GOOGLE_FIELDS = 'names,emailAddresses,phoneNumbers,organizations,addresses,birthdays,urls,biographies';
+const GOOGLE_FIELDS = 'names,emailAddresses,phoneNumbers,organizations,addresses,birthdays,urls,biographies,photos';
+
+/** At most this many photos are downloaded per account (one request each). */
+const MAX_PHOTOS = 1000;
+
+/** Run fn over the items, a few at a time. */
+async function eachLimit(items, limit, fn) {
+  let i = 0;
+  const worker = async () => { while (i < items.length) { const item = items[i++]; await fn(item); } };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+/**
+ * Download a picture as a data URL ('' if it is none or fails). The main
+ * process makes it small before storing (contacts.cleanPhoto).
+ */
+async function pictureAsDataUrl(url, token) {
+  try {
+    const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(TIMEOUT) });
+    const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!res.ok || !/^image\/(jpeg|png|gif|webp)$/.test(type)) return '';
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > 10 * 1024 * 1024) return '';
+    return `data:${type};base64,${buf.toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
 
 const gType = (t) => (/mobile/i.test(t || '') ? 'mobile' : /work/i.test(t || '') ? 'work' : /home/i.test(t || '') ? 'home' : 'other');
 
@@ -55,7 +82,10 @@ function fromGooglePerson(p) {
     addresses: (p.addresses || []).map((a) => ({ type: gType(a.type), street: a.streetAddress || '', city: a.city || '', region: a.region || '', zip: a.postalCode || '', country: a.country || '' })),
     birthday: b ? `${b.year}-${String(b.month).padStart(2, '0')}-${String(b.day).padStart(2, '0')}` : '',
     website: p.urls?.[0]?.value || '',
-    notes: p.biographies?.[0]?.value || ''
+    notes: p.biographies?.[0]?.value || '',
+    // Address of the own photo (not Google's generated letter picture),
+    // downloaded by googleContacts.
+    photoUrl: (p.photos || []).find((x) => !x.default && /^https:\/\//.test(x.url || ''))?.url || ''
   };
 }
 
@@ -72,6 +102,11 @@ async function googleContacts(token) {
     }
   };
   await pages(`https://people.googleapis.com/v1/people/me/connections?pageSize=1000&personFields=${GOOGLE_FIELDS}`, 'connections');
+  // Photos: Google's picture addresses take a size suffix (=s160).
+  await eachLimit(out.filter((c) => c.photoUrl).slice(0, MAX_PHOTOS), 6, async (c) => {
+    c.photo = await pictureAsDataUrl(c.photoUrl.replace(/=s\d+(-c)?$/, '') + '=s160');
+  });
+  for (const c of out) delete c.photoUrl;
   // "Other contacts" (people one corresponded with) - optional.
   await pages('https://people.googleapis.com/v1/otherContacts?pageSize=1000&readMask=names,emailAddresses,phoneNumbers', 'otherContacts')
     .catch(() => {});
@@ -101,7 +136,8 @@ function fromGraphContact(c) {
     birthday: c.birthday ? String(c.birthday).slice(0, 10) : '',
     website: c.businessHomePage || '',
     notes: c.personalNotes || '',
-    categories: c.categories || []
+    categories: c.categories || [],
+    graphId: c.id
   };
 }
 
@@ -114,6 +150,22 @@ async function microsoftContacts(token) {
     out.push(...(res.value || []).map(fromGraphContact));
     url = res['@odata.nextLink'];
   }
+  // Photos: Graph has no field telling whether a contact has one, so each
+  // is asked for (a missing photo answers 404). Stops when throttled.
+  let throttled = false;
+  await eachLimit(out.filter((c) => c.graphId).slice(0, MAX_PHOTOS), 4, async (c) => {
+    if (throttled) return;
+    const id = encodeURIComponent(c.graphId);
+    const res = await fetch(`https://graph.microsoft.com/v1.0/me/contacts/${id}/photo/$value`,
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT) }).catch(() => null);
+    if (res?.status === 429) { throttled = true; return; }
+    const type = (res?.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (res?.ok && /^image\/(jpeg|png|gif|webp)$/.test(type)) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length && buf.length < 10 * 1024 * 1024) c.photo = `data:${type};base64,${buf.toString('base64')}`;
+    }
+  });
+  for (const c of out) delete c.graphId;
   return out;
 }
 

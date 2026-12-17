@@ -13,6 +13,7 @@
 const env = require('./env');
 const { timedFetch } = require('./http');
 const { pageSize } = require('./paging');
+const SearchQuery = require('../../shared/search-query');
 
 const BASE = 'https://graph.microsoft.com/v1.0/me';
 /** Largest $top Graph accepts for messages. */
@@ -128,13 +129,30 @@ function summary(m) {
 async function listMessages(account, folder, page = 0, query = '', opts = {}) {
   const f = encodeURIComponent(folder);
   const size = pageSize(opts);
-  if (query) {
-    // $search does not support $skip or $orderby; only one page is offered.
+  const plan = query ? SearchQuery.toGraph(SearchQuery.parse(query)) : null;
+  // Conditions Graph cannot check itself are checked on the results.
+  const keep = (list) => (plan?.post ? list.filter((m) => SearchQuery.matches(m, plan.post)) : list);
+  if (plan?.search) {
+    // Words: $search (KQL), which supports neither $skip nor $orderby;
+    // only one page is offered.
     if (page > 0) return { total: 0, messages: [] };
-    const q = encodeURIComponent(`"${query.replace(/"/g, '')}"`);
+    const q = encodeURIComponent(`"${plan.search}"`);
     const res = await call(account, 'GET', `/mailFolders/${f}/messages?$search=${q}&$top=100&$select=${SELECT}`);
-    const messages = (res.value || []).map(summary).sort((a, b) => b.date.localeCompare(a.date));
+    const messages = keep((res.value || []).map(summary)).sort((a, b) => b.date.localeCompare(a.date));
     return { total: messages.length, messages };
+  }
+  if (plan?.filter) {
+    // Only flags, dates and attachments: $filter, sorted and paged.
+    const flt = `$filter=${encodeURIComponent(plan.filter)}&$orderby=receivedDateTime desc&$count=true&$select=${SELECT}`;
+    if (size === Infinity) {
+      if (page > 0) return { total: 0, messages: [] };
+      const list = keep((await all(account, `/mailFolders/${f}/messages?$top=${MAX_TOP}&${flt}`)).map(summary));
+      return { total: list.length, messages: list };
+    }
+    const res = await call(account, 'GET', `/mailFolders/${f}/messages?$top=${size}&$skip=${page * size}&${flt}`);
+    const messages = keep((res.value || []).map(summary));
+    const count = Number(res['@odata.count']);
+    return { total: Number.isFinite(count) && !plan.post ? count : page * size + messages.length + (res['@odata.nextLink'] ? size : 0), messages };
   }
   const order = `$orderby=receivedDateTime desc&$select=${SELECT}`;
   if (size === Infinity) {

@@ -163,7 +163,8 @@ function applyDisplay() {
 
 /** Change display settings (menu View or the settings) and keep them. */
 async function setDisplay(change) {
-  const listChanged = 'compactList' in change && change.compactList !== !!state.settings.compactList;
+  const listChanged = ('compactList' in change && change.compactList !== !!state.settings.compactList) ||
+    ('listPhotos' in change && change.listPhotos !== (state.settings.listPhotos !== false));
   Object.assign(state.settings, change);
   applyDisplay();
   if (listChanged) renderList();
@@ -1066,10 +1067,106 @@ async function openUnified(groupId) {
   await openCurrent();
 }
 
+/* ------------------------------------------------------------------ */
+/* Search                                                              */
+/* ------------------------------------------------------------------ */
+
+/** Search for a text (the search field and the search dialog). */
+function runSearch(text) {
+  state.query = String(text || '').trim();
+  $('#search').value = state.query;
+  $('#btn-save-search').classList.toggle('hidden', !state.query || state.current?.type === 'saved');
+  // The dialog button is highlighted while the search uses operators.
+  $('#btn-adv-search').classList.toggle('active', !!state.query && SearchQuery.hasOperators(SearchQuery.parse(state.query)));
+  loadMessages();
+}
+
+/** Search the current folder only, or all folders (local index). */
+function setSearchAll(on) {
+  state.searchAll = !!on;
+  $('#search-scope').classList.toggle('active', state.searchAll);
+  $('#search-scope').title = t(state.searchAll ? 'searchAllFolders' : 'searchThisFolder');
+}
+
+/** "YYYY-MM-DD" of the day after / before a "YYYY-MM-DD" day. */
+function shiftDay(day, n) {
+  const [y, m, d] = day.split('-').map(Number);
+  const date = new Date(y, m - 1, d + n);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Search dialog ("advanced search"): fields for sender, recipient,
+ * subject, text, dates, state, attachments and size. It writes the search
+ * operators into the search field (see shared/search-query.js), so the
+ * search can be changed there, saved as a smart mailbox and repeated
+ * later; the field understands the same text when typed by hand.
+ */
+function openSearchDialog() {
+  const q = SearchQuery.parse($('#search').value);
+  const dlg = $('#modal');
+  const mb = (n) => (n ? String(Math.round((n / 1048576) * 10) / 10) : '');
+  const opt = (value, label, on) => `<option value="${value}" ${on ? 'selected' : ''}>${esc(label)}</option>`;
+  dlg.innerHTML = `<form method="dialog" id="adv-form">
+    <div class="modal-head">${esc(t('advancedSearch'))}</div>
+    <div class="modal-body">
+      <div class="adv-search">
+        <label for="as-text">${esc(t('searchWords'))}</label><input id="as-text" name="text" value="${esc(q.text.map((w) => (/\s/.test(w) ? `"${w}"` : w)).join(' '))}">
+        <label for="as-from">${esc(t('from'))}</label><input id="as-from" name="from" value="${esc(q.from.join(' '))}">
+        <label for="as-to">${esc(t('to'))}</label><input id="as-to" name="to" value="${esc(q.to.join(' '))}">
+        <label for="as-subject">${esc(t('subject'))}</label><input id="as-subject" name="subject" value="${esc(q.subject.join(' '))}">
+        <label for="as-body">${esc(t('searchBody'))}</label><input id="as-body" name="body" value="${esc(q.body.join(' '))}">
+        <label>${esc(t('searchReceived'))}</label>
+        <div class="row"><input type="date" name="after" value="${esc(q.after)}" aria-label="${esc(t('searchReceivedFrom'))}">
+          <span>–</span><input type="date" name="until" value="${esc(q.before ? shiftDay(q.before, -1) : '')}" aria-label="${esc(t('searchReceivedUntil'))}"></div>
+        <label for="as-seen">${esc(t('searchState'))}</label>
+        <div class="row"><select id="as-seen" name="seen">${opt('', t('searchAny'), q.is.seen == null)}${opt('unread', t('searchUnread'), q.is.seen === false)}${opt('read', t('searchRead'), q.is.seen === true)}</select>
+          <select name="flagged" aria-label="${esc(t('flagged'))}">${opt('', t('searchAnyFlag'), q.is.flagged == null)}${opt('flagged', t('flagged'), q.is.flagged === true)}${opt('unflagged', t('searchUnflagged'), q.is.flagged === false)}</select>
+          <label class="check"><input type="checkbox" name="attachment" ${q.attachment ? 'checked' : ''}> ${esc(t('searchWithAttachment'))}</label></div>
+        <label>${esc(t('searchSize'))}</label>
+        <div class="row"><span>${esc(t('searchLarger'))}</span><input type="number" min="0" step="0.1" name="larger" value="${mb(q.larger)}" style="width:80px"><span>MB</span>
+          <span>${esc(t('searchSmaller'))}</span><input type="number" min="0" step="0.1" name="smaller" value="${mb(q.smaller)}" style="width:80px"><span>MB</span></div>
+        <label>${esc(t('searchWhere'))}</label>
+        <div class="row"><label class="check"><input type="radio" name="scope" value="folder" ${state.searchAll ? '' : 'checked'}> ${esc(t('searchScopeFolder'))}</label>
+          <label class="check"><input type="radio" name="scope" value="all" ${state.searchAll ? 'checked' : ''}> ${esc(t('searchScopeAll'))}</label></div>
+        <p class="hint wide">${esc(t('searchOperatorsHint'))}<br><code>from: to: subject: body: has:attachment is:unread is:flagged after:2026-01-31 before:7d larger:2M</code></p>
+      </div>
+    </div>
+    <div class="modal-foot"><button type="button" id="as-reset">${esc(t('searchReset'))}</button><span class="spacer"></span>
+      <button type="button" id="as-cancel">${esc(t('cancel'))}</button>
+      <button class="primary" value="ok">${icon('search')}<span>${esc(t('search'))}</span></button></div></form>`;
+  const f = (n) => dlg.querySelector(`[name="${n}"]`);
+  $('#as-cancel', dlg).onclick = () => dlg.close();
+  $('#as-reset', dlg).onclick = () => {
+    dlg.querySelectorAll('input:not([type="radio"]):not([type="checkbox"])').forEach((i) => { i.value = ''; });
+    dlg.querySelectorAll('select').forEach((s) => { s.value = ''; });
+    f('attachment').checked = false;
+  };
+  $('#adv-form', dlg).onsubmit = () => {
+    // The free fields may contain several words or "quoted phrases": they
+    // are parsed like typed text and then put under their operator.
+    const words = (name) => SearchQuery.parse(f(name).value).text;
+    const bytes = (name) => Math.round(Math.max(0, Number(f(name).value) || 0) * 1048576);
+    const query = {
+      text: words('text'), from: words('from'), to: words('to'), subject: words('subject'), body: words('body'),
+      attachment: f('attachment').checked, is: {},
+      after: f('after').value || '', before: f('until').value ? shiftDay(f('until').value, 1) : '',
+      larger: bytes('larger'), smaller: bytes('smaller')
+    };
+    if (f('seen').value) query.is.seen = f('seen').value === 'read';
+    if (f('flagged').value) query.is.flagged = f('flagged').value === 'flagged';
+    setSearchAll(dlg.querySelector('[name="scope"]:checked')?.value === 'all');
+    runSearch(SearchQuery.format(query));
+  };
+  dlg.showModal();
+  $('#as-text', dlg).focus();
+}
+
 async function openCurrent() {
   state.page = 0;
   state.query = $('#search').value = '';
   $('#btn-save-search').classList.add('hidden');
+  $('#btn-adv-search').classList.remove('active');
   state.selected = null;
   state.sel.clear();
   renderSidebar();
@@ -1095,9 +1192,10 @@ async function fetchPage(page) {
     const found = cur.kind === 'contact' ? (await api.contactHistory(ids, cur.addresses)).messages || []
       : cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday(), tag ? tagRef(tag) : undefined)
       : (await api.searchAll(ids, state.query ? `${cur.query} ${state.query}` : cur.query)).messages || [];
-    const messages = state.query && cur.type === 'smart'
-      ? found.filter((m) => `${m.subject} ${m.from?.name} ${m.from?.address}`.toLowerCase().includes(state.query.toLowerCase()))
-      : found;
+    // Smart mailboxes are filtered here; the search may use operators
+    // (from:, is:unread, after:, …; see shared/search-query.js).
+    const sq = state.query && cur.type === 'smart' ? SearchQuery.parse(state.query) : null;
+    const messages = sq ? found.filter((m) => SearchQuery.matches(m, sq)) : found;
     return { total: messages.length, messages };
   }
   // Search in all folders: answered by the local full-text index.
@@ -1406,6 +1504,9 @@ function renderList() {
       (row.messages.some((x) => x.hasAttachments) ? `<span class="att-mark" title="${esc(t('hasAttachments'))}">${icon('attach')}</span>` : '') +
       (row.flagged ? icon('flag', 'flag-mark') : '') +
       tagDotsHtml(row.messages);
+    // Photo or initials of the sender (of the recipient in sent mail), in
+    // the normal list only (the compact list keeps one line per message).
+    const withPhoto = state.settings.listPhotos !== false && !state.settings.compactList;
     li.innerHTML = state.settings.compactList
       // Compact list: one line - sender, subject, marks, date.
       ? `<div class="row1 one-line"><span class="sender">${esc(who)}</span>${count}<span class="subject">${esc(m.subject || t('noSubject'))}</span>${marks}<span class="date">${esc(fmtDate(m.date))}</span></div>
@@ -1416,6 +1517,10 @@ function renderList() {
     // Account name in the account's colour (set through the DOM: the CSP
     // allows no inline style attributes).
     applyTagColors(li);
+    if (withPhoto) {
+      li.classList.add('with-avatar');
+      li.prepend(avatarEl(showRecipient ? (m.to?.[0] || {}) : m.from));
+    }
     const tag = $('.account-tag', li);
     if (tag && accountColor(accountById(m.accountId))) tag.style.color = accountColor(accountById(m.accountId));
     li.onclick = (e) => clickRow(row, index, e);
@@ -1936,6 +2041,7 @@ function renderMessage() {
   const { accountId, folder } = m.summary;
   $('#msg-subject').textContent = m.subject || t('noSubject');
   $('#msg-from').textContent = fmtAddrs(m.from);
+  $('#msg-avatar').replaceChildren(avatarEl(m.from?.[0] || {}, '', 'avatar-lg'));
   $('#msg-to').textContent = `${t('to')}: ${fmtAddrs(m.to)}` + (m.cc.length ? `   ${t('cc')}: ${fmtAddrs(m.cc)}` : '');
   $('#msg-date').textContent = fmtLong(m.date);
   // Body first: sanitised HTML or plain text, inside the sandboxed iframe,
@@ -2125,11 +2231,15 @@ async function messageAction(act) {
     case 'rules': return openRulesDialog();
     case 'manageTags': return openTagsDialog();
     case 'saveSearch': return saveSearch();
+    case 'templates': return openTemplatesDialog();
+    // Not over another dialog (e.g. the composer).
+    case 'advancedSearch': return document.querySelector('dialog[open]') ? null : openSearchDialog();
     case 'folderAttachments': return openFolderAttachments();
     case 'paneRight': return setDisplay({ readingPane: 'right' });
     case 'paneBottom': return setDisplay({ readingPane: 'bottom' });
     case 'paneOff': return setDisplay({ readingPane: 'off' });
     case 'toggleCompact': return setDisplay({ compactList: !state.settings.compactList });
+    case 'toggleListPhotos': return setDisplay({ listPhotos: state.settings.listPhotos === false });
     case 'fontSmall': return setDisplay({ fontSize: 'small' });
     case 'fontNormal': return setDisplay({ fontSize: 'normal' });
     case 'fontLarge': return setDisplay({ fontSize: 'large' });
@@ -2459,6 +2569,8 @@ function openAccountDialog(existing) {
       <label class="field">${esc(t('accountType'))} <select name="provider" ${existing ? 'disabled' : ''}>
         ${Object.entries(P).map(([k, p]) => `<option value="${k}">${esc(providerLabel(k, p))}</option>`).join('')}</select></label>
       <label class="field">${esc(t('email'))} <input name="email" type="email" placeholder="name@example.com"></label>
+      <!-- Result of the automatic setup (autoconfig / autodiscover) -->
+      <p class="hint auto-status hidden" id="auto-status" role="status"></p>
       <label class="field">${esc(t('accountName'))} <input name="label" placeholder="${esc(t('accountNamePh'))}"></label>
       <label class="field">${esc(t('senderName'))} <input name="name" placeholder="${esc(t('senderNamePh'))}"></label>
       <div class="field"><span>${esc(t('accountColor'))}</span><div class="swatches" role="radiogroup" aria-label="${esc(t('accountColor'))}">
@@ -2504,6 +2616,7 @@ function openAccountDialog(existing) {
           <label class="field">${esc(t('username'))} <input name="username" placeholder="${esc(t('sameAsEmail'))}"></label>
           <label id="pop-del" class="hint"><input type="checkbox" name="deleteFromServer"> ${esc(t('deleteFromServer'))}</label>
         </fieldset>
+        ${existing ? '' : `<button type="button" id="a-discover" class="link">${icon('search')}<span>${esc(t('autoDetect'))}</span></button>`}
         <!-- JMAP accounts send through JMAP itself: no SMTP server -->
         <fieldset id="smtp-box"><legend>${esc(t('outgoing'))} (SMTP)</legend>
           <div class="grid3"><input name="smtpHost" placeholder="${esc(t('host'))}"><input name="smtpPort" type="number" placeholder="${esc(t('port'))}">
@@ -2579,11 +2692,74 @@ function openAccountDialog(existing) {
   f('authType').onchange = updateAuth;
   f('api').onchange = updateAuth;
   $('#a-guide', dlg).onclick = () => api.openExternal(GUIDE_URL);
-  f('email').onchange = async () => {
-    if (existing) return;
-    const guess = await api.guessProvider(f('email').value);
-    if (guess && guess !== f('provider').value) { f('provider').value = guess; fill(guess); }
+  /*
+   * Automatic setup: a known provider gets its preset at once; for other
+   * domains the settings are looked up (autoconfig.js: the provider's
+   * configuration file, Thunderbird's provider database, the domain's mail
+   * servers, Autodiscover, DNS SRV records, common server names). The
+   * result fills the dialog and can still be changed.
+   */
+  let discovery = 0;
+  let serversTouched = false;
+  // The account type was set by the detection (not by the user): a changed
+  // address may look it up again and replace it.
+  let autoChosen = false;
+  ['inHost', 'inPort', 'inSecure', 'smtpHost', 'smtpPort', 'smtpSecure', 'username'].forEach((n) => f(n).addEventListener('input', () => { serversTouched = true; }));
+  f('provider').addEventListener('change', () => { serversTouched = false; autoChosen = false; });
+  const autoStatus = (text, kind = '') => {
+    const el = $('#auto-status', dlg);
+    el.textContent = text;
+    el.className = `hint auto-status ${kind}`.trim();
+    el.classList.toggle('hidden', !text);
   };
+  const SOURCES = { autoconfig: 'srcAutoconfig', ispdb: 'srcIspdb', mx: 'srcMx', autodiscover: 'srcAutodiscover', srv: 'srcSrv', guess: 'srcGuess' };
+  const applyDiscovery = (r) => {
+    const email = f('email').value.trim();
+    const preset = r.provider && P[r.provider] ? r.provider : r.protocol === 'pop3' ? 'pop3' : r.protocol === 'jmap' ? 'jmap' : 'imap';
+    f('provider').value = preset;
+    fill(preset);
+    if (r.incoming) {
+      f('inHost').value = r.incoming.host; f('inPort').value = r.incoming.port; f('inSecure').value = r.incoming.secure ? '1' : '0';
+    }
+    if (r.smtp?.host) {
+      f('smtpHost').value = r.smtp.host; f('smtpPort').value = r.smtp.port; f('smtpSecure').value = r.smtp.secure ? '1' : '0';
+    }
+    f('username').value = r.username && r.username.toLowerCase() !== email.toLowerCase() ? r.username : '';
+    serversTouched = false;
+    autoChosen = true;
+    const what = r.incoming ? `${r.incoming.host}${r.smtp?.host ? ` / ${r.smtp.host}` : ''}` : providerLabel(preset, P[preset]);
+    autoStatus(t('autoFound', { what, source: t(SOURCES[r.source] || 'srcAutoconfig') }), 'ok');
+  };
+  const discover = async (force) => {
+    const email = f('email').value.trim();
+    const my = ++discovery;
+    if (existing || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { autoStatus(''); return; }
+    const guess = await api.guessProvider(email);
+    if (my !== discovery) return;
+    if (guess) {
+      if (guess !== f('provider').value) { f('provider').value = guess; fill(guess); }
+      autoChosen = true;
+      autoStatus('');
+      return;
+    }
+    // A provider chosen by hand with its own servers (not a custom one) is kept.
+    if (!force && ((!P[f('provider').value]?.custom && !autoChosen) || serversTouched)) return;
+    autoStatus(t('autoSearching'), 'busy');
+    const r = await api.discoverAccount(email).catch(() => null);
+    if (my !== discovery || f('email').value.trim() !== email) return;
+    if (!r) {
+      // An earlier detection's provider does not fit this address.
+      if (autoChosen && !P[f('provider').value]?.custom) { f('provider').value = 'imap'; fill('imap'); }
+      autoChosen = false;
+      autoStatus(t('autoNotFound'), 'warn');
+      $('#advanced', dlg).open = true;
+      return;
+    }
+    if (!force && serversTouched) { autoStatus(''); return; }
+    applyDiscovery(r);
+  };
+  f('email').onchange = () => discover(false);
+  $('#a-discover', dlg)?.addEventListener('click', () => discover(true));
 
   // Populate (new accounts join the group currently shown in the sidebar)
   if (!existing && activeGroup() !== 'all') f('groupId').value = activeGroup();
@@ -3058,7 +3234,7 @@ function openShortcuts() {
   const k = mod();
   const rows = [
     [`${k}N`, t('newMessage')], [`${k}Shift+N`, t('newWindow')], [`${k}R`, t('reply')], [`${k}Shift+R`, t('replyAll')], [`${k}L`, t('forward')],
-    [`${k}Enter`, t('send')], ['F5', t('getMail')], [`${k}K`, t('search')],
+    [`${k}Enter`, t('send')], ['F5', t('getMail')], [`${k}K`, t('search')], [`${k}Shift+F`, t('advancedSearch')],
     ['↑ ↓ / F B', t('kbNextPrev')], ['Shift+↑ ↓', t('kbExtend')], [`${k}A`, t('kbSelectAll')], ['N', t('kbNextUnread')],
     ['M', t('kbToggleRead')], ['S', t('toggleFlag')], ['A', t('archive')], ['J', t('kbJunk')], ['Shift+J', t('notSpam')],
     ['1 … 9', t('tags')], ['0', t('removeAllTags')], ['Z', t('snooze')], ['Del', t('delete')], ['Enter', t('openInWindow')], [`${k}P`, t('print')], ['T', t('conversationView')], ['Esc', t('kbClear')], [`F1 / ?`, t('shortcuts')]
@@ -3170,6 +3346,7 @@ function openSettings() {
       <label class="field">${esc(t('readingPane'))} <select name="readingPane">
         ${READING_PANES.map((v) => `<option value="${v}">${esc(t(`readingPane_${v}`))}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" name="compactList"> ${esc(t('compactList'))}</label>
+      <label class="check"><input type="checkbox" name="listPhotos"> ${esc(t('listPhotos'))}</label>
       <label class="check"><input type="checkbox" name="confirmTrash"> ${esc(t('confirmTrashSetting'))}</label>
       <label class="check"><input type="checkbox" name="confirmDelete"> ${esc(t('confirmDeleteSetting'))}</label>
       <label class="field">${esc(t('checkEvery'))} <span><input name="checkInterval" type="number" min="1" style="width:80px"> ${esc(t('minutes'))}</span></label>
@@ -3235,6 +3412,7 @@ function openSettings() {
   f('fontSize').value = s.fontSize || 'normal';
   f('readingPane').value = s.readingPane || 'right';
   f('compactList').checked = !!s.compactList;
+  f('listPhotos').checked = s.listPhotos !== false;
   f('checkInterval').value = s.checkInterval;
   f('loadRemoteImages').checked = s.loadRemoteImages;
   f('confirmTrash').checked = s.confirmTrash !== false;
@@ -3337,6 +3515,7 @@ function openSettings() {
       fontSize: f('fontSize').value,
       readingPane: f('readingPane').value,
       compactList: f('compactList').checked,
+      listPhotos: f('listPhotos').checked,
       checkInterval: Math.max(1, Number(f('checkInterval').value) || 5),
       loadRemoteImages: f('loadRemoteImages').checked,
       confirmTrash: f('confirmTrash').checked,
@@ -3479,6 +3658,8 @@ function onUpdateEvent(ev) {
 async function init() {
   state.info = await api.info();
   state.settings = await api.getSettings();
+  // Contact photos for the message list (loaded before the first list).
+  await loadContactPhotos();
   // Notes closed in other windows of this program run (notices.js).
   await Notices.load();
   document.body.classList.add(state.info.platform);
@@ -3491,7 +3672,7 @@ async function init() {
   $('#btn-refresh').onclick = () => refreshAll();
   $('#btn-contacts').onclick = () => openAddressBook();
   $('#btn-save-search').onclick = () => saveSearch();
-  api.onContactsChanged(() => addressBookRefresh());
+  api.onContactsChanged(() => { addressBookRefresh(); contactPhotosChanged(); });
   $('#btn-add-account').onclick = () => openAccountDialog();
   $('#btn-settings').onclick = () => openSettings();
   $('#btn-groups').onclick = () => openGroupsDialog();
@@ -3521,22 +3702,17 @@ async function init() {
   let searchTimer;
   $('#search').oninput = (e) => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      state.query = e.target.value.trim();
-      $('#btn-save-search').classList.toggle('hidden', !state.query || state.current?.type === 'saved');
-      loadMessages();
-    }, 400);
+    searchTimer = setTimeout(() => runSearch(e.target.value), 400);
   };
   // Search scope: the current folder (server + local index) or all folders
   // of the shown accounts (local full-text index).
   $('#btn-sort').onclick = (e) => sortMenu(e.currentTarget);
   $('#search-scope').onclick = () => {
-    state.searchAll = !state.searchAll;
-    $('#search-scope').classList.toggle('active', state.searchAll);
-    $('#search-scope').title = t(state.searchAll ? 'searchAllFolders' : 'searchThisFolder');
+    setSearchAll(!state.searchAll);
     if (state.query) loadMessages();
     $('#search').focus();
   };
+  $('#btn-adv-search').onclick = () => openSearchDialog();
   $('#search-scope').title = t('searchThisFolder');
   api.onMenu(messageAction);
 

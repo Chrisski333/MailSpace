@@ -45,6 +45,7 @@ const { authFor } = require('./auth');
 const env = require('./env');
 const { pageSize, pageRange } = require('./paging');
 const { PRIORITY_HEADERS, priorityOf, headerLookup, structureHasAttachments } = require('./msginfo');
+const SearchQuery = require('../../shared/search-query');
 
 /** Uids per FETCH command when a page is large. */
 const FETCH_CHUNK = 500;
@@ -281,8 +282,11 @@ async function listMessages(account, folder, page = 0, query = '', opts = {}) {
     // messages announced by EXISTS). Without it a cached connection may still
     // believe the mailbox is empty and answer without asking the server.
     if (page === 0) await client.noop();
+    // The search text may use operators (from:, is:unread, after:, …;
+    // see shared/search-query.js); plain words are looked for in the
+    // subject, sender, recipients and text.
     let uids = query
-      ? await client.search({ or: [{ subject: query }, { from: query }, { body: query }] }, { uid: true })
+      ? await client.search(SearchQuery.toImap(SearchQuery.parse(query)), { uid: true })
       : await client.search({ all: true }, { uid: true });
     uids = (uids || []).sort((a, b) => b - a);
     const slice = uids.slice(start, end);

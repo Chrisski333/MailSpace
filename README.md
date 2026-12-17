@@ -66,6 +66,35 @@ inspired by Apple Mail and Mozilla Thunderbird.
   (macOS), `%USERPROFILE%\MailSpace Search` (Windows), `~/Documents/MailSpace Search` (Linux). The
   files are only readable by the user; switching the option off or clearing the cache deletes them.
   Note: anybody who can read your user files can read these excerpts, like the cache itself
+- **Search operators** in the search field: `from:` `to:` `subject:` `body:` `has:attachment`
+  `is:unread` `is:read` `is:flagged` `is:unflagged` `is:answered` `after:` / `before:` (dates as
+  `2026-12-31`, `31.12.2026` or relative `7d`, `2w`, `3m`, `1y`) `larger:` / `smaller:` (`500K`, `2M`);
+  quotes keep words together (`subject:"Q4 report"`). The **search dialog** (Edit → Advanced search,
+  `Ctrl/Cmd+Shift+F`, or the button in the search field) fills in the same text. The search runs on
+  the server (IMAP SEARCH, Gmail query, Graph `$search`/`$filter`, JMAP filter) or in the local cache
+  for "all folders"; it can be saved as a smart mailbox. Limits: on IMAP `has:attachment` means
+  "multipart/mixed message"; Microsoft Graph cannot search for `is:answered`
+- **Templates and text snippets** (button "Templates" in the composer, File → Templates and text
+  snippets): "Save as template" keeps the subject and the own text, "Save selection as text snippet"
+  a selected passage. Placeholders `{name}`, `{firstname}`, `{myname}` and `{date}` are filled in when
+  used. A snippet can have a shortcut: type it and press `Tab` to insert the snippet
+- **Contact photos and initials**: the message list and the reading pane show the photo from the
+  address book, otherwise coloured initials (View → "Contact photos in the message list"). Photos come
+  only from the address book (chosen by hand, vCard import, Google and Microsoft contacts); MailSpace
+  asks no online service such as Gravatar. Photos are reduced to 160 pixels
+- **Duplicate contacts** (Address book → "Find duplicates"): entries with the same e-mail address
+  or phone number or the same / almost the same name are shown side by side; choose the values to
+  keep and merge them (addresses, phone numbers and categories of all entries are kept), or mark
+  them as "not duplicates"
+- **Automatic account setup** (autoconfig / Autodiscover): for addresses of unknown providers the
+  account dialog looks up the server settings when the address is entered (or with "Detect settings
+  automatically"), in this order: the provider's configuration file
+  (`autoconfig.<domain>` / `.well-known/autoconfig`), Thunderbird's provider database (ISPDB, only
+  the **domain** is sent, never the address), the domain's mail servers (MX: Google Workspace,
+  Microsoft 365, iCloud and Fastmail are recognised), Microsoft **Autodiscover** (POX, also via the
+  SRV record), DNS **SRV** records (RFC 6186/8314, JMAP) and finally common server names
+  (`imap.`/`mail.`/`smtp.`). Only HTTPS is used, and only encrypted servers are accepted. The result
+  is filled in and can be changed before the account is added
 - Built-in update function (Help → Check for Updates, or automatically)
 - Account types: **Gmail**, **Outlook.com**, **Microsoft Exchange / Microsoft 365**,
   **Microsoft Exchange Server (on-premises, via IMAP/SMTP)**, **iCloud**, **Fastmail** and other

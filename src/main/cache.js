@@ -31,6 +31,7 @@
  */
 const fs = require('node:fs');
 const { parsedPriority } = require('./backends/msginfo');
+const SearchQuery = require('../shared/search-query');
 const path = require('node:path');
 const electron = require('electron');
 
@@ -361,9 +362,64 @@ function ftsQuery(text) {
   return words.map((w) => `"${w}"*`).join(' ');
 }
 
+/** A word or phrase as an FTS5 term: a prefix, protected by quotes. */
+const ftsTerm = (w) => `"${String(w).replace(/"/g, '')}"*`;
+
+/**
+ * The FTS5 part of a parsed search (shared/search-query.js): plain words
+ * in any column (a quoted phrase as a phrase), subject: and body: terms in
+ * their column. Senders and recipients are compared in SQL instead, since
+ * the "people" column holds both.
+ */
+function ftsOf(q) {
+  const parts = [];
+  for (const t of q.text) {
+    // Plain words were split by the parser only at spaces outside quotes:
+    // a phrase stays together as an FTS5 phrase.
+    const words = t.split(/\s+/).filter(Boolean);
+    if (words.length > 1) parts.push(`"${words.join(' ').replace(/"/g, '')}"`);
+    else if (words.length) parts.push(ftsTerm(words[0]));
+  }
+  for (const w of q.subject) parts.push(`subject : ${ftsTerm(w)}`);
+  for (const w of q.body) parts.push(`body : ${ftsTerm(w)}`);
+  return parts.join(' ');
+}
+
+/** LIKE pattern for "contains" ( % and _ escaped). */
+const like = (w) => `%${String(w).toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/**
+ * SQL conditions on the stored summary for the rest of a parsed search
+ * (sender, recipients, flags, attachments, dates, size).
+ * @returns {{where: string[], params: Array}}
+ */
+function summaryConditions(q) {
+  const where = [];
+  const params = [];
+  for (const w of q.from) {
+    where.push(`lower(coalesce(json_extract(m.summary, '$.from.name'), '') || ' ' || coalesce(json_extract(m.summary, '$.from.address'), '')) LIKE ? ESCAPE '\\'`);
+    params.push(like(w));
+  }
+  for (const w of q.to) {
+    where.push(`EXISTS (SELECT 1 FROM json_each(m.summary, '$.to') WHERE lower(coalesce(json_extract(json_each.value, '$.name'), '') || ' ' || coalesce(json_extract(json_each.value, '$.address'), '')) LIKE ? ESCAPE '\\')`);
+    params.push(like(w));
+  }
+  const flag = { seen: '$.seen', flagged: '$.flagged', answered: '$.answered' };
+  for (const [k, v] of Object.entries(q.is)) where.push(`coalesce(json_extract(m.summary, '${flag[k]}'), 0) = ${v ? 1 : 0}`);
+  if (q.attachment) where.push("json_extract(m.summary, '$.hasAttachments') = 1");
+  const iso = (day) => { const [y, mo, d] = day.split('-').map(Number); return new Date(y, mo - 1, d).toISOString(); };
+  if (q.after) { where.push('m.date >= ?'); params.push(iso(q.after)); }
+  if (q.before) { where.push('m.date < ?'); params.push(iso(q.before)); }
+  if (q.larger) { where.push("coalesce(json_extract(m.summary, '$.size'), 0) > ?"); params.push(q.larger); }
+  if (q.smaller) { where.push("coalesce(json_extract(m.summary, '$.size'), 0) < ?"); params.push(q.smaller); }
+  return { where, params };
+}
+
 /**
  * Search cached messages on a given database connection: the search
  * process (workers/search-service.js) uses its own read-only connection.
+ * The text may use the search operators (from:, is:unread, after:, …;
+ * see shared/search-query.js).
  * @param {import('node:sqlite').DatabaseSync} d the connection
  * @param {string[]} accountIds accounts to search in
  * @param {string} text what the user typed
@@ -371,15 +427,22 @@ function ftsQuery(text) {
  * @returns {Array<object>} summaries, each with accountId and folder, newest first
  */
 function searchIn(d, accountIds, text, { folder, limit = 200 } = {}) {
-  const match = ftsQuery(text);
-  if (!match || !accountIds.length) return [];
+  const q = SearchQuery.parse(text);
+  if (SearchQuery.isEmpty(q) || !accountIds.length) return [];
   const params = [...accountIds];
-  let where = `m.account IN (${accountIds.map(() => '?').join(',')})`;
-  if (folder != null) { where += ' AND m.folder = ?'; params.push(folder); }
-  const rows = d.prepare(`
-    SELECT m.account, m.folder, m.summary FROM search JOIN messages m ON m.id = search.rowid
-      WHERE search MATCH ? AND ${where}
-      ORDER BY m.date DESC LIMIT ?`).all(match, ...params, limit);
+  const where = [`m.account IN (${accountIds.map(() => '?').join(',')})`];
+  if (folder != null) { where.push('m.folder = ?'); params.push(folder); }
+  const extra = summaryConditions(q);
+  where.push(...extra.where);
+  params.push(...extra.params);
+  const match = ftsOf(q);
+  const rows = match
+    ? d.prepare(`
+      SELECT m.account, m.folder, m.summary FROM search JOIN messages m ON m.id = search.rowid
+        WHERE search MATCH ? AND ${where.join(' AND ')}
+        ORDER BY m.date DESC LIMIT ?`).all(match, ...params, limit)
+    : d.prepare(`SELECT m.account, m.folder, m.summary FROM messages m
+        WHERE ${where.join(' AND ')} ORDER BY m.date DESC LIMIT ?`).all(...params, limit);
   return rows.map((r) => ({ ...JSON.parse(r.summary), accountId: r.account, folder: r.folder }));
 }
 

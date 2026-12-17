@@ -59,6 +59,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
         { label: t('restore') + '…', click: send('restore') }
       ] },
       { label: t('scheduled') + '…', click: send('scheduled') },
+      { label: t('templatesSnippets') + '…', click: send('templates') },
       { type: 'separator' },
       { label: t('print'), accelerator: 'CmdOrCtrl+P', click: send('print') },
       { label: t('savePdf'), accelerator: 'CmdOrCtrl+Shift+P', click: send('savePdf') },
@@ -75,7 +76,10 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
       { role: 'paste', label: t('menuPaste') },
       { role: 'pasteAndMatchStyle', label: t('menuPastePlain') },
       { role: 'delete', label: t('menuDelete') },
-      { role: 'selectAll', label: t('menuSelectAll') }
+      { role: 'selectAll', label: t('menuSelectAll') },
+      { type: 'separator' },
+      // Search dialog of the main window (fields for the search operators).
+      { label: t('advancedSearch') + '…', accelerator: 'CmdOrCtrl+Shift+F', click: send('advancedSearch') }
     ] },
     { label: t('menuMessage'), submenu: [
       { label: t('getMail'), accelerator: 'CmdOrCtrl+Shift+T', click: send('refresh') },
@@ -105,6 +109,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
         { label: t('readingPane_off'), type: 'radio', checked: pane === 'off', click: send('paneOff') }
       ] },
       { label: t('compactList'), type: 'checkbox', checked: !!settings.compactList, click: send('toggleCompact') },
+      { label: t('listPhotos'), type: 'checkbox', checked: settings.listPhotos !== false, click: send('toggleListPhotos') },
       { label: t('fontSize'), submenu: [
         { label: t('fontSize_small'), type: 'radio', checked: font === 'small', click: send('fontSmall') },
         { label: t('fontSize_normal'), type: 'radio', checked: font === 'normal', click: send('fontNormal') },

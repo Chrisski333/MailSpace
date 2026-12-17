@@ -499,6 +499,7 @@ function openCompose(draft = {}) {
     </div>
     <div class="modal-foot">
       <button id="c-attach">${icon('attach')}<span>${esc(t('attach'))}</span></button>
+      <button id="c-templates" title="${esc(t('templatesSnippets'))}">${icon('template')}<span>${esc(t('templates'))}</span></button>
       <span id="c-status" class="hint"></span><span class="spacer"></span>
       <button id="c-cancel">${esc(t('close'))}</button>
       <button id="c-later" title="${esc(t('sendLater'))}">${icon('clock')}<span>${esc(t('sendLater'))}</span></button>
@@ -1006,6 +1007,101 @@ function openCompose(draft = {}) {
   dlg.querySelectorAll('input:not([data-local]), select:not([data-local])').forEach((el) => el.addEventListener('input', changed));
   field('from').addEventListener('change', changed);
   editor.addEventListener('input', changed);
+
+  /* --- Templates and text snippets (templates.js) --- */
+  /** The own text: without signature, quoted message and its "… wrote:" line. */
+  const ownPart = () => {
+    const copy = editor.cloneNode(true);
+    copy.querySelectorAll('[data-ms-signature], [data-ms-quote]').forEach((el) => el.remove());
+    copy.querySelectorAll('blockquote[type="cite"]').forEach((q) => {
+      if (q.previousElementSibling?.tagName === 'P') q.previousElementSibling.remove();
+      q.remove();
+    });
+    return copy;
+  };
+  const ownIsEmpty = () => {
+    if (plain) {
+      const text = plainText();
+      const sig = lastSignature ? text.lastIndexOf(`-- \n${lastSignature}`) : -1;
+      return !(sig >= 0 ? text.slice(0, sig) : text).split('\n').filter((l) => !l.startsWith('>')).join('').trim();
+    }
+    const own = ownPart();
+    return !own.textContent.trim() && !own.querySelector('img, table');
+  };
+  /** Values of the placeholders ({name}, {firstname}, {myname}, {date}). */
+  const placeholderValues = async () => ({ ...(await recipientNames(field('to').value)), myname: identity()?.name || accountById(fromAcc())?.name || '' });
+  /** Put text at the cursor, or at the start when the cursor is not in the editor. */
+  const insertAtCursor = (html, text) => {
+    const sel = window.getSelection();
+    const inside = savedRange || (sel.rangeCount && editor.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.getRangeAt(0) : null);
+    editor.focus();
+    if (inside) { sel.removeAllRanges(); sel.addRange(inside); }
+    else { const r = document.createRange(); r.setStart(editor, 0); r.collapse(true); sel.removeAllRanges(); sel.addRange(r); }
+    if (plain) document.execCommand('insertText', false, text);
+    else document.execCommand('insertHTML', false, html);
+    savedRange = null;
+    changed();
+  };
+  const templateHooks = {
+    subject: () => field('subject').value.trim(),
+    ownHtml: () => (plain ? textToHtml(plainText().split(/\n-- \n/)[0].replace(/\n+$/, '')) : ownPart().innerHTML),
+    selectionHtml: () => {
+      const r = savedRange;
+      if (!r || r.collapsed) return '';
+      const box = document.createElement('div');
+      box.append(r.cloneContents());
+      return plain ? textToHtml(box.textContent) : box.innerHTML;
+    },
+    async applyTemplate(x) {
+      const ctx = await placeholderValues();
+      if (x.subject && !field('subject').value.trim()) field('subject').value = fillPlaceholders(x.subject, ctx, false);
+      const html = fillPlaceholders(templateHtml(x.html), ctx);
+      const text = fillPlaceholders(templateText(x.html), ctx, false);
+      if (ownIsEmpty()) {
+        // Nothing written yet: the template becomes the text, above the
+        // signature and a quoted message.
+        if (plain) {
+          editor.textContent = `${text}\n${plainText().replace(/^\n+/, '\n')}`;
+        } else {
+          while (editor.firstElementChild?.tagName === 'P' && !editor.firstElementChild.textContent.trim() && !editor.firstElementChild.querySelector('img')) editor.firstElementChild.remove();
+          editor.insertAdjacentHTML('afterbegin', `${html}<p><br></p>`);
+        }
+        savedRange = null;
+        changed();
+      } else {
+        insertAtCursor(html, text);
+      }
+    },
+    async insertSnippet(x) {
+      const ctx = await placeholderValues();
+      insertAtCursor(fillPlaceholders(templateHtml(x.html), ctx), fillPlaceholders(templateText(x.html), ctx, false));
+    }
+  };
+  // The button keeps the cursor (and a selection) of the editor.
+  $('#c-templates', dlg).onmousedown = (e) => { e.preventDefault(); savedRange = null; rememberRange(); };
+  $('#c-templates', dlg).onclick = (e) => templateMenu(e, templateHooks);
+  // A snippet's shortcut followed by Tab is replaced by the snippet. Runs
+  // before the table's Tab handling (capture phase).
+  editor.addEventListener('keydown', async (e) => {
+    if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    const sel = window.getSelection();
+    if (!sel.rangeCount || !sel.isCollapsed) return;
+    const node = sel.anchorNode;
+    if (node?.nodeType !== Node.TEXT_NODE) return;
+    const before = node.textContent.slice(0, sel.anchorOffset);
+    const word = /(\S+)$/.exec(before)?.[1];
+    const x = snippetByShortcut(word);
+    if (!x) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const r = document.createRange();
+    r.setStart(node, sel.anchorOffset - word.length);
+    r.setEnd(node, sel.anchorOffset);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    savedRange = r;
+    await templateHooks.insertSnippet(x);
+  }, true);
 
   /** Close the window; `discard` deletes the saved draft. */
   const finish = async (discard) => {

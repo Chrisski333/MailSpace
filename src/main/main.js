@@ -43,6 +43,23 @@ const preview = require('./preview');
 const vacation = require('./vacation');
 const filelink = require('./filelink');
 const sysindex = require('./sysindex');
+const autoconfig = require('./autoconfig');
+
+/**
+ * Contact photos are stored small (contacts.js MAX_PHOTO): larger pictures
+ * (imported vCards, photos of Google/Microsoft, a chosen file) are scaled
+ * to at most PHOTO_SIZE pixels and stored as JPEG.
+ */
+const PHOTO_SIZE = 160;
+function shrinkPhoto(dataUrl) {
+  const img = nativeImage.createFromDataURL(dataUrl);
+  if (img.isEmpty()) return '';
+  const { width, height } = img.getSize();
+  const scale = Math.min(1, PHOTO_SIZE / Math.max(width, height));
+  const small = scale < 1 ? img.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'best' }) : img;
+  return `data:image/jpeg;base64,${small.toJPEG(85).toString('base64')}`;
+}
+contacts.setPhotoShrinker(shrinkPhoto);
 
 // Message bodies are served through mailspace-view:// (see bodyview.js);
 // the scheme has to be registered before the app is ready.
@@ -143,7 +160,7 @@ function createWindow(view = null) {
 /** IPC calls whose changes the other main windows have to show. */
 const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:delete', 'accounts:setGroups', 'accounts:reorder',
   'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder']);
-const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync']);
+const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync', 'contacts:merge']);
 const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
   'mail:importMessages', 'mail:importDropped', 'rules:apply', 'mail:cleanup', 'mail:emptyTrash']);
 
@@ -556,6 +573,8 @@ function registerIpc() {
     defaultMail: isDefaultMail()
   }));
   handle('app:guessProvider', (email) => guessProvider(email));
+  // Automatic account setup for unknown domains (autoconfig.js).
+  handle('app:discoverAccount', (email) => autoconfig.discover(String(email || '')));
   handle('app:setDefaultMail', () => setDefaultMail());
   handle('app:pendingMailto', () => { const m = pendingMailto; pendingMailto = null; return m; });
   handle('app:badge', (count, overlay) => tray.setUnread(count, overlay));
@@ -675,6 +694,23 @@ function registerIpc() {
   handle('contacts:delete', (uids) => contacts.deleteContacts(Array.isArray(uids) ? uids : []));
   handle('contacts:suggest', (text) => contacts.suggest(text));
   handle('contacts:byEmail', (address) => contacts.byEmail(address));
+  // Duplicate contacts: find, merge, or mark as different people.
+  handle('contacts:duplicates', () => contacts.findDuplicates());
+  handle('contacts:merge', (uids, choice) => contacts.mergeContacts(Array.isArray(uids) ? uids : [], choice && typeof choice === 'object' ? choice : {}));
+  handle('contacts:distinct', (uids) => contacts.markDistinct(Array.isArray(uids) ? uids : []));
+  // Photos by address for the message list and the reading pane.
+  handle('contacts:photos', () => contacts.photos());
+  // Choose a picture file as contact photo: returned small, as a data URL.
+  handle('contacts:pickPhoto', async (event) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(senderWindow(event), {
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'] }]
+    });
+    if (canceled || !filePaths[0] || fs.statSync(filePaths[0]).size > 30 * 1024 * 1024) return null;
+    const img = nativeImage.createFromPath(filePaths[0]);
+    if (img.isEmpty()) throw Object.assign(new Error('Not a picture'), { code: 'NOT_IMAGE' });
+    return contacts.cleanPhoto(shrinkPhoto(img.toDataURL()));
+  }, true);
   handle('contacts:add', (people) => contacts.importContacts((Array.isArray(people) ? people : []).map((p) => ({
     name: p?.name || '', emails: [{ type: 'other', value: p?.address || '' }]
   }))));

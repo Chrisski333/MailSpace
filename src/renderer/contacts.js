@@ -20,6 +20,78 @@ const CONTACT_TYPES = ['home', 'work', 'mobile', 'other'];
 const typeLabel = (type) => t({ home: 'typeHome', work: 'typeWork', mobile: 'typeMobile', other: 'typeOther' }[type] || 'typeOther');
 
 /* ------------------------------------------------------------------ */
+/* Contact photos and initials                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Photos of the contacts by address (lower case), loaded from the main
+ * process (contacts.photos) at the start and whenever the address book
+ * changes. Only photos stored in the address book are shown: no picture
+ * is ever fetched from the internet for a sender (services such as
+ * Gravatar would learn whom one writes with).
+ */
+let contactPhotos = {};
+async function loadContactPhotos() {
+  contactPhotos = await api.contactPhotos().catch(() => contactPhotos) || {};
+}
+
+/**
+ * The address book changed (here or in another window): load the photos
+ * again and show them in the message list and the reading pane.
+ */
+async function contactPhotosChanged() {
+  await loadContactPhotos();
+  renderList();
+  const m = state.selected;
+  if (m && $('#msg-avatar')) $('#msg-avatar').replaceChildren(avatarEl(m.from?.[0] || {}, '', 'avatar-lg'));
+}
+
+/** Initials of a person: first letters of the first and last name, else of the address. */
+function initialsOf(name, address) {
+  const words = String(name || '').replace(/["'()[\]<>]/g, ' ').replace(/@.*$/, '').trim().split(/[\s,.]+/).filter((w) => /\p{L}|\d/u.test(w));
+  if (words.length >= 2) return (firstLetter(words[0]) + firstLetter(words[words.length - 1])).toUpperCase();
+  if (words.length === 1) return firstLetter(words[0]).toUpperCase();
+  return firstLetter(String(address || '?')).toUpperCase();
+}
+/** First letter (a whole character, also outside the BMP). */
+function firstLetter(word) {
+  const m = /[\p{L}\d]/u.exec(word);
+  return m ? m[0] : [...word][0] || '?';
+}
+
+/** A colour from the address (the same person always gets the same one). */
+function avatarHue(key) {
+  let h = 0;
+  for (const ch of String(key || '').toLowerCase()) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return h % 360;
+}
+
+/**
+ * The picture of a person: the contact photo or the initials on a
+ * coloured circle. Returns an element; the colour is set through the DOM.
+ * @param {{name?:string, address?:string}} person
+ * @param {string} [photo] a photo data URL (else looked up by address)
+ * @param {string} [cls] extra class: size ('avatar-lg', 'avatar-sm')
+ */
+function avatarEl(person, photo, cls = '') {
+  const address = String(person?.address || '').toLowerCase();
+  const url = photo || contactPhotos[address] || '';
+  const el = document.createElement('span');
+  el.className = `avatar ${cls}`.trim();
+  el.setAttribute('aria-hidden', 'true');
+  if (url && /^data:image\//.test(url)) {
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = '';
+    el.append(img);
+  } else {
+    el.textContent = initialsOf(person?.name, address);
+    el.style.backgroundColor = `hsl(${avatarHue(address || person?.name)} 42% 46%)`;
+  }
+  return el;
+}
+
+/* ------------------------------------------------------------------ */
 /* The address book window                                             */
 /* ------------------------------------------------------------------ */
 
@@ -56,6 +128,7 @@ async function openAddressBook() {
       <button id="ab-export">${icon('export')}<span>${esc(t('exportContacts'))}</span></button>
       <button id="ab-accounts">${icon('people')}<span>${esc(t('contactsFromAccounts'))}</span></button>
       <button id="ab-sync">${icon('sync')}<span>${esc(t('syncContacts'))}</span></button>
+      <button id="ab-dups">${icon('duplicate')}<span>${esc(t('findDuplicates'))}</span></button>
       <span class="spacer"></span>
       <button id="ab-close" class="primary">${esc(t('close'))}</button>
     </div>`;
@@ -75,6 +148,8 @@ async function openAddressBook() {
       $('.ab-name', li).textContent = c.name || c.emails[0]?.value || c.org || '…';
       $('.ab-mail', li).textContent = c.emails[0]?.value || c.phones[0]?.value || '';
       if (c.collected) li.title = t('collectedContact');
+      li.classList.add('with-avatar');
+      li.prepend(avatarEl({ name: c.name, address: c.emails[0]?.value || c.name }, c.photo, 'avatar-sm'));
       li.onclick = () => { selected = c.uid; editing = null; renderList(); renderDetail(); };
       li.addEventListener('contextmenu', (e) => contextMenu(e, [
         { icon: 'compose', label: t('newMessage'), action: () => writeTo(c), disabled: !c.emails.length },
@@ -108,8 +183,8 @@ async function openAddressBook() {
     if (!c) { box.innerHTML = `<p class="muted ab-empty">${esc(t(contacts.length ? 'chooseContact' : 'noContacts'))}</p>`; return undefined; }
     const line = (label, value, href) => (value ? `<div class="ab-line"><span class="muted">${esc(label)}</span><span>${href ? `<a href="#" data-mail="${esc(value)}">${esc(value)}</a>` : esc(value)}</span></div>` : '');
     const addr = (a) => [a.street, [a.zip, a.city].filter(Boolean).join(' '), a.region, a.country].filter(Boolean).join(', ');
-    box.innerHTML = `<h3>${esc(c.name || c.emails[0]?.value || '')}</h3>
-      ${c.org || c.title ? `<div class="muted">${esc([c.title, c.org].filter(Boolean).join(' · '))}</div>` : ''}
+    box.innerHTML = `<div class="ab-photo"><span class="ab-avatar"></span><div><h3>${esc(c.name || c.emails[0]?.value || '')}</h3>
+      ${c.org || c.title ? `<div class="muted">${esc([c.title, c.org].filter(Boolean).join(' · '))}</div>` : ''}</div></div>
       <div class="ab-lines">
         ${c.emails.map((e) => line(typeLabel(e.type), e.value, true)).join('')}
         ${c.phones.map((p) => line(typeLabel(p.type), p.value)).join('')}
@@ -127,6 +202,7 @@ async function openAddressBook() {
       ${c.emails.length ? `<section class="ab-history"><h4>${icon('clock')}<span>${esc(t('contactHistory'))}</span></h4>
         <p class="hint ab-history-info">${esc(t('loading'))}</p><ul class="ab-history-list"></ul></section>` : ''}`;
     if (c.notes) $('.ab-notes', box).textContent = c.notes;
+    $('.ab-avatar', box).replaceWith(avatarEl({ name: c.name, address: c.emails[0]?.value || c.name }, c.photo, 'avatar-xl'));
     box.querySelectorAll('[data-mail]').forEach((a) => {
       a.onclick = (e) => { e.preventDefault(); dlg.close(); openCompose({ to: fmtAddr({ name: c.name, address: a.dataset.mail }) }); };
     });
@@ -192,6 +268,9 @@ async function openAddressBook() {
       `<option value="${x}" ${c[list][i].type === x ? 'selected' : ''}>${esc(typeLabel(x))}</option>`).join('')}</select>`;
     const input = (k, label, type = 'text') => `<label class="field">${esc(label)} <input data-k="${k}" type="${type}" value="${esc(c[k])}"></label>`;
     box.innerHTML = `<div class="ab-form">
+      <div class="ab-photo"><span class="ab-avatar"></span><div class="buttons">
+        <button type="button" id="ab-photo-pick">${icon('image')}<span>${esc(t('choosePhoto'))}</span></button>
+        <button type="button" id="ab-photo-remove" ${c.photo ? '' : 'disabled'}>${icon('trash')}<span>${esc(t('removePhoto'))}</span></button></div></div>
       ${input('first', t('firstName'))}${input('last', t('lastName'))}${input('name', t('displayName'))}
       ${input('org', t('company'))}${input('title', t('jobTitle'))}
       <fieldset><legend>${esc(t('emailAddresses'))}</legend>${c.emails.map((e, i) => `<div class="row">${typeSel('emails', i, ['home', 'work', 'other'])}
@@ -224,6 +303,17 @@ async function openAddressBook() {
     box.querySelectorAll('[data-add]').forEach((b) => {
       b.onclick = () => { c[b.dataset.add].push({ type: 'other', value: '' }); renderForm(box); };
     });
+    // Photo: chosen from a file (made small by the main process) or removed.
+    const showPhoto = () => {
+      $('.ab-avatar, .ab-photo > .avatar', box).replaceWith(avatarEl({ name: c.name || [c.first, c.last].filter(Boolean).join(' '), address: c.emails[0]?.value }, c.photo, 'avatar-xl'));
+      $('#ab-photo-remove', box).disabled = !c.photo;
+    };
+    showPhoto();
+    $('#ab-photo-pick', box).onclick = async () => {
+      const photo = await guard(() => api.pickContactPhoto());
+      if (photo) { c.photo = photo; showPhoto(); }
+    };
+    $('#ab-photo-remove', box).onclick = () => { c.photo = ''; showPhoto(); };
     $('#ab-cancel', box).onclick = () => { editing = null; renderDetail(); };
     $('#ab-save', box).onclick = async () => {
       const saved = await guard(() => api.saveContact(c));
@@ -238,7 +328,7 @@ async function openAddressBook() {
   $('#ab-search', dlg).oninput = (e) => { filter = e.target.value.trim().toLowerCase(); renderList(); };
   $('#ab-new', dlg).onclick = () => {
     selected = null;
-    editing = { uid: '', name: '', first: '', last: '', emails: [], phones: [], org: '', title: '', addresses: [], birthday: '', website: '', notes: '', categories: [] };
+    editing = { uid: '', name: '', first: '', last: '', emails: [], phones: [], org: '', title: '', addresses: [], birthday: '', website: '', notes: '', categories: [], photo: '' };
     renderList();
     renderDetail();
   };
@@ -246,8 +336,105 @@ async function openAddressBook() {
   $('#ab-export', dlg).onclick = (e) => exportMenu(e);
   $('#ab-accounts', dlg).onclick = async () => { if (await contactsFromAccount()) await reload(); };
   $('#ab-sync', dlg).onclick = async () => { if (await syncContacts()) await reload(); };
+  $('#ab-dups', dlg).onclick = () => showDuplicates();
+
+  /**
+   * Duplicates (point 38): groups of contacts that are probably the same
+   * person (same address or phone number, same or almost the same name),
+   * one group at a time, side by side. For each field with different
+   * values the user picks one; addresses, phone numbers, postal addresses
+   * and categories of all of them are kept. "Not duplicates" remembers
+   * the decision.
+   */
+  let dupGroups = [];
+  let dupIndex = 0;
+  const showDuplicates = async () => {
+    dupGroups = await guard(() => api.contactDuplicates()) || [];
+    dupIndex = 0;
+    selected = null;
+    editing = null;
+    renderList();
+    renderDuplicates();
+  };
+  const renderDuplicates = () => {
+    const box = $('#ab-detail', dlg);
+    if (!dupGroups.length) {
+      box.innerHTML = `<p class="muted ab-empty">${esc(t('noDuplicates'))}</p>`;
+      return;
+    }
+    dupIndex = Math.min(dupIndex, dupGroups.length - 1);
+    const group = dupGroups[dupIndex];
+    // The contact entered by hand and with the most details first: it is kept.
+    const filled = (c) => ['name', 'org', 'title', 'birthday', 'website', 'notes', 'photo'].filter((k) => c[k]).length + c.emails.length + c.phones.length;
+    const people = group.uids.map((u) => contacts.find((c) => c.uid === u)).filter(Boolean)
+      .sort((a, b) => Number(a.collected) - Number(b.collected) || filled(b) - filled(a));
+    if (people.length < 2) { dupGroups.splice(dupIndex, 1); renderDuplicates(); return; }
+    const fields = [['name', t('displayName')], ['first', t('firstName')], ['last', t('lastName')], ['org', t('company')],
+      ['title', t('jobTitle')], ['birthday', t('birthday')], ['website', t('website')], ['photo', t('photo')]];
+    const reasonText = group.reasons.map((r) => t({ email: 'dupSameEmail', phone: 'dupSamePhone', name: 'dupSimilarName' }[r])).join(' · ');
+    const cell = (c, k) => (k === 'photo' ? '<span class="dup-photo"></span>' : esc(k === 'birthday' && c[k] ? new Date(`${c[k]}T12:00:00`).toLocaleDateString(document.documentElement.lang) : c[k]));
+    const rows = fields.filter(([k]) => people.some((c) => c[k])).map(([k, label]) => {
+      const values = new Set(people.map((c) => c[k] || ''));
+      const first = people.find((c) => c[k]);
+      return `<tr><th>${esc(label)}</th>${people.map((c) => `<td>${values.size > 1 && c[k]
+        ? `<label class="check"><input type="radio" name="dup-${k}" value="${esc(c.uid)}" ${c === first ? 'checked' : ''}> <span>${cell(c, k)}</span></label>`
+        : `<span class="${c[k] ? '' : 'muted'}">${c[k] ? cell(c, k) : '–'}</span>`}</td>`).join('')}</tr>`;
+    }).join('');
+    const listRow = (label, valuesOf) => `<tr><th>${esc(label)}</th>${people.map((c) => `<td>${valuesOf(c).map((v) => `<div>${esc(v)}</div>`).join('') || '<span class="muted">–</span>'}</td>`).join('')}</tr>`;
+    box.innerHTML = `<h3>${esc(t('duplicatesTitle', { i: dupIndex + 1, n: dupGroups.length }))}</h3>
+      <p class="hint">${esc(reasonText)}. ${esc(t('duplicatesHint'))}</p>
+      <div class="dup-scroll"><table class="dup-table">
+        <tr><th></th>${people.map((c) => `<th class="dup-head" data-uid="${esc(c.uid)}"><span class="dup-av"></span><span>${esc(c.name || c.emails[0]?.value || '…')}</span>${c.collected ? `<span class="muted"> · ${esc(t('collectedShort'))}</span>` : ''}</th>`).join('')}</tr>
+        ${rows}
+        ${listRow(t('emailAddresses'), (c) => c.emails.map((e) => e.value))}
+        ${listRow(t('phoneNumbers'), (c) => c.phones.map((p) => p.value))}
+        ${listRow(t('categories'), (c) => c.categories)}
+      </table></div>
+      <p class="hint">${esc(t('duplicatesListsHint'))}</p>
+      <div class="row"><button id="dup-prev" ${dupIndex ? '' : 'disabled'}>${esc(t('previous'))}</button>
+        <button id="dup-next" ${dupIndex < dupGroups.length - 1 ? '' : 'disabled'}>${esc(t('next'))}</button>
+        <span class="spacer"></span>
+        <button id="dup-distinct">${esc(t('notDuplicates'))}</button>
+        <button id="dup-merge" class="primary">${icon('duplicate')}<span>${esc(t('mergeContacts'))}</span></button></div>`;
+    // Photos (data URLs) through the DOM.
+    box.querySelectorAll('.dup-head').forEach((th) => {
+      const c = people.find((x) => x.uid === th.dataset.uid);
+      $('.dup-av', th).replaceWith(avatarEl({ name: c.name, address: c.emails[0]?.value }, c.photo, 'avatar-sm'));
+    });
+    box.querySelectorAll('[name="dup-photo"]').forEach((r) => {
+      const c = people.find((x) => x.uid === r.value);
+      r.nextElementSibling.querySelector('.dup-photo')?.replaceWith(avatarEl({ name: c.name }, c.photo, 'avatar-lg'));
+    });
+    box.querySelectorAll('td .dup-photo').forEach((span) => {
+      const uidOf = people[span.closest('td').cellIndex - 1]?.uid;
+      const c = people.find((x) => x.uid === uidOf);
+      if (c) span.replaceWith(avatarEl({ name: c.name }, c.photo, 'avatar-lg'));
+    });
+    $('#dup-prev', box).onclick = () => { dupIndex--; renderDuplicates(); };
+    $('#dup-next', box).onclick = () => { dupIndex++; renderDuplicates(); };
+    $('#dup-distinct', box).onclick = async () => {
+      if (await guard(() => api.markContactsDistinct(people.map((c) => c.uid)).then(() => true))) {
+        dupGroups.splice(dupIndex, 1);
+        renderDuplicates();
+      }
+    };
+    $('#dup-merge', box).onclick = async () => {
+      const choice = {};
+      for (const [k] of fields) {
+        const r = box.querySelector(`[name="dup-${k}"]:checked`);
+        if (r) choice[k] = r.value;
+      }
+      const merged = await guard(() => api.mergeContacts(people.map((c) => c.uid), choice));
+      if (!merged) return;
+      toast(t('contactsMerged', { name: merged.name || merged.emails[0]?.value || '' }));
+      contacts = await guard(() => api.contacts()) || contacts;
+      dupGroups.splice(dupIndex, 1);
+      renderList();
+      renderDuplicates();
+    };
+  };
   $('#ab-close', dlg).onclick = () => dlg.close();
-  dlg.onclose = () => { delete dlg.dataset.kind; dlg.classList.remove('wide'); dlg.onclose = null; };
+  dlg.onclose = () => { delete dlg.dataset.kind; dlg.classList.remove('wide'); dlg.onclose = null; contactPhotosChanged(); };
   // A synchronisation in the background changed the address book.
   addressBookRefresh = () => { if (dlg.dataset.kind === 'contacts' && !editing) reload(); };
   renderList();

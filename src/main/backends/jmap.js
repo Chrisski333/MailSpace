@@ -29,6 +29,7 @@ const { timedFetch } = require('./http');
 const { pageSize } = require('./paging');
 const { priorityOf } = require('./msginfo');
 const addressparser = require('nodemailer/lib/addressparser');
+const SearchQuery = require('../../shared/search-query');
 
 /** Capabilities used in the requests. */
 const CORE = 'urn:ietf:params:jmap:core';
@@ -320,7 +321,9 @@ async function getSummaries(account, ids) {
  */
 async function listMessages(account, folder, page = 0, query = '', opts = {}) {
   const size = pageSize(opts);
-  const filter = { inMailbox: folder, ...(query ? { text: String(query) } : {}) };
+  // The search text may use operators (from:, is:unread, after:, …), which
+  // JMAP's filter conditions express directly (see shared/search-query.js).
+  const filter = query ? SearchQuery.toJmap(SearchQuery.parse(String(query)), folder) : { inMailbox: folder };
   const sort = [{ property: 'receivedAt', isAscending: false }];
   const s = await session(account);
   if (size === Infinity) {
