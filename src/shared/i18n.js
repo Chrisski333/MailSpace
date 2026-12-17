@@ -4140,7 +4140,7 @@
     SIEVE_CONNECT: 'errSieveConnect', SIEVE_NO_TLS: 'errSieveNoTls', SIEVE_AUTH: 'errSieveAuth', SIEVE_UNSUPPORTED: 'errSieveUnsupported', SIEVE_ERROR: 'errSieve',
     FILELINK_FAILED: 'errFilelink', FILELINK_AUTH: 'errFilelinkAuth', FILELINK_CONFIG: 'errFilelinkConfig', FILELINK_UNKNOWN: 'errFilelinkUnknown',
     TAGS_UNSUPPORTED: 'tagsUnsupported', NOT_CONNECTED: 'errNotConnected', OUTLOOK_PASSWORD: 'errOutlookPassword', NO_PROFILE: 'noTbProfile',
-    SIGNIN_CANCELLED: 'signInCancelled', NO_BACKUP: 'noBackup', OFFLINE: 'errOffline', NO_JUNK: 'noJunk', NOT_TRASH: 'errNotTrash', NO_SUBMISSION: 'errNoSubmission', NOT_IMAGE: 'errNotImage', NOTHING_TO_MERGE: 'errNothingToMerge', NOT_PST: 'errNotPst', CACHE_OFF: 'errCacheOff',
+    SIGNIN_CANCELLED: 'signInCancelled', NO_BACKUP: 'noBackup', OFFLINE: 'errOffline', NO_JUNK: 'noJunk', NOT_TRASH: 'errNotTrash', NO_SUBMISSION: 'errNoSubmission', NOT_IMAGE: 'errNotImage', NOTHING_TO_MERGE: 'errNothingToMerge', NOT_PST: 'errNotPst', CANCELLED: 'exportCancelled', CACHE_OFF: 'errCacheOff',
     // Encryption and signatures (3.3.0)
     PGP_NO_EMAIL: 'errPgpNoEmail', PGP_NOT_SECRET: 'errPgpNotSecret', PGP_PASSPHRASE: 'errPgpPassphrase', PGP_PASSPHRASE_SHORT: 'passphraseShort',
     PGP_NO_KEY: 'secNoKey', PGP_DECRYPT: 'secDecryptFailed', SMIME_NO_CERT: 'errSmimeNoCert', SMIME_PASSWORD: 'errSmimePassword', SMIME_P12: 'errSmimeP12',
