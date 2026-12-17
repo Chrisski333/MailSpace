@@ -138,6 +138,12 @@ contextBridge.exposeInMainWorld('mailspace', {
   exportContacts: (format, uids) => call('contacts:export', format, uids),
   contactsFromAccount: (id, opts) => call('contacts:fromAccount', id, opts),
   syncContacts: () => call('contacts:sync'),
+  // Two-way synchronisation with the accounts' address books (point 31).
+  linkContacts: (id, opts) => call('contacts:link', id, opts),
+  unlinkContacts: (id) => call('contacts:unlink', id),
+  contactLinks: () => call('contacts:links'),
+  syncContactLinks: () => call('contacts:syncLinks'),
+  onContactLinks: (cb) => ipcRenderer.on('contacts:links', () => cb()),
   /** The address book was changed by a synchronisation. */
   onContactsChanged: (cb) => ipcRenderer.on('contacts:changed', () => cb()),
 

@@ -38,6 +38,7 @@ const vcard = require('./vcard');
 const contactsCsv = require('./contacts-csv');
 const sources = require('./contacts-sources');
 const contactsSync = require('./contacts-sync');
+const contactsRemote = require('./contacts-remote');
 const bodyview = require('./bodyview');
 const preview = require('./preview');
 const vacation = require('./vacation');
@@ -158,10 +159,103 @@ function createWindow(view = null) {
   return win;
 }
 
+/* ------------------------------------------------------------------ */
+/* Two-way contact synchronisation (point 31, see contacts-remote.js)  */
+/* ------------------------------------------------------------------ */
+
+/** Access tokens for the address books, keyed by account id (memory only). */
+const linkTokens = new Map();
+/** The synchronisation that is running (they never overlap). */
+let linksRunning = null;
+/** Timer of the synchronisation shortly after a change in the address book. */
+let linksSoon = null;
+
+/** The adapter (see contacts-remote.js) for a linked account. */
+async function contactLinkAdapter(accountId, link) {
+  if (link.kind === 'carddav') {
+    const account = store.getAccount(accountId);
+    return contactsRemote.cardDav(link.book, { user: account.username || account.email, pass: account.secret });
+  }
+  let cached = linkTokens.get(accountId);
+  if (!cached || cached.expires < Date.now()) {
+    if (!link.token) throw Object.assign(new Error('Please link the address book again.'), { code: 'CONTACTS_AUTH' });
+    const scope = link.kind === 'google' ? contactsRemote.GOOGLE_RW_SCOPE : contactsRemote.MICROSOFT_RW_SCOPE;
+    let tokens;
+    try {
+      tokens = await oauth.refreshWith(link.kind, link.token, scope);
+    } catch (err) {
+      // invalid_grant & co.: the permission was withdrawn or has expired.
+      if (/invalid_grant|unauthorized|consent/i.test(String(err.message))) throw Object.assign(err, { code: 'CONTACTS_AUTH' });
+      throw err;
+    }
+    // Microsoft rotates refresh tokens: keep the new one.
+    if (tokens.refreshToken && tokens.refreshToken !== link.token) store.setContactsLink(accountId, { token: tokens.refreshToken });
+    cached = { accessToken: tokens.accessToken, expires: tokens.expires };
+    linkTokens.set(accountId, cached);
+  }
+  const token = () => cached.accessToken;
+  return link.kind === 'google' ? contactsRemote.google(token) : contactsRemote.microsoft(token);
+}
+
+/**
+ * Synchronise one linked account and remember the outcome (shown in the
+ * address book). `rethrow`: errors go to the caller (user action) instead
+ * of only being remembered (background).
+ */
+async function syncContactLink(accountId, rethrow = false) {
+  const link = store.getContactsLink(accountId);
+  if (!link) return null;
+  try {
+    const stats = await contactsRemote.syncLink(accountId, await contactLinkAdapter(accountId, link));
+    store.setContactsLink(accountId, { lastSync: new Date().toISOString(), lastError: '', stats });
+    if (stats.pulled || stats.deleted) toWindow('contacts:changed');
+    return stats;
+  } catch (err) {
+    if (err.code === 'CONTACTS_AUTH') linkTokens.delete(accountId);
+    store.setContactsLink(accountId, { lastError: err.code || String(err.message || err).slice(0, 300) });
+    if (rethrow) throw err;
+    return null;
+  } finally {
+    toWindow('contacts:links');
+  }
+}
+
+/** All linked accounts, one after the other; never two runs at a time. */
+function syncContactLinks(rethrow = false) {
+  if (linksRunning) return linksRunning;
+  linksRunning = (async () => {
+    const total = { pulled: 0, pushed: 0, deleted: 0, conflicts: 0, accounts: 0, errors: 0 };
+    for (const a of store.listAccounts().filter((x) => x.contactsLink)) {
+      try {
+        const stats = await syncContactLink(a.id, rethrow);
+        if (!stats) { total.errors++; continue; }
+        total.accounts++;
+        for (const k of ['pulled', 'pushed', 'deleted', 'conflicts']) total[k] += stats[k];
+      } catch (err) {
+        // A user action shows the first error, the others are remembered.
+        if (rethrow) throw err;
+      }
+    }
+    return total;
+  })().finally(() => { linksRunning = null; });
+  return linksRunning;
+}
+
+/** After a change in the address book: synchronise a little later. */
+function syncContactLinksSoon() {
+  clearTimeout(linksSoon);
+  linksSoon = setTimeout(() => {
+    if (store.listAccounts().some((a) => a.contactsLink)) syncContactLinks().catch(() => {});
+  }, 15 * 1000);
+}
+
 /** IPC calls whose changes the other main windows have to show. */
 const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:delete', 'accounts:setGroups', 'accounts:reorder',
   'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder', 'pst:import', 'mail:setOfflineFolder']);
-const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync', 'contacts:merge']);
+const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync', 'contacts:merge',
+  'contacts:link', 'contacts:unlink', 'contacts:syncLinks']);
+/** Contact channels that synchronise themselves (no extra run afterwards). */
+const LINK_CHANNELS = new Set(['contacts:link', 'contacts:unlink', 'contacts:syncLinks']);
 const CHANGES_MAIL = new Set(['mail:flags', 'mail:tags', 'mail:move', 'mail:delete', 'mail:spam', 'mail:notSpam', 'mail:restore',
   'mail:importMessages', 'mail:importDropped', 'rules:apply', 'mail:cleanup', 'mail:emptyTrash']);
 
@@ -255,7 +349,11 @@ function handle(channel, fn, withEvent = false) {
       // Several main windows: the others reload what changed.
       if (CHANGES_SETTINGS.has(channel)) toOtherWindows(event.sender, 'state:changed');
       else if (CHANGES_MAIL.has(channel)) toOtherWindows(event.sender, 'mail:changed', { accountId: args[0], fromWindow: true });
-      else if (CHANGES_CONTACTS.has(channel)) toOtherWindows(event.sender, 'contacts:changed');
+      else if (CHANGES_CONTACTS.has(channel)) {
+        toOtherWindows(event.sender, 'contacts:changed');
+        // Changes made in MailSpace go to the linked address books.
+        if (!LINK_CHANNELS.has(channel)) syncContactLinksSoon();
+      }
       return { ok: true, data };
     } catch (err) {
       // `code` lets the renderer show a translated, more helpful message.
@@ -619,6 +717,7 @@ function registerIpc() {
     return id;
   });
   handle('accounts:delete', async (id) => {
+    contactsRemote.forget(id);
     await mail.disconnect(id);
     await mail.purgeLocal(id);
     store.deleteAccount(id);
@@ -780,6 +879,54 @@ function registerIpc() {
     }
     return contacts.importContacts(found);
   });
+  // Two-way synchronisation with the account's own address book (point 31,
+  // see contacts-remote.js). contacts:link creates the link and runs the
+  // first synchronisation; for CardDAV servers with several address books
+  // it first answers { books } and is called again with opts.book.
+  handle('contacts:link', async (id, opts = {}) => {
+    const account = store.getAccount(id);
+    if (!account) throw new Error('Unknown account');
+    if (account.oauthProvider === 'google' || account.oauthProvider === 'microsoft') {
+      const google = account.oauthProvider === 'google';
+      // A lasting sign-in of its own (keep: true): the mail token has no
+      // permission for the address book, and this one is only used here.
+      const tokens = await oauth.signIn(account.oauthProvider, account.email, '', {
+        scope: google ? contactsRemote.GOOGLE_RW_SCOPE : contactsRemote.MICROSOFT_RW_SCOPE,
+        keep: true, parent: mainWindow, title: 'Microsoft – MailSpace'
+      });
+      store.setContactsLink(id, { kind: account.oauthProvider, book: '', token: tokens.refreshToken, lastError: '' });
+      linkTokens.set(id, { accessToken: tokens.accessToken, expires: tokens.expires });
+    } else {
+      if (account.authType === 'oauth2') throw Object.assign(new Error('CardDAV needs a password.'), { code: 'CARDDAV_AUTH' });
+      const auth = { user: account.username || account.email, pass: account.secret };
+      let book = String(opts.book || '').trim();
+      if (!book) {
+        const url = sources.CARDDAV_HOSTS[account.provider] || String(opts.url || '').trim();
+        if (!url) throw Object.assign(new Error('Please enter the address of the CardDAV server.'), { code: 'CARDDAV_URL' });
+        if (!/^https:\/\//i.test(url)) throw Object.assign(new Error('Only encrypted connections (https) are allowed.'), { code: 'CARDDAV_HTTPS' });
+        const books = await contactsRemote.cardDavBooks(url, auth);
+        if (books.length > 1) return { books };
+        book = books[0].url;
+      }
+      if (!/^https:\/\//i.test(book)) throw Object.assign(new Error('Only encrypted connections (https) are allowed.'), { code: 'CARDDAV_HTTPS' });
+      // A new address book: the old link state does not belong to it.
+      if (store.getContactsLink(id)?.book !== book) contactsRemote.forget(id);
+      store.setContactsLink(id, { kind: 'carddav', book, lastError: '' });
+    }
+    const result = await syncContactLink(id, true);
+    return { linked: true, stats: result };
+  });
+  handle('contacts:unlink', (id) => {
+    store.setContactsLink(id, null);
+    contactsRemote.forget(id);
+    linkTokens.delete(id);
+    return true;
+  });
+  // The linked accounts with the state of their last synchronisation.
+  handle('contacts:links', () => store.listAccounts()
+    .filter((a) => a.contactsLink)
+    .map((a) => ({ accountId: a.id, name: a.name || a.email, email: a.email, ...a.contactsLink })));
+  handle('contacts:syncLinks', () => syncContactLinks(true));
   handle('contacts:sync', async () => {
     const id = store.getSettings().contactsSync?.accountId;
     if (!id) throw Object.assign(new Error('No account is chosen for the synchronisation.'), { code: 'SYNC_NO_ACCOUNT' });
@@ -1447,6 +1594,11 @@ if (!app.requestSingleInstanceLock()) {
     };
     setTimeout(housekeeping, 2 * 60 * 1000);
     setInterval(housekeeping, 6 * 60 * 60 * 1000);
+    // Linked address books (two-way, point 31): more often, so that changes
+    // made on the phone soon appear here: two minutes after start-up, then
+    // every 30 minutes (and 15 seconds after every change made here).
+    setTimeout(() => syncContactLinks().catch(() => {}), 2 * 60 * 1000);
+    setInterval(() => syncContactLinks().catch(() => {}), 30 * 60 * 1000);
     // System search files: a minute after start-up, then every ten minutes
     // (only new and changed messages are written).
     setTimeout(() => updateSystemIndex().catch(() => {}), 60 * 1000);

@@ -498,7 +498,7 @@ function deleteFilelink(id) {
 
 /** Return the accounts without secrets - safe to hand to the renderer. */
 function listAccounts() {
-  return load().accounts.map(({ secret, ...rest }) => ({ ...rest, hasSecret: !!secret }));
+  return load().accounts.map(({ secret, contactsToken, ...rest }) => ({ ...rest, hasSecret: !!secret }));
 }
 
 /** Return a full account including its decrypted secret (main process only). */
@@ -526,6 +526,46 @@ function saveAccount(account) {
   else data.accounts.push(record);
   save();
   return id;
+}
+
+/**
+ * Two-way synchronisation of the address book with the account's own
+ * address book (contacts-remote.js, point 31). The link record holds the
+ * kind ('google' | 'microsoft' | 'carddav'), the CardDAV address book and
+ * the result of the last run; a Google / Microsoft refresh token for
+ * writing contacts is kept encrypted beside it (contactsToken) and never
+ * reaches the window.
+ * @returns {null | { kind, book, lastSync, lastError, stats, token }}
+ */
+function getContactsLink(id) {
+  const acc = load().accounts.find((a) => a.id === id);
+  if (!acc?.contactsLink) return null;
+  return { ...acc.contactsLink, token: decryptSecret(acc.contactsToken) };
+}
+
+/** Create, change (fields given are replaced) or remove (null) the link. */
+function setContactsLink(id, link) {
+  const acc = load().accounts.find((a) => a.id === id);
+  if (!acc) throw new Error('Unknown account');
+  if (!link) {
+    delete acc.contactsLink;
+    delete acc.contactsToken;
+  } else {
+    const { token, ...rest } = link;
+    const next = { ...(acc.contactsLink || {}), ...rest };
+    acc.contactsLink = {
+      kind: ['google', 'microsoft', 'carddav'].includes(next.kind) ? next.kind : 'carddav',
+      book: /^https:\/\//i.test(next.book || '') ? str(next.book, 2000) : '',
+      lastSync: str(next.lastSync, 40),
+      lastError: str(next.lastError, 500),
+      stats: next.stats && typeof next.stats === 'object'
+        ? Object.fromEntries(['pulled', 'pushed', 'deleted', 'conflicts'].map((k) => [k, Math.max(0, Number(next.stats[k]) || 0)]))
+        : null
+    };
+    if (token !== undefined) acc.contactsToken = encryptSecret(token);
+  }
+  save();
+  return true;
 }
 
 /**
@@ -691,7 +731,8 @@ function exportBackup(version) {
     app: version,
     created: new Date().toISOString(),
     settings,
-    accounts: data.accounts.map(({ secret, hasSecret, ...rest }) => structuredClone(rest))
+    // Without secrets and without the contact links (their tokens and state belong to this computer).
+    accounts: data.accounts.map(({ secret, hasSecret, contactsToken, contactsLink, ...rest }) => structuredClone(rest))
   };
 }
 
@@ -742,7 +783,7 @@ function importBackup(backup) {
 module.exports = {
   setOfflineFolder,
   exportBackup, importBackup,
-  listAccounts, getAccount, saveAccount, deleteAccount, setAccountGroups, reorderAccounts,
+  listAccounts, getAccount, saveAccount, deleteAccount, getContactsLink, setContactsLink, setAccountGroups, reorderAccounts,
   getSettings, saveSettings, rememberSpamOrigin, takeSpamOrigin, validId,
   listFilelinks, getFilelink, saveFilelink, deleteFilelink, FILELINK_TYPES,
   getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked, cleanTags, DEFAULT_TAGS,

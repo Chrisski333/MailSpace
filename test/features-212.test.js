@@ -84,7 +84,9 @@ test('error codes thrown in the main process have a translation', () => {
     for (const m of src.matchAll(/make\([^;]*?, '([A-Z_]+)'/g)) codes.add(m[1]);
   }
   // Codes the window handles itself or that are internal.
-  const internal = new Set(['SIGNIN_PAGE_ERROR']);
+  // CONFLICT: a contact changed on the server meanwhile; contacts-remote.js
+  // handles it itself (it never reaches the window).
+  const internal = new Set(['SIGNIN_PAGE_ERROR', 'CONFLICT']);
   for (const c of codes) if (!internal.has(c)) assert.ok(i18n.ERROR_TEXTS[c], `translation for ${c}`);
 });
 

@@ -21,6 +21,8 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Folder management**: create, rename and delete folders and subfolders (right-click a folder or account)
 - **Rich-text editor** (bold, italic, lists, quotes, links) with automatic **drafts** in the server's
   Drafts folder; drafts can be reopened and finished later
+- **Quote only what matters**: mark a passage in a message and press Reply - only the marked text is
+  quoted (as in Apple Mail and Thunderbird); without a selection the whole message is quoted
 - **Pictures in the text**: insert them with the picture button, paste a screenshot or drop an image
   onto the text; click a picture to set 25/50/75/100 % or drag its corner to resize it. They are sent
   as inline parts of the message (Content-ID), so every mail program shows them
@@ -51,7 +53,16 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Unread counter** on the Dock icon (macOS), taskbar overlay (Windows) or launcher (Linux),
   **tray icon** with an optional "keep running when the window is closed"
 - **Import / export**: accounts from Thunderbird (without passwords), messages from mbox, `.eml`,
-  Apple Mail `.emlx` and Apple Mail mailbox exports; any folder can be exported as mbox
+  Apple Mail `.emlx` and Apple Mail mailbox exports
+- **Export folders and whole accounts** (right-click a folder or an account → "Export …"):
+  as **mbox** (Thunderbird, Apple Mail and most mail programs; an account becomes one `.mbox` file
+  per folder in a directory tree) or as **Outlook data file (.pst)** that Outlook opens with
+  File → Open → Outlook data file. The PST keeps the folder structure, read / flagged / answered
+  states, dates, recipients, HTML and text bodies, attachments and the original headers. The export
+  can be cancelled; an unfinished file is removed. The PST writer is MailSpace's own (Unicode PST
+  format as documented in Microsoft's MS-PST specification) and starts from Microsoft's empty
+  Outlook data file from [outlook-pst-rs](https://github.com/microsoft/outlook-pst-rs) (MIT,
+  `src/main/pst-template/`)
 - **Drag and drop with the file manager**: drag messages from the list onto the desktop or into a
   folder of Finder / Explorer / Files - each becomes an `.eml` file (up to 100 at once). `.eml`,
   `.emlx` and mbox files dragged from the file manager onto a folder in the sidebar or onto the
@@ -455,6 +466,27 @@ and is part of MailSpace; there is no separate contacts program.
 
 Existing contacts are completed rather than duplicated (matching e-mail address or name).
 
+**Keep in sync with the phone** (Address book → "From accounts" → "Keep in sync (both
+directions)"): the address book of a Google, Microsoft (Outlook.com, Microsoft 365) or CardDAV
+account (iCloud, Nextcloud, Fastmail, mailbox.org, Posteo, …) stays linked to MailSpace. Changes
+made in MailSpace are written to that address book - and so reach the phone - and changes made on
+the phone appear in MailSpace: two minutes after start, every 30 minutes, 15 seconds after every
+change in MailSpace and with "Synchronise".
+
+- The first synchronisation links contacts with the same e-mail address instead of duplicating them.
+- If both sides changed a contact, the newer change wins. A contact deleted on one side is deleted
+  on the other, unless it was changed there meanwhile.
+- Addresses MailSpace collected automatically from written mail are not sent to the server.
+- Protection: if the server suddenly reports more than half of the linked contacts as deleted,
+  nothing is changed and the address book shows a warning.
+- CardDAV keeps everything MailSpace does not know (other programs' fields such as social profiles
+  or labels) and synchronises photos. Google and Microsoft synchronise names, addresses, phone
+  numbers, company, birthday, website and notes.
+- Google asks once for the permission `contacts` (read and write) and Microsoft for
+  `Contacts.ReadWrite` (add it to the app registration as a delegated permission; the Google
+  scope must be allowed on the OAuth consent screen); the refresh token is stored encrypted like the account's password and is
+  never part of a settings backup. "End link" removes it; the contacts stay in MailSpace.
+
 **Synchronisation between installations** (Address book → "Synchronise"; account chosen in the
 settings): MailSpace keeps the address book as one message with the subject "MailSpace address
 book" in a folder "MailSpace" of the chosen mail account. Every installation that uses the same
@@ -468,6 +500,14 @@ MailSpace checks the GitHub releases for new versions (can be turned off in the 
 On Windows (installer) and Linux (AppImage, .deb, .rpm, .pacman) the update is downloaded and
 installed from within the app; Linux packages ask for the administrator password.
 On macOS and with the Windows portable version, MailSpace opens the download page.
+
+Since 3.3.2 the Windows installer is called `MailSpace-Setup-<version>.exe` and the portable
+program `MailSpace-<version>-portable.exe`. Earlier versions had names with spaces; GitHub replaces
+spaces in uploaded file names by dots, while `latest.yml` used dashes, so the update on Windows
+did not find the file. Installed versions up to 3.3.1 find 3.3.2 normally; they download the full
+installer once (instead of only the changed parts). On Linux the update files (`.AppImage`,
+`.deb`, `.rpm`, `.pacman`) never had spaces in their names; macOS is not affected because, being
+unsigned, it only opens the download page.
 
 ## Development
 
@@ -512,4 +552,6 @@ messages are stored in the per-user application data folder (e.g. `~/.config/Mai
 ## License
 
 MIT. MailSpace uses [OpenPGP.js](https://openpgpjs.org/) (LGPL-3.0-or-later) and
-[node-forge](https://github.com/digitalbazaar/forge) (BSD-3-Clause) for encryption.
+[node-forge](https://github.com/digitalbazaar/forge) (BSD-3-Clause) for encryption. The empty
+Outlook data file used as the template for PST exports is Microsoft's (MIT, see
+`src/main/pst-template/LICENSE`).

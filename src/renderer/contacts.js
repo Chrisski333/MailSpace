@@ -487,8 +487,11 @@ function contactsFromAccount() {
           `<option value="${esc(a.id)}">${esc(accountLabel(a))} – ${esc(a.email)}</option>`).join('')}</select></label>
         <label class="check"><input type="radio" name="ca-src" value="auto" checked> <span>${esc(t('contactsOfAccount'))}</span></label>
         <label class="check"><input type="radio" name="ca-src" value="sent"> <span>${esc(t('contactsFromSent'))}</span></label>
+        <label class="check"><input type="radio" name="ca-src" value="link"> <span>${esc(t('contactsLinkTwoWay'))}</span></label>
         <label class="field" id="ca-url-row">${esc(t('carddavUrl'))} <input id="ca-url" placeholder="https://cloud.example.org/remote.php/dav/"></label>
+        <label class="field hidden" id="ca-book-row">${esc(t('contactsBook'))} <select id="ca-book"></select></label>
         <p id="ca-hint" class="hint"></p>
+        <div id="ca-links" class="stack"></div>
       </div>
       <div class="modal-foot"><span class="spacer"></span><button id="ca-cancel">${esc(t('cancel'))}</button>
         <button id="ca-ok" class="primary">${esc(t('takeOver'))}</button></div>`;
@@ -497,8 +500,28 @@ function contactsFromAccount() {
     const update = () => {
       const a = acc();
       const kind = !a ? '' : a.oauthProvider === 'google' ? 'google' : a.oauthProvider === 'microsoft' ? 'microsoft' : a.provider === 'icloud' ? 'icloud' : 'carddav';
-      $('#ca-url-row', dlg).classList.toggle('hidden', src() !== 'auto' || kind !== 'carddav');
-      $('#ca-hint', dlg).textContent = src() === 'sent' ? t('contactsSentHint') : t({ google: 'contactsGoogleHint', microsoft: 'contactsMicrosoftHint', icloud: 'contactsIcloudHint', carddav: 'contactsCarddavHint' }[kind] || 'contactsCarddavHint');
+      $('#ca-url-row', dlg).classList.toggle('hidden', src() === 'sent' || kind !== 'carddav');
+      $('#ca-book-row', dlg).classList.add('hidden');
+      $('#ca-book', dlg).innerHTML = '';
+      $('#ca-hint', dlg).textContent = src() === 'sent' ? t('contactsSentHint')
+        : t({ google: 'contactsGoogleHint', microsoft: 'contactsMicrosoftHint', icloud: 'contactsIcloudHint', carddav: 'contactsCarddavHint' }[kind] || 'contactsCarddavHint')
+          + (src() === 'link' ? ` ${t('contactsLinkHint')}` : '');
+      $('#ca-ok', dlg).textContent = t(src() === 'link' ? 'contactsLinkAction' : 'takeOver');
+    };
+    // The accounts whose address book is kept in sync, with the outcome of
+    // the last synchronisation and a button to end the link.
+    const showLinks = async () => {
+      const links = (await guard(() => api.contactLinks())) || [];
+      const box = $('#ca-links', dlg);
+      if (!box) return;
+      box.innerHTML = links.length ? `<div class="hint">${esc(t('contactsLinked'))}</div>${links.map((l) => `
+        <div class="row" data-id="${esc(l.accountId)}"><span class="grow">${esc(l.name)} – ${esc(l.email)}<br><small class="${l.lastError ? 'error' : 'hint'}">${esc(linkStatus(l))}</small></span>
+          <button class="ca-unlink">${esc(t('contactsUnlink'))}</button></div>`).join('')}` : '';
+      box.querySelectorAll('.ca-unlink').forEach((b) => {
+        b.onclick = async () => {
+          if (await guard(() => api.unlinkContacts(b.closest('[data-id]').dataset.id))) showLinks();
+        };
+      });
     };
     $('#ca-acc', dlg).onchange = update;
     dlg.querySelectorAll('[name="ca-src"]').forEach((r) => { r.onchange = update; });
@@ -508,6 +531,22 @@ function contactsFromAccount() {
       const btn = $('#ca-ok', dlg);
       btn.disabled = true;
       toast(t('loading'));
+      if (src() === 'link') {
+        const res = await guard(() => api.linkContacts(acc().id, { url: $('#ca-url', dlg).value.trim(), book: $('#ca-book', dlg).value || '' }));
+        btn.disabled = false;
+        if (!res) return;
+        if (res.books) {
+          // Several address books on the server: the user chooses one.
+          $('#ca-book', dlg).innerHTML = res.books.map((b) => `<option value="${esc(b.url)}">${esc(b.name || b.url)}</option>`).join('');
+          $('#ca-book-row', dlg).classList.remove('hidden');
+          toast(t('contactsChooseBook'));
+          return;
+        }
+        toast(t('contactsLinkDone', res.stats || {}));
+        result = true;
+        dlg.close();
+        return;
+      }
       const res = await guard(() => api.contactsFromAccount(acc().id, { source: src(), url: $('#ca-url', dlg).value.trim() }));
       btn.disabled = false;
       if (!res) return;
@@ -517,17 +556,39 @@ function contactsFromAccount() {
     };
     dlg.onclose = () => { dlg.onclose = null; resolve(result); };
     update();
+    showLinks();
     dlg.showModal();
   });
 }
 
-/** Synchronise now (the account is chosen in the settings). */
+/** One line about the last synchronisation of a linked address book. */
+function linkStatus(l) {
+  if (l.lastError) return `${t('contactsLinkError')}: ${window.I18N.errorText(t, { code: l.lastError, message: l.lastError })}`;
+  if (!l.lastSync) return t('contactsLinkPending');
+  return t('contactsLinkLast', { time: fmtLong(l.lastSync), ...(l.stats || { pulled: 0, pushed: 0 }) });
+}
+
+/**
+ * Synchronise now: the address book in a mail folder (the account is
+ * chosen in the settings) and the linked address books (two-way).
+ */
 async function syncContacts() {
-  if (!state.settings.contactsSync?.accountId) { toast(t('syncChooseAccount'), true); return false; }
+  const links = (await guard(() => api.contactLinks())) || [];
+  const folderSync = !!state.settings.contactsSync?.accountId;
+  if (!folderSync && !links.length) { toast(t('syncChooseAccount'), true); return false; }
   toast(t('syncing'));
-  const res = await guard(() => api.syncContacts());
-  if (!res) return false;
-  toast(t('contactsSynced', { n: res.contacts }));
+  let n = null;
+  if (folderSync) {
+    const res = await guard(() => api.syncContacts());
+    if (!res) return false;
+    n = res.contacts;
+  }
+  if (links.length) {
+    const res = await guard(() => api.syncContactLinks());
+    if (!res) return false;
+    if (n === null) { toast(t('contactsLinksSynced', res)); return true; }
+  }
+  toast(t('contactsSynced', { n }));
   return true;
 }
 
