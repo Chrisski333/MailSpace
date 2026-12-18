@@ -171,6 +171,51 @@ function askForgottenAttachment() {
   });
 }
 
+/**
+ * Warnings before sending (shared/sendchecks.js): many open recipients,
+ * colleagues and outsiders together, "Reply all" to many. Each warning
+ * offers its remedy where there is one ("Move all to Bcc", "Reply only to
+ * the sender"); `fix(kind)` applies it to the composer's fields.
+ * Resolves to true (send) or false (back to the message).
+ */
+function askSendWarnings(warnings, fix) {
+  return new Promise((resolve) => {
+    const dlg = $('#picker');
+    const block = (w) => {
+      if (w.kind === 'openRecipients') {
+        return `<div class="send-warning" data-kind="openRecipients">${icon('people')}<div><p>${esc(t('warnOpenRecipients', { n: w.count }))}</p>
+          <button data-fix="openRecipients">${esc(t('warnMoveToBcc'))}</button></div></div>`;
+      }
+      if (w.kind === 'replyAll') {
+        return `<div class="send-warning" data-kind="replyAll">${icon('replyAll')}<div><p>${esc(t('warnReplyAll', { n: w.count }))}</p>
+          <button data-fix="replyAll">${esc(t('warnReplySender'))}</button></div></div>`;
+      }
+      const shown = w.addresses.slice(0, 6).join(', ') + (w.addresses.length > 6 ? ` (+${w.addresses.length - 6})` : '');
+      return `<div class="send-warning" data-kind="external">${icon('warning')}<div><p>${esc(t('warnExternal', { domains: w.domains.join(', ') }))}</p>
+        <p class="muted">${esc(shown)}</p></div></div>`;
+    };
+    dlg.innerHTML = `<div class="modal-head">${icon('warning')} ${esc(t('warnTitle'))}</div>
+      <div class="modal-body stack">${warnings.map(block).join('')}
+        <p class="hint">${esc(t('warnSettingsHint'))}</p></div>
+      <div class="modal-foot"><button id="sw-cancel">${esc(t('warnBack'))}</button><span class="spacer"></span>
+        <button id="sw-send" class="primary">${icon('sent')}<span>${esc(t('sendAnyway'))}</span></button></div>`;
+    let result = false;
+    dlg.querySelectorAll('[data-fix]').forEach((b) => {
+      b.onclick = () => {
+        fix(b.dataset.fix);
+        // Done: the remedy is replaced by a short confirmation.
+        b.replaceWith(Object.assign(document.createElement('p'), { className: 'send-warning-done', textContent: t('warnFixed') }));
+        $('#sw-send span', dlg).textContent = t('send');
+      };
+    });
+    $('#sw-cancel', dlg).onclick = () => dlg.close();
+    $('#sw-send', dlg).onclick = () => { result = true; dlg.close(); };
+    dlg.onclose = () => { dlg.onclose = null; resolve(result); };
+    dlg.showModal();
+    $('#sw-cancel', dlg).focus();
+  });
+}
+
 /** Value for <input type="datetime-local"> in local time. */
 const toLocalInput = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
@@ -322,6 +367,9 @@ function replyDraft(m, all, selection = null) {
     inReplyTo: m.messageId,
     references: [...m.references, m.messageId].filter(Boolean),
     replyTo: { folder: m.summary.folder, uid: m.uid },
+    // "Reply all": the composer warns when it goes to many (sendchecks.js)
+    // and can reduce it to the sender.
+    replyAll: all ? { sender: to.join(', ') } : undefined,
     // The answer to an encrypted message is encrypted too.
     security: m.security?.encrypted && !m.security.error ? { encrypt: true } : undefined
   };
@@ -493,7 +541,7 @@ function openCompose(draft = {}) {
         const value = `${a.id}|${i.id}`;
         const selected = a.id === accountId && i.id === (draft.identity || '');
         return `<option value="${esc(value)}" ${selected ? 'selected' : ''}>${esc(accountLabel(a))} – ${esc(fmtAddr({ name: i.name, address: i.email }))}</option>`;
-      }).join('')).join('')}</select></label>
+      }).join('')).join('')}</select><button type="button" id="c-masked" class="icon-btn hidden" title="${esc(t('maskedSender'))}">${icon('mask')}</button></label>
       <label class="field">${esc(t('to'))} <input name="to" value="${esc(draft.to)}" placeholder="name@example.com, …"></label>
       <label class="field">${esc(t('cc'))} <input name="cc" value="${esc(draft.cc)}"></label>
       <label class="field">${esc(t('bcc'))} <input name="bcc" value="${esc(draft.bcc)}"></label>
@@ -568,6 +616,32 @@ function openCompose(draft = {}) {
   });
   // Completion of addresses from the address book (contacts.js).
   for (const n of ['to', 'cc', 'bcc']) attachAddressCompletion(field(n));
+
+  /* --- Masked sender address (Fastmail, point 16; masked.js) ---
+     The mask button next to "From" is only shown for JMAP accounts. It
+     creates a new disposable address for this message (website = domain
+     of the first recipient, note = subject), adds it as a sender identity
+     of the account and selects it. */
+  const maskedBtn = $('#c-masked', dlg);
+  const showMasked = () => maskedBtn.classList.toggle('hidden', !maskedPossible(accountById(fromAcc())));
+  showMasked();
+  field('from').addEventListener('change', showMasked);
+  maskedBtn.onclick = async () => {
+    maskedBtn.disabled = true;
+    const acc = fromAcc();
+    const first = SendChecks.parseField(field('to').value)[0]?.address || '';
+    const made = await createMaskedSender(acc, first, field('subject')?.value || '');
+    maskedBtn.disabled = false;
+    if (!made?.identity) return;
+    const a = accountById(acc);
+    const i = identitiesOf(a).find((x) => x.id === made.identity) || { id: made.identity, name: '', email: made.email };
+    const opt = document.createElement('option');
+    opt.value = `${acc}|${i.id}`;
+    opt.textContent = `${accountLabel(a)} – ${fmtAddr({ name: i.name, address: i.email })}`;
+    field('from').append(opt);
+    field('from').value = opt.value;
+    field('from').dispatchEvent(new Event('change'));
+  };
 
   /* --- Encryption and signature (point 19, see main/mailcrypt.js) --- */
   // The main process says what is possible for the recipients (own keys,
@@ -1228,6 +1302,26 @@ function openCompose(draft = {}) {
   /** Recipients present and - if an attachment is mentioned - attached? */
   const validate = async () => {
     if (!field('to').value.trim() && !field('cc').value.trim() && !field('bcc').value.trim()) { toast(t('needRecipient'), true); return false; }
+    // Many open recipients, colleagues and outsiders together, "Reply all" to many.
+    const sender = identity() || accountById(fromAcc()) || {};
+    const fields = () => ({
+      from: sender.email || '', fromText: sender.email ? (sender.name ? `${sender.name} <${sender.email}>` : sender.email) : '',
+      to: field('to').value, cc: field('cc').value, bcc: field('bcc').value, replyAll: !!draft.replyAll
+    });
+    const warnings = SendChecks.check(fields(), state.settings.sendWarnings);
+    if (warnings.length) {
+      const go = await askSendWarnings(warnings, (kind) => {
+        if (kind === 'openRecipients') {
+          const next = SendChecks.moveToBcc(fields());
+          for (const n of ['to', 'cc', 'bcc']) field(n).value = next[n];
+        } else if (kind === 'replyAll') {
+          field('to').value = draft.replyAll.sender || field('to').value;
+          field('cc').value = '';
+        }
+        changed();
+      });
+      if (!go) return false;
+    }
     // Encrypt, but a recipient's key is missing: send unencrypted or stop.
     if (securityChoice().encrypt) {
       await refreshCrypto(true);
@@ -1302,6 +1396,9 @@ function openCompose(draft = {}) {
   });
   // #modal is shared with other dialogs: remove everything set up here.
   dlg.onclose = () => {
+    // Timers of this composer must not fire into the next dialog of #modal.
+    clearTimeout(saveTimer);
+    clearTimeout(cryptoState.timer);
     delete dlg.dataset.kind;
     dlg.classList.remove('compose');
     dlg.oncancel = null;

@@ -765,3 +765,70 @@ body.resizing iframe { pointer-events: none; }
 .ab-keys h4 .link { margin-left: auto; font-weight: normal; font-size: 12.5px; }
 .ab-keys-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .ab-keys-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* --- 3.3.3: line below the menu bar, customisable toolbar ---------------- */
+/* Windows and Linux show the menu bar inside the window: a thin line, like
+   the ones between the columns, separates it from the window's content.
+   (macOS has the menu at the top of the screen.) */
+body.win32 #app, body.linux #app { border-top: 1px solid var(--border); box-sizing: border-box; }
+body.win32.message-window #reader, body.linux.message-window #reader { border-top: 1px solid var(--border); box-sizing: border-box; }
+
+/* Toolbar separator */
+.toolbar .tb-sep { align-self: stretch; width: 1px; margin: 3px 4px; background: var(--border); flex: none; }
+/* Edit mode: dashed frame, entries can be dragged */
+.toolbar.tb-editing { outline: 2px dashed var(--accent); outline-offset: -4px; }
+.toolbar.tb-editing .tb-sep { width: 5px; margin: 3px 2px; background: linear-gradient(var(--border), var(--border)) center / 1px 100% no-repeat; border: 1px dashed var(--muted); border-radius: 3px; }
+.tb-draggable { cursor: grab; }
+.tb-dragging { opacity: .4; }
+.toolbar .tb-drop-before { box-shadow: -3px 0 0 var(--accent); }
+.toolbar .tb-drop-after { box-shadow: 3px 0 0 var(--accent); }
+#tb-editor .tb-drop-before { box-shadow: 0 -2px 0 var(--accent); }
+#tb-editor .tb-drop-after { box-shadow: 0 2px 0 var(--accent); }
+.tb-drop-zone { background: var(--hover); }
+#tb-editor { position: absolute; z-index: 5; right: 12px; top: 52px; width: min(560px, calc(100% - 24px)); max-height: calc(100% - 64px); overflow: auto;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.2); padding: 10px 12px; display: grid; gap: 10px; }
+body.darwin #tb-editor { top: 76px; }
+#tb-editor .hint { margin: 0; }
+#tb-editor h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
+#tb-editor .tb-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+#tb-editor .tb-zone { min-height: 120px; border: 1px dashed var(--border); border-radius: 6px; padding: 4px; display: grid; align-content: start; gap: 2px; }
+#tb-editor .tb-entry { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 5px; }
+#tb-editor .tb-entry:hover, #tb-editor .tb-entry:focus { background: var(--hover); outline: none; }
+#tb-editor .tb-entry-sep { color: var(--muted); }
+#tb-editor .tb-empty { padding: 6px; }
+
+/* Quick filter bar above the message list (quickfilter.js) */
+.quick-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--bg-list); }
+.quick-filter .chip { cursor: pointer; padding: 3px 9px; background: transparent; }
+.quick-filter .chip.on { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+.quick-filter .chip .tag-swatch { width: 10px; height: 10px; }
+.quick-filter .spacer { flex: 1; }
+.quick-filter #qf-clear { padding: 2px 5px; }
+#btn-quick-filter.active { color: var(--accent); }
+
+/* Warnings before sending (compose.js askSendWarnings) */
+.send-warning { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.send-warning > .icon { flex: none; width: 20px; height: 20px; margin-top: 2px; color: var(--accent); }
+.send-warning p { margin: 0 0 6px; }
+.send-warning-done { color: var(--muted); font-style: italic; }
+
+/* ---------- Fastmail masked addresses (masked.js) ---------- */
+.modal-body.masked { min-width: 560px; }
+.masked-new { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; margin-bottom: 12px; }
+.masked-table { width: 100%; border-collapse: collapse; }
+.masked-table td { padding: 6px 4px; border-top: 1px solid var(--border); vertical-align: top; }
+.masked-table tr.muted strong { text-decoration: line-through; opacity: .7; }
+.masked-table td.acts { white-space: nowrap; text-align: right; }
+#c-masked { margin-left: 6px; }
+
+/* ---------- Portable mode: start window (portable-start.js) ---------- */
+body.portable-start { margin: 0; padding: 24px 28px; overflow: auto; }
+body.portable-start form { display: flex; flex-direction: column; gap: 10px; }
+body.portable-start .ps-logo { width: 56px; height: 56px; align-self: center; }
+body.portable-start h1 { font-size: 18px; margin: 0; text-align: center; }
+body.portable-start .field { display: flex; flex-direction: column; gap: 4px; }
+body.portable-start .ps-buttons { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+body.portable-start .ps-buttons .spacer { flex: 1; }
+body.portable-start button.link { background: none; border: none; color: var(--accent); padding: 0; cursor: pointer; }
+body.portable-start .small { font-size: 11px; word-break: break-all; }
+body.portable-start .field { align-items: stretch; text-align: left; }

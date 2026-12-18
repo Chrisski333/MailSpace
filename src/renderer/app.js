@@ -270,6 +270,8 @@ function applyLanguage() {
   document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll('[data-i18n-ph]').forEach((el) => { el.placeholder = t(el.dataset.i18nPh); });
   if (state.current) $('#folder-title').textContent = state.current.name;
+  // Labels of the toolbar of the reading pane are built by toolbar.js.
+  ReaderToolbar.render();
 }
 
 /** Insert the icons into all elements marked with data-icon. */
@@ -1166,6 +1168,9 @@ async function onStateChanged() {
   state.settings.activeGroup = group;
   if (state.settings.language !== lang) applyLanguage();
   applyDisplay();
+  // The toolbar and the quick filter bar may have been changed in another window.
+  ReaderToolbar.render();
+  QuickFilter.render();
   await loadSidebar();
   const cur = state.current;
   const gone = cur?.type === 'folder' && !(state.folders[cur.accountId] || []).some((f) => f.path === cur.folder);
@@ -1314,6 +1319,8 @@ function openSearchDialog() {
 async function openCurrent() {
   state.page = 0;
   state.query = $('#search').value = '';
+  // The quick filters belong to the mailbox that was open.
+  QuickFilter.clear();
   $('#btn-save-search').classList.add('hidden');
   $('#btn-adv-search').classList.remove('active');
   state.selected = null;
@@ -1329,8 +1336,15 @@ async function openCurrent() {
  * Fetch one page of the current mailbox. For a unified inbox the same page
  * is requested from the inbox of every member account and merged by date.
  */
+/**
+ * The search of the list: the typed text and the search filters of the
+ * quick filter bar (is:unread, is:flagged, has:attachment).
+ */
+const listQuery = () => [state.query, QuickFilter.ops()].filter(Boolean).join(' ');
+
 async function fetchPage(page) {
   const cur = state.current;
+  const query = listQuery();
   // Smart mailboxes and saved searches: one page from the local cache.
   if (cur.type === 'smart' || cur.type === 'saved') {
     if (page > 0) return { total: state.total, messages: [] };
@@ -1340,27 +1354,27 @@ async function fetchPage(page) {
     if (cur.kind === 'tag' && !tag) return { total: 0, messages: [] };
     const found = cur.kind === 'contact' ? (await api.contactHistory(ids, cur.addresses)).messages || []
       : cur.type === 'smart' ? await api.smartList(ids, cur.kind, startOfToday(), tag ? tagRef(tag) : undefined)
-      : (await api.searchAll(ids, state.query ? `${cur.query} ${state.query}` : cur.query)).messages || [];
+      : (await api.searchAll(ids, query ? `${cur.query} ${query}` : cur.query)).messages || [];
     // Smart mailboxes are filtered here; the search may use operators
     // (from:, is:unread, after:, …; see shared/search-query.js).
-    const sq = state.query && cur.type === 'smart' ? SearchQuery.parse(state.query) : null;
+    const sq = query && cur.type === 'smart' ? SearchQuery.parse(query) : null;
     const messages = sq ? found.filter((m) => SearchQuery.matches(m, sq)) : found;
     return { total: messages.length, messages };
   }
   // Search in all folders: answered by the local full-text index.
-  if (state.query && state.searchAll) {
+  if (query && state.searchAll) {
     if (page > 0) return { total: state.total, messages: [] };
-    return api.searchAll(cur.type === 'folder' ? [cur.accountId] : cur.accountIds, state.query);
+    return api.searchAll(cur.type === 'folder' ? [cur.accountId] : cur.accountIds, query);
   }
   if (cur.type === 'folder') {
-    const res = await api.list(cur.accountId, cur.folder, page, state.query);
+    const res = await api.list(cur.accountId, cur.folder, page, query);
     res.messages.forEach((m) => { m.accountId = cur.accountId; m.folder = cur.folder; });
     return res;
   }
   const parts = await Promise.all(cur.accountIds.map(async (id) => {
     const inbox = inboxOf(id);
     if (!inbox) return { total: 0, messages: [] };
-    const res = await api.list(id, inbox.path, page, state.query)
+    const res = await api.list(id, inbox.path, page, query)
       .catch((e) => { toast(`${accountLabel(accountById(id))}: ${errorText(e)}`, true); return { total: 0, messages: [] }; });
     res.messages.forEach((m) => { m.accountId = id; m.folder = inbox.path; });
     return res;
@@ -1426,7 +1440,7 @@ async function loadMessages(append = false, quiet = false) {
   if (!append) {
     state.page = 0;
     const cachedAt = Date.now();
-    const early = !quiet && !state.query ? await cachedPage() : null;
+    const early = !quiet && !listQuery() ? await cachedPage() : null;
     if (early && state.current === current) showPage(early, false, cachedAt);
     else if (!quiet) $('#message-list').innerHTML = `<li class="muted">${esc(t('loading'))}</li>`;
   }
@@ -1487,8 +1501,10 @@ const threadsOn = () => state.settings.conversationView !== false;
  * message. Each row has a key and its messages, newest first.
  */
 function buildRows() {
-  const rows = threadsOn() ? Threads.groupThreads(state.messages, msgKey)
-    : state.messages.map((m) => ({ key: msgKey(m), messages: [m], latest: m, unread: m.seen ? 0 : 1, flagged: m.flagged }));
+  // Filters of the quick filter bar that are checked here (contacts, tag).
+  const messages = QuickFilter.apply(state.messages);
+  const rows = threadsOn() ? Threads.groupThreads(messages, msgKey)
+    : messages.map((m) => ({ key: msgKey(m), messages: [m], latest: m, unread: m.seen ? 0 : 1, flagged: m.flagged }));
   return sortRows(rows);
 }
 
@@ -1624,7 +1640,7 @@ function renderList() {
   const showRecipient = ['sent', 'drafts'].includes(state.current?.role);
   const showAccount = state.current?.type === 'unified';
   // Results of "search all folders" and smart mailboxes: account and folder of each message.
-  const showFolder = !!(state.query && state.searchAll) || ['smart', 'saved'].includes(state.current?.type);
+  const showFolder = !!(listQuery() && state.searchAll) || ['smart', 'saved'].includes(state.current?.type);
   const sort = listSort();
   let lastGroup = null;
   state.rows.forEach((row, index) => {
@@ -2198,6 +2214,8 @@ function renderMessage() {
   $('#reader-empty').classList.toggle('hidden', !!m || multi);
   $('#reader-multi').classList.toggle('hidden', !multi);
   $('#reader-content').classList.toggle('hidden', !m);
+  // Editing the toolbar needs the open message's toolbar.
+  if (!m) ReaderToolbar.stop();
   if (multi) return renderMulti();
   if (!m) return undefined;
   const { accountId, folder } = m.summary;
@@ -2226,7 +2244,7 @@ function renderMessage() {
     $('#btn-edit-draft').classList.toggle('hidden', !isDraft);
   });
   // "Spam" or, in the spam folder, "Not spam".
-  extra(() => showSpamButtons($('#reader-content .toolbar'), [m.summary]));
+  extra(() => ReaderToolbar.update());
   extra(() => renderThreadPanel(m));
   extra(() => renderSenderCheck(m));
   // Encrypted / signed: the line below the sender (keys.js).
@@ -2372,8 +2390,9 @@ const inJunk = (m) => folderWithRole(m.accountId, 'junk')?.path === m.folder;
 /** Show either the "Spam" or the "Not spam" button of a toolbar. */
 function showSpamButtons(bar, list) {
   const junk = list.length > 0 && list.every(inJunk);
-  $('[data-act="junk"]', bar).classList.toggle('hidden', junk);
-  $('[data-act="notJunk"]', bar).classList.toggle('hidden', !junk);
+  // The reading pane's toolbar may have no spam button (toolbar.js).
+  $('[data-act="junk"]', bar)?.classList.toggle('hidden', junk);
+  $('[data-act="notJunk"]', bar)?.classList.toggle('hidden', !junk);
 }
 
 /** Reading pane while several conversations/messages are selected. */
@@ -2438,6 +2457,7 @@ async function messageAction(act) {
     case 'paneBottom': return setDisplay({ readingPane: 'bottom' });
     case 'paneOff': return setDisplay({ readingPane: 'off' });
     case 'toggleCompact': return setDisplay({ compactList: !state.settings.compactList });
+    case 'toggleQuickFilter': return QuickFilter.setVisible(state.settings.quickFilterBar === false);
     case 'toggleListPhotos': return setDisplay({ listPhotos: state.settings.listPhotos === false });
     case 'fontSmall': return setDisplay({ fontSize: 'small' });
     case 'fontNormal': return setDisplay({ fontSize: 'normal' });
@@ -2663,20 +2683,6 @@ function rowMenu(e, row, index) {
     { icon: 'block', label: t('blockSender'), action: act('block') });
   items.push('-', { icon: 'trash', label: t('delete'), danger: true, action: act('delete') });
   contextMenu(e, items);
-}
-
-/** "More" button of the reading pane: print, PDF, own window. */
-function moreMenu(e) {
-  const r = e.currentTarget.getBoundingClientRect();
-  contextMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom + 4 }, [
-    { icon: 'print', label: t('print'), action: () => messageAction('print') },
-    { icon: 'pdf', label: t('savePdf'), action: () => messageAction('savePdf') },
-    '-',
-    { icon: 'window', label: t('openInWindow'), action: () => messageAction('openWindow') },
-    '-',
-    { icon: 'personAdd', label: t('addToContacts'), action: () => messageAction('addSender') },
-    { icon: 'block', label: t('blockSender'), action: () => messageAction('block') }
-  ]);
 }
 
 /** Open a message in a window of its own (double-click, Enter). */
@@ -3297,6 +3303,9 @@ function accountMenu(e, acc) {
     { label: t('newFolder'), icon: 'folderAdd', action: () => createFolderIn(acc.id, '') },
     { label: t('editAccount'), icon: 'edit', action: () => openAccountDialog(acc) },
     { label: t('vacation'), icon: 'away', action: () => openVacationDialog(acc) },
+    // Fastmail masked addresses (masked.js); other JMAP servers answer
+    // "not supported" inside the dialog
+    ...(maskedPossible(acc) ? [{ label: t('maskedAddresses'), icon: 'mask', action: () => openMaskedDialog(acc) }] : []),
     { label: t('exportAccount'), icon: 'export', action: () => exportFolder(acc.id, null, accountLabel(acc)) },
     '-',
     ...blockMoveItems(accountKey(acc.id))
@@ -3757,6 +3766,12 @@ function openSettings() {
       <label class="field">${esc(t('undoSendSetting'))} <select name="undoSend">
         ${[0, 5, 10, 20, 30].map((n) => `<option value="${n}">${esc(n ? t('nSeconds', { n }) : t('undoSendOff'))}</option>`).join('')}</select></label>
       <p class="hint">${esc(t('undoSendHint'))}</p>
+      <fieldset class="stack"><legend>${esc(t('warnSettings'))}</legend>
+        <label class="check"><input type="checkbox" name="warnOpenRecipients"> ${esc(t('warnOpenRecipientsSetting'))}</label>
+        <label class="check"><input type="checkbox" name="warnReplyAll"> ${esc(t('warnReplyAllSetting'))}</label>
+        <label class="field">${esc(t('warnThreshold'))} <input name="warnThreshold" type="number" min="2" max="500" style="width:80px"></label>
+        <label class="check"><input type="checkbox" name="warnExternal"> ${esc(t('warnExternalSetting'))}</label>
+        <p class="hint">${esc(t('warnExternalHint'))}</p></fieldset>
       <label class="field">${esc(t('composeFormat'))} <select name="composeFormat">
         <option value="html">${esc(t('formatHtml'))}</option><option value="text">${esc(t('formatText'))}</option></select></label>
       <label class="field">${esc(t('receiptPolicy'))} <select name="mdnPolicy">
@@ -3812,7 +3827,15 @@ function openSettings() {
         <label class="field">Google Client Secret <input name="googleClientSecret" type="password"></label>
         <label class="field">Microsoft Client ID <input name="microsoftClientId"></label>
       </fieldset>
-      ${state.info.encryption ? '' : `<p class="banner">${esc(t('noKeyring'))}</p>`}
+      ${state.info.portable ? `<fieldset id="s-portable"><legend>${icon('usb')} ${esc(t('portableMode'))}</legend>
+        <p class="hint">${esc(t('portableDataIn', { dir: state.info.portable.dir }))}</p>
+        <p class="hint">${esc(t(state.info.portable.password ? 'portableHasPassword' : 'portableNoPasswordWarn'))}</p>
+        <label class="field">${esc(t('portableNewPassword'))} <input type="password" id="s-ppw" autocomplete="new-password"></label>
+        <label class="field">${esc(t('portableRepeat'))} <input type="password" id="s-ppw2" autocomplete="new-password"></label>
+        <div class="row"><span class="hint">${esc(t('portableChangeHint'))}</span><span class="spacer"></span>
+          <button type="button" id="s-ppw-save">${icon('key')}<span>${esc(t('portableChange'))}</span></button></div>
+      </fieldset>` : ''}
+      ${state.info.encryption || state.info.portable ? '' : `<p class="banner">${esc(t('noKeyring'))}</p>`}
       <p class="hint">MailSpace ${esc(state.info.version)}</p>
     </div>
     <div class="modal-foot"><button id="s-cancel">${esc(t('cancel'))}</button><button id="s-save" class="primary">${esc(t('save'))}</button></div>`;
@@ -3871,6 +3894,21 @@ function openSettings() {
   f('keyserverLookup').checked = s.keyserverLookup === true;
   f('protectSubject').checked = s.protectSubject === true;
   $('#s-keys').onclick = () => openEncryptionDialog();
+  // Portable mode: change or remove the master password (portable.js). An
+  // empty password removes the protection - after a warning.
+  if (state.info.portable) {
+    $('#s-ppw-save').onclick = async () => {
+      const pw = $('#s-ppw').value;
+      if (pw !== $('#s-ppw2').value) { toast(t('portableMismatch')); return; }
+      if (pw && pw.length < 8) { toast(t('portableShort')); return; }
+      if (!pw && !confirm(t('portableNoPasswordWarn'))) return;
+      if (await guard(() => api.portableChangePassword(pw))) {
+        state.info = await api.info();
+        $('#s-ppw').value = $('#s-ppw2').value = '';
+        toast(t('portableChanged'));
+      }
+    };
+  }
   f('offlineCache').checked = s.offlineCache !== false;
   f('offlineDownload').checked = s.offlineDownload !== false;
   f('offlineDownload').disabled = !f('offlineCache').checked;
@@ -3904,6 +3942,13 @@ function openSettings() {
   f('mdnPolicy').value = s.mdnPolicy || 'ask';
   f('composeFormat').value = s.composeFormat === 'text' ? 'text' : 'html';
   f('undoSend').value = String(s.undoSend || 0);
+  {
+    const w = SendChecks.settingsOf(s.sendWarnings);
+    f('warnOpenRecipients').checked = w.openRecipients;
+    f('warnReplyAll').checked = w.replyAll;
+    f('warnExternal').checked = w.external;
+    f('warnThreshold').value = String(w.threshold);
+  }
   f('collectRecipients').checked = s.collectRecipients !== false;
   f('contactsSync').value = s.contactsSync?.accountId || '';
   f('showTray').checked = s.showTray !== false;
@@ -3954,6 +3999,10 @@ function openSettings() {
       mdnPolicy: f('mdnPolicy').value,
       composeFormat: f('composeFormat').value,
       undoSend: Number(f('undoSend').value) || 0,
+      sendWarnings: SendChecks.settingsOf({
+        openRecipients: f('warnOpenRecipients').checked, replyAll: f('warnReplyAll').checked,
+        external: f('warnExternal').checked, threshold: Number(f('warnThreshold').value)
+      }),
       collectRecipients: f('collectRecipients').checked,
       contactsSync: { accountId: f('contactsSync').value },
       showTray: f('showTray').checked,
@@ -4096,7 +4145,7 @@ async function init() {
   $('#btn-refresh').onclick = () => refreshAll();
   $('#btn-contacts').onclick = () => openAddressBook();
   $('#btn-save-search').onclick = () => saveSearch();
-  api.onContactsChanged(() => { addressBookRefresh(); contactPhotosChanged(); });
+  api.onContactsChanged(() => { addressBookRefresh(); contactPhotosChanged(); QuickFilter.contactsChanged(); });
   $('#btn-add-account').onclick = () => openAccountDialog();
   $('#btn-settings').onclick = () => openSettings();
   $('#btn-groups').onclick = () => openGroupsDialog();
@@ -4116,9 +4165,10 @@ async function init() {
   };
   $('#btn-hide-list').onclick = () => hideNewsletter();
   $('#btn-unsubscribe').onclick = () => unsubscribeSelected();
-  document.querySelectorAll('.toolbar [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   $('#btn-edit-draft').onclick = () => messageAction('editDraft');
-  $('#btn-more-actions').onclick = (e) => moreMenu(e);
+  // The toolbar of the reading pane: buttons and "More actions" as the
+  // user arranged them (toolbar.js).
+  ReaderToolbar.init();
   $('#multi-move').onchange = (e) => { if (e.target.value) moveMessages(selectedMessages(), e.target.value); };
   document.querySelectorAll('#reader-multi [data-act]').forEach((b) => { b.onclick = () => messageAction(b.dataset.act); });
   // The tag buttons open the tag menu below themselves.
@@ -4131,9 +4181,11 @@ async function init() {
   // Search scope: the current folder (server + local index) or all folders
   // of the shown accounts (local full-text index).
   $('#btn-sort').onclick = (e) => sortMenu(e.currentTarget);
+  $('#btn-quick-filter').onclick = () => QuickFilter.setVisible(state.settings.quickFilterBar === false);
+  QuickFilter.render();
   $('#search-scope').onclick = () => {
     setSearchAll(!state.searchAll);
-    if (state.query) loadMessages();
+    if (listQuery()) loadMessages();
     $('#search').focus();
   };
   $('#btn-adv-search').onclick = () => openSearchDialog();

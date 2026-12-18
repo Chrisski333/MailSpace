@@ -155,6 +155,9 @@ function tagMenuBelow(button) {
 function tagMenuFromToolbar() {
   const b = $('#reader-content:not(.hidden) .toolbar [data-act="tag"]') || $('#reader-multi:not(.hidden) [data-act="tag"]');
   if (b) { tagMenuBelow(b); return; }
+  // No tag button in the toolbar (moved into "More actions", see toolbar.js).
+  const more = $('#reader-content:not(.hidden) #btn-more-actions:not(.hidden)');
+  if (more) { tagMenuBelow(more); return; }
   tagMenu({ preventDefault() {}, clientX: window.innerWidth / 2, clientY: 80 });
 }
 

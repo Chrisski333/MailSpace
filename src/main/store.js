@@ -13,6 +13,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { app, safeStorage } = require('electron');
 const { PAGE_SIZES, DEFAULT_PAGE_SIZE } = require('./backends/paging');
+const toolbarLayout = require('../shared/toolbar');
+const sendChecks = require('../shared/sendchecks');
+const portable = require('./portable');
 
 /** Absolute path of the JSON file holding all non-message data. */
 function dataFile() {
@@ -258,6 +261,8 @@ function cleanSettings(settings) {
     .map(([id, list]) => [id, list.filter((x) => typeof x === 'string' && x.length <= 1000).slice(0, 2000)]));
   if (!FONT_SIZES.includes(settings.fontSize)) settings.fontSize = 'normal';
   settings.compactList = settings.compactList === true;
+  // Quick filter bar above the message list (shown unless switched off).
+  settings.quickFilterBar = settings.quickFilterBar !== false;
   settings.listPhotos = settings.listPhotos !== false;
   settings.phishingHint = settings.phishingHint !== false;
   settings.autocrypt = settings.autocrypt !== false;
@@ -299,6 +304,10 @@ function cleanSettings(settings) {
   settings.spellLanguages = (Array.isArray(settings.spellLanguages) ? settings.spellLanguages : [])
     .filter((l) => typeof l === 'string' && /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(l)).slice(0, 5);
   settings.collectRecipients = settings.collectRecipients !== false;
+  // Toolbar of the reading pane: buttons, "More actions", separators (shared/toolbar.js).
+  settings.readerToolbar = toolbarLayout.clean(settings.readerToolbar);
+  // Warnings before sending (shared/sendchecks.js).
+  settings.sendWarnings = sendChecks.settingsOf(settings.sendWarnings);
   if (!settings.contactsSync || typeof settings.contactsSync !== 'object') settings.contactsSync = { accountId: '' };
   return settings;
 }
@@ -420,23 +429,43 @@ function save() {
  * Encrypt a secret for storage. Falls back to base64 with a marker when the
  * OS offers no encryption backend (e.g. a bare Linux session without a
  * keyring); the UI warns about this situation.
+ *
+ * Portable mode (portable.js): the OS key store belongs to one computer, so
+ * secrets are encrypted with the master password instead ("pw1:").
  */
 function encryptSecret(plain) {
   if (!plain) return '';
+  if (portable.active()) return portable.encrypt(plain);
   if (safeStorage.isEncryptionAvailable()) {
     return 'enc:' + safeStorage.encryptString(plain).toString('base64');
   }
   return 'b64:' + Buffer.from(plain, 'utf8').toString('base64');
 }
 
-/** Reverse of {@link encryptSecret}. */
+/**
+ * Reverse of {@link encryptSecret}. A secret of the OS key store that
+ * cannot be read (portable data used on another computer) gives '' - the
+ * account then asks for its password again.
+ */
 function decryptSecret(stored) {
   if (!stored) return '';
   const [kind, data] = [stored.slice(0, 4), stored.slice(4)];
-  if (kind === 'enc:') return safeStorage.decryptString(Buffer.from(data, 'base64'));
+  if (kind === portable.PREFIX) return portable.decrypt(stored);
+  if (kind === 'enc:') {
+    try { return safeStorage.decryptString(Buffer.from(data, 'base64')); } catch (err) {
+      if (portable.active()) return '';
+      throw err;
+    }
+  }
   if (kind === 'b64:') return Buffer.from(data, 'base64').toString('utf8');
   return '';
 }
+
+/** Forget the loaded data (after portable.js rewrote the file). */
+function reload() { cache = null; }
+
+/** Is a secret stored with the OS key store that cannot be used here? */
+const isEncryptionAvailable = () => portable.active() ? portable.hasPassword() : safeStorage.isEncryptionAvailable();
 
 /* ------------------------------------------------------------------ */
 /* Services for large attachments (see filelink.js)                    */
@@ -788,6 +817,8 @@ module.exports = {
   listFilelinks, getFilelink, saveFilelink, deleteFilelink, FILELINK_TYPES,
   getRuleSeen, addRuleSeen, mdnHandled, setMdnHandled, cleanRules, cleanBlocked, cleanTags, DEFAULT_TAGS,
   // Also used by keystore.js for the secret keys of OpenPGP and S/MIME.
-  encryptSecret, decryptSecret,
-  isEncryptionAvailable: () => safeStorage.isEncryptionAvailable()
+  encryptSecret, decryptSecret, reload,
+  // Portable mode without a master password counts as "not encrypted"
+  // (the window shows the same warning as for a Linux without key ring).
+  isEncryptionAvailable
 };

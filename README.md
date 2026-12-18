@@ -324,7 +324,24 @@ inspired by Apple Mail and Mozilla Thunderbird.
 - **Read receipts** (RFC 8098): a receipt can be requested when sending. When a sender asks for
   one, MailSpace asks first (bar above the message); the settings offer "Ask each time", "Never send"
   and "Always send". Nothing is ever sent without that choice
-- Passwords, tokens and secret keys encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet)
+- **Customizable reader toolbar** (like Firefox): right-click the toolbar above a message →
+  "Customize toolbar…", then drag symbols between the toolbar, the "More actions" menu (…) and the unused
+  symbols, reorder them and add separator lines (also by right-click: move left/right/up/down, remove).
+  An empty "More actions" menu is only shown while editing; "Restore default" brings back the original layout
+- **Quick filter bar** above the message list (Thunderbird-like): unread, flagged, with attachment,
+  from people in the address book, with a tag (any or a chosen one); filters combine, View → Quick filter
+  bar or the filter button shows or hides it
+- **Warnings before sending**: many recipients openly in To/Cc (one click moves them to Bcc), "Reply all"
+  to very many people (one click answers only the sender), and recipients outside the own organization
+  when a message from your own domain goes to people inside and outside at once (Settings → Warnings
+  before sending; threshold adjustable)
+- **Masked addresses (Fastmail)**: disposable addresses through JMAP - right-click a Fastmail account →
+  "Masked addresses…" to create, copy, switch off or delete them, or the mask button next to "From" in
+  the composer to send from a new one (needs an API token with the "Masked Email" permission)
+- **Portable version** for Windows and Linux: runs from a USB stick with all data next to the program,
+  passwords protected by a master password (see [Portable version](#portable-version))
+- Passwords, tokens and secret keys encrypted with the OS keychain (Keychain, DPAPI, libsecret/KWallet),
+  in the portable version with a master password (scrypt + AES-256-GCM)
 - Hardened Electron setup: context isolation, sandboxed windows, a strict Content Security Policy,
   only MailSpace's own pages may talk to the main process, no `<webview>`s and no permission requests
   (camera, location, notifications from web content, …); links always open in the system browser
@@ -341,6 +358,28 @@ See [Releases](../../releases):
 | Fedora / openSUSE | `.rpm` |
 | Arch Linux / CachyOS | `.pacman` (`sudo pacman -U mailspace-*.pacman`) |
 | Any Linux | `.AppImage` |
+
+## Portable version
+
+MailSpace runs from a USB stick or any folder and keeps everything next to the program:
+
+1. Copy the portable program to the stick: `MailSpace-<version>-portable.exe` (Windows) or
+   `MailSpace-<version>.AppImage` (Linux, make it executable).
+2. Create an **empty folder `MailSpace-data`** next to it.
+3. Start MailSpace. The start window asks for a **master password**; if MailSpace is also installed on
+   this computer, its accounts, settings, address book and keys can be taken over.
+
+Everything MailSpace stores (accounts, settings, address book, keys, cache, Chromium's own data) is then
+in `MailSpace-data`; nothing is written to the user profile of the computer. Because the keychain of the
+operating system belongs to one computer, passwords, tokens and secret keys are encrypted with the master
+password instead (scrypt key derivation, AES-256-GCM); it is asked at every start and can be changed or
+removed in the settings. **A forgotten master password cannot be recovered**: "Forgot password?" in the
+start window removes the stored passwords (accounts, messages, contacts and settings stay) and MailSpace
+asks for each account's password again. Without a master password, anybody holding the stick can read
+the mail passwords.
+
+Without a `MailSpace-data` folder the same program behaves like an installed one. The Windows portable
+program does not update itself (download the new version from the release page); the AppImage does.
 
 ## OAuth2 setup (Gmail, Outlook.com, Microsoft 365)
 
@@ -535,7 +574,8 @@ Releases are built automatically for all platforms by GitHub Actions when a tag 
 
 All account data, settings, the storage services for large attachments, the address book (`contacts.json`), the encryption keys and the certificate authorities you trust (`keys.json`), scheduled messages, the local cache (`mailcache`) and downloaded POP3
 messages are stored in the per-user application data folder (e.g. `~/.config/MailSpace`,
-`%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory.
+`%APPDATA%\MailSpace`, `~/Library/Application Support/MailSpace`) - never in the program directory,
+except for the [portable version](#portable-version), which keeps them in `MailSpace-data` next to the program.
 
 ## Encryption: limits
 

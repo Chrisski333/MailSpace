@@ -20,6 +20,13 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, Notification, clipboard, session, protocol, nativeImage } = require('electron');
+const portable = require('./portable');
+const portableWindow = require('./portable-window');
+// Portable mode (portable.js): a folder "MailSpace-data" next to the program
+// holds all data. Decided before anything reads app.getPath('userData')
+// (also before the single-instance lock, which lives in that folder).
+portableWindow.rememberDefault();
+portable.setup(app);
 const store = require('./store');
 const mail = require('./mail');
 const oauth = require('./oauth');
@@ -39,6 +46,7 @@ const contactsCsv = require('./contacts-csv');
 const sources = require('./contacts-sources');
 const contactsSync = require('./contacts-sync');
 const contactsRemote = require('./contacts-remote');
+const jmap = require('./backends/jmap');
 const bodyview = require('./bodyview');
 const preview = require('./preview');
 const vacation = require('./vacation');
@@ -251,7 +259,7 @@ function syncContactLinksSoon() {
 
 /** IPC calls whose changes the other main windows have to show. */
 const CHANGES_SETTINGS = new Set(['settings:save', 'accounts:save', 'accounts:delete', 'accounts:setGroups', 'accounts:reorder',
-  'accounts:importThunderbird', 'backup:import', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder', 'pst:import', 'mail:setOfflineFolder']);
+  'accounts:importThunderbird', 'backup:import', 'masked:create', 'masked:setState', 'spell:set', 'mail:createFolder', 'mail:renameFolder', 'mail:deleteFolder', 'pst:import', 'mail:setOfflineFolder']);
 const CHANGES_CONTACTS = new Set(['contacts:save', 'contacts:delete', 'contacts:add', 'contacts:import', 'contacts:fromAccount', 'contacts:sync', 'contacts:merge',
   'contacts:link', 'contacts:unlink', 'contacts:syncLinks']);
 /** Contact channels that synchronise themselves (no extra run afterwards). */
@@ -684,8 +692,11 @@ function registerIpc() {
     locale: app.getLocale(),
     providers: PROVIDERS,
     builtIn: oauth.builtInClients(),
-    defaultMail: isDefaultMail()
+    defaultMail: isDefaultMail(),
+    // Portable mode: data folder next to the program, master password set?
+    portable: portable.active() ? { dir: portable.dataDir(), password: portable.hasPassword() } : null
   }));
+  handle('portable:changePassword', (password) => portableWindow.changePassword(password));
   handle('app:guessProvider', (email) => guessProvider(email));
   // Automatic account setup for unknown domains (autoconfig.js).
   handle('app:discoverAccount', (email) => autoconfig.discover(String(email || '')));
@@ -1019,6 +1030,41 @@ function registerIpc() {
       scope, parent: BrowserWindow.fromWebContents(event.sender) || mainWindow, title: 'Microsoft – MailSpace'
     }),
     addresses: mail.identitiesOf(account).map((i) => i.email)
+  });
+  // Masked e-mail addresses of Fastmail (point 16, see jmap.js). A new
+  // address can become a sender identity of the account at once, so that
+  // a message can be written from it (and replies to it are sent from it).
+  const maskedAccountOf = (id) => {
+    const account = store.getAccount(id);
+    if (!account || account.protocol !== 'jmap') {
+      throw Object.assign(new Error('Only Fastmail accounts (JMAP) offer masked addresses.'), { code: 'MASKED_UNSUPPORTED' });
+    }
+    return account;
+  };
+  handle('masked:list', (id) => jmap.maskedList(maskedAccountOf(id)));
+  // Copy a short text (e.g. a new masked address) to the clipboard.
+  handle('clipboard:write', (text) => { clipboard.writeText(String(text || '').slice(0, 10000)); return true; });
+  handle('masked:create', async (id, info = {}, opts = {}) => {
+    const account = maskedAccountOf(id);
+    const masked = await jmap.maskedCreate(account, info && typeof info === 'object' ? info : {});
+    let identity = '';
+    if (opts?.asIdentity) {
+      identity = crypto.randomUUID();
+      const identities = [...(account.identities || []), { id: identity, name: account.name || '', email: masked.email, signature: account.signature || '' }];
+      store.saveAccount({ id, identities });
+    }
+    return { ...masked, identity };
+  });
+  handle('masked:setState', (id, maskedId, value, email) => {
+    const account = maskedAccountOf(id);
+    return jmap.maskedSetState(account, String(maskedId), String(value)).then(() => {
+      // A deleted address can no longer send: it leaves the sender list.
+      if (value === 'deleted' && email) {
+        const identities = (account.identities || []).filter((i) => i.email.toLowerCase() !== String(email).toLowerCase());
+        if (identities.length !== (account.identities || []).length) store.saveAccount({ id, identities });
+      }
+      return true;
+    });
   });
   handle('vacation:get', (event, id, server) => {
     const account = store.getAccount(id);
@@ -1553,7 +1599,9 @@ if (!app.requestSingleInstanceLock()) {
     Promise.race([scheduler.sendHeldNow().catch(() => {}), new Promise((r) => setTimeout(r, 20000))])
       .finally(() => app.quit());
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    // Portable mode: the master password first (portable-window.js).
+    await portableWindow.ensureUnlocked();
     const settings = store.getSettings();
     nativeTheme.themeSource = settings.theme;
     registerIpc();

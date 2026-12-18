@@ -177,6 +177,17 @@
     // Arrows up and down: move an entry in a list
     arrowUp: ['M12 19V5', 'M6 11l6-6 6 6'],
     arrowDown: ['M12 5v14', 'M6 13l6 6 6-6'],
+    // Arrows left and right: move a button in the toolbar (edit mode)
+    arrowLeft: ['M19 12H5', 'M11 6l-6 6 6 6'],
+    arrowRight: ['M5 12h14', 'M13 6l6 6-6 6'],
+    // Vertical bar between two dots: a toolbar separator
+    separator: ['M12 4v16', 'M6 12h.01', 'M18 12h.01'],
+    // Funnel: quick filter of the message list
+    filter: ['M4 5h16l-6 7.5V19l-4 2v-8.5z'],
+    // Mask: masked (disposable) e-mail address
+    mask: ['M3 8c3-1.5 6-1.5 9 0 3-1.5 6-1.5 9 0v3c0 4-3 7-6 7-1.6 0-2.4-1-3-2-.6 1-1.4 2-3 2-3 0-6-3-6-7z', 'M7 11.5h2.5', 'M14.5 11.5H17'],
+    // USB stick: portable mode
+    usb: ['M9 3h6v5H9z', 'M7 8h10v9a4 4 0 0 1-4 4h-2a4 4 0 0 1-4-4z', 'M11 5h.01', 'M13 5h.01'],
     // Picture: a framed landscape (insert an image into the text)
     image: ['M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z', 'M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z', 'M20 15l-5-5L5 20'],
     // Grid: insert a table

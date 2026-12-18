@@ -36,6 +36,8 @@ const CORE = 'urn:ietf:params:jmap:core';
 const MAIL = 'urn:ietf:params:jmap:mail';
 const SUBMISSION = 'urn:ietf:params:jmap:submission';
 const QUOTA = 'urn:ietf:params:jmap:quota';
+/** Fastmail's masked (disposable) e-mail addresses: https://www.fastmail.com/dev/maskedemail */
+const MASKED = 'https://www.fastmail.com/dev/maskedemail';
 
 /** Ids per Email/get and Email/set call (the RFC asks servers for at least 500). */
 const CHUNK = 500;
@@ -132,6 +134,11 @@ async function session(account) {
     accountId,
     submission: !!data.capabilities[SUBMISSION] && !!data.accounts?.[accountId]?.accountCapabilities?.[SUBMISSION],
     quota: !!data.capabilities[QUOTA],
+    // Fastmail: the account holding the masked addresses (only when the
+    // API token was created with the "Masked Email" permission).
+    maskedAccountId: data.capabilities[MASKED]
+      ? (data.primaryAccounts?.[MASKED] || (data.accounts?.[accountId]?.accountCapabilities?.[MASKED] ? accountId : ''))
+      : '',
     maxObjects: Math.min(CHUNK, Number(data.capabilities[CORE]?.maxObjectsInGet) || CHUNK)
   };
   sessions.set(account.id, s);
@@ -533,6 +540,80 @@ async function send(account, message, raw, sentFolder) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Masked e-mail addresses (Fastmail)                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Fastmail creates disposable addresses on request ("Masked Email"): mail
+ * to them arrives in the normal inbox, and each one can be switched off or
+ * deleted when a shop or website starts sending spam - without giving away
+ * the real address. The JMAP extension is Fastmail's own
+ * (https://www.fastmail.com/dev/maskedemail): MaskedEmail objects with
+ * email, state (pending | enabled | disabled | deleted), forDomain,
+ * description, createdAt and lastMessageAt. The API token needs the
+ * "Masked Email" permission (Fastmail: Settings -> Privacy & Security ->
+ * Integrations -> API tokens).
+ */
+
+/** The session's masked-email account, or an error the window explains. */
+async function maskedAccount(account) {
+  const s = await session(account);
+  if (!s.maskedAccountId) {
+    // Maybe the token was given the permission after the session was read.
+    sessions.delete(account.id);
+    const again = await session(account);
+    if (!again.maskedAccountId) {
+      throw Object.assign(new Error('This account offers no masked e-mail addresses (Fastmail API token with the "Masked Email" permission needed).'), { code: 'MASKED_UNSUPPORTED' });
+    }
+    return again.maskedAccountId;
+  }
+  return s.maskedAccountId;
+}
+
+/** A masked address as the window shows it. */
+const maskedOf = (x) => ({
+  id: String(x.id), email: String(x.email || ''), state: String(x.state || 'enabled'),
+  forDomain: String(x.forDomain || ''), description: String(x.description || ''),
+  createdAt: x.createdAt || '', lastMessageAt: x.lastMessageAt || ''
+});
+
+/** All masked addresses of the account (deleted ones left out), newest first. */
+async function maskedList(account) {
+  const accountId = await maskedAccount(account);
+  const r = await api(account, [['MaskedEmail/get', { accountId, ids: null }, 'g']], [CORE, MASKED]);
+  return (r.get('g').list || [])
+    .filter((x) => x.state !== 'deleted')
+    .map(maskedOf)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+
+/**
+ * Create a masked address.
+ * @param {{forDomain?: string, description?: string}} info what it is for
+ *        (shown by Fastmail; forDomain is the website, e.g. https://shop.example)
+ */
+async function maskedCreate(account, info = {}) {
+  const accountId = await maskedAccount(account);
+  const create = {
+    state: 'enabled',
+    forDomain: String(info.forDomain || '').slice(0, 500),
+    description: String(info.description || '').slice(0, 500)
+  };
+  const r = await api(account, [['MaskedEmail/set', { accountId, create: { m: create } }, 's']], [CORE, MASKED]);
+  const created = checkSet(r.get('s'), 'creating the masked address').created?.m;
+  if (!created?.email) throw new Error('JMAP: the server did not return the new address');
+  return maskedOf({ ...create, ...created });
+}
+
+/** Switch a masked address on or off, or delete it ('enabled' | 'disabled' | 'deleted'). */
+async function maskedSetState(account, id, state) {
+  if (!['enabled', 'disabled', 'deleted'].includes(state)) throw new Error('Invalid state');
+  const accountId = await maskedAccount(account);
+  const r = await api(account, [['MaskedEmail/set', { accountId, update: { [id]: { state } } }, 's']], [CORE, MASKED]);
+  checkSet(r.get('s'), 'changing the masked address');
+}
+
+/* ------------------------------------------------------------------ */
 /* Cleaning up, quota, test, change detection                          */
 /* ------------------------------------------------------------------ */
 
@@ -623,6 +704,7 @@ async function vacationSet(account, v) {
 
 module.exports = {
   vacationGet, vacationSet,
+  maskedList, maskedCreate, maskedSetState,
   changes,
   name: 'jmap', TRASH: undefined,
   listFolders, listMessages, rawMessage, setFlags, setTags, moveMessage, expunge, append,

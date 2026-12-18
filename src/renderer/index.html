@@ -49,6 +49,8 @@
           <span id="folder-count" class="muted"></span>
           <!-- Sort and group the list (menu) -->
           <button id="btn-sort" class="icon-btn" data-i18n-title="sortBy"><span data-icon="sort"></span></button>
+          <!-- Show / hide the quick filter bar (quickfilter.js) -->
+          <button id="btn-quick-filter" class="icon-btn" data-i18n-title="quickFilterBar"><span data-icon="filter"></span></button>
         </div>
         <div class="search-box"><span data-icon="search"></span><input id="search" type="search" data-i18n-ph="search">
           <!-- Search scope: this folder / all folders (local full-text index) -->
@@ -58,6 +60,8 @@
           <!-- Save the search as a smart mailbox (shown while searching) -->
           <button id="btn-save-search" class="icon-btn hidden" data-i18n-title="saveSearch"><span data-icon="savedSearch"></span></button></div>
       </div>
+      <!-- Quick filter: unread, flagged, attachment, contacts, tag (quickfilter.js) -->
+      <div id="quick-filter" class="quick-filter hidden" role="toolbar" data-i18n-title="quickFilterBar"></div>
       <!-- Shown while an account of the list has no connection -->
       <div id="offline-note" class="offline-note hidden"><span data-icon="offline"></span><span data-i18n="offlineNote"></span></div>
       <ul id="message-list"></ul>
@@ -91,19 +95,9 @@
       <div id="reader-content" class="hidden">
         <div class="toolbar">
           <button id="btn-edit-draft" class="primary hidden"><span data-icon="edit"></span><span data-i18n="editDraft"></span></button>
-          <button data-act="reply" data-i18n-title="reply"><span data-icon="reply"></span><span data-i18n="reply"></span></button>
-          <button data-act="replyAll" class="icon-btn" data-i18n-title="replyAll"><span data-icon="replyAll"></span></button>
-          <button data-act="forward" class="icon-btn" data-i18n-title="forward"><span data-icon="forward"></span></button>
-          <button data-act="flag" class="icon-btn" data-i18n-title="flag"><span data-icon="flag"></span></button>
-          <button data-act="tag" class="icon-btn" data-i18n-title="tags"><span data-icon="tag"></span></button>
-          <button data-act="unread" class="icon-btn" data-i18n-title="markUnread"><span data-icon="unread"></span></button>
-          <button data-act="snooze" class="icon-btn" data-i18n-title="snooze"><span data-icon="clock"></span></button>
-          <button data-act="archive" class="icon-btn" data-i18n-title="archive"><span data-icon="archive"></span></button>
-          <button data-act="junk" class="icon-btn" data-i18n-title="markSpam"><span data-icon="junk"></span></button>
-          <button data-act="notJunk" class="icon-btn hidden" data-i18n-title="notSpam"><span data-icon="notJunk"></span></button>
-          <button data-act="move" class="icon-btn" data-i18n-title="moveToFolder"><span data-icon="move"></span></button>
-          <button data-act="delete" class="icon-btn danger" data-i18n-title="delete"><span data-icon="trash"></span></button>
-          <!-- Print, PDF and "open in window" (see moreMenu() in app.js) -->
+          <!-- The actions are inserted by toolbar.js, in the order and
+               place the user chose ("Edit toolbar" in its context menu). -->
+          <!-- "More actions": the entries the user moved there (toolbar.js) -->
           <button id="btn-more-actions" class="icon-btn" data-i18n-title="moreActions"><span data-icon="more"></span></button>
         </div>
         <!-- Other messages of the same conversation -->
@@ -168,6 +162,8 @@
   <script src="../shared/i18n.js"></script>
   <script src="../shared/threads.js"></script>
   <script src="../shared/search-query.js"></script>
+  <script src="../shared/toolbar.js"></script>
+  <script src="../shared/sendchecks.js"></script>
   <script src="icons.js"></script>
   <script src="render.js"></script>
   <script src="compose.js"></script>
@@ -181,6 +177,9 @@
   <script src="filelink.js"></script>
   <script src="notices.js"></script>
   <script src="../shared/help.js"></script>
+  <script src="toolbar.js"></script>
+  <script src="quickfilter.js"></script>
+  <script src="masked.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

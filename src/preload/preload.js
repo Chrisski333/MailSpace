@@ -33,11 +33,18 @@ contextBridge.exposeInMainWorld('mailspace', {
   setDefaultMail: () => call('app:setDefaultMail'),
   pendingMailto: () => call('app:pendingMailto'),
   setBadge: (count, overlay) => call('app:badge', count, overlay),
+  // Portable mode: change or remove the master password (portable.js).
+  portableChangePassword: (password) => call('portable:changePassword', password),
 
   getSettings: () => call('settings:get'),
   saveSettings: (s) => call('settings:save', s),
 
   listAccounts: () => call('accounts:list'),
+  // Masked e-mail addresses of Fastmail (JMAP).
+  maskedList: (id) => call('masked:list', id),
+  copyText: (text) => call('clipboard:write', text),
+  maskedCreate: (id, info, opts) => call('masked:create', id, info, opts),
+  maskedSetState: (id, maskedId, value, email) => call('masked:setState', id, maskedId, value, email),
   saveAccount: (a) => call('accounts:save', a),
   deleteAccount: (id) => call('accounts:delete', id),
   testAccount: (id) => call('accounts:test', id),

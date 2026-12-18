@@ -114,6 +114,7 @@ function menuTemplate(t, isMac, { send, edit, quit, checkUpdates, newWindow = ()
         { label: t('readingPane_bottom'), type: 'radio', checked: pane === 'bottom', click: send('paneBottom') },
         { label: t('readingPane_off'), type: 'radio', checked: pane === 'off', click: send('paneOff') }
       ] },
+      { label: t('quickFilterBar'), type: 'checkbox', checked: settings.quickFilterBar !== false, click: send('toggleQuickFilter') },
       { label: t('compactList'), type: 'checkbox', checked: !!settings.compactList, click: send('toggleCompact') },
       { label: t('listPhotos'), type: 'checkbox', checked: settings.listPhotos !== false, click: send('toggleListPhotos') },
       { label: t('fontSize'), submenu: [
